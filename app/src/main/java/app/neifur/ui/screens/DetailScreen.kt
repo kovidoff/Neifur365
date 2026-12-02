@@ -581,6 +581,9 @@ fun DetailScreen(
     val ctx = LocalContext.current
     val anime = vm.anime
     val stub = vm.series?.stub()?.copy(poster = vm.stub?.poster ?: vm.series?.posterUrl) ?: vm.stub ?: vm.offlineStub
+    val basePoster = stub?.poster
+    val hdPoster = anime?.poster?.full
+        ?: (vm.series?.myAnimeListId ?: stub?.malId ?: 0L).takeIf { it > 0L }?.let { ctx.container.shikimori.cachedPoster(it) }
     val favorite by vm.isFavorite.collectAsStateWithLifecycle()
     val account by vm.account.collectAsStateWithLifecycle()
     val signedIn = account is AccountState.SignedIn
@@ -640,7 +643,7 @@ fun DetailScreen(
                 ) {
                     item(key = "hero") {
                         TabletHero(
-                            stub = stub, anime = anime, origin = origin, sharedId = id, accent = accent,
+                            stub = stub, hdPoster = hdPoster, basePoster = basePoster, anime = anime, origin = origin, sharedId = id, accent = accent,
                             listState = listState, pending = vm.extrasPending,
                             play = play, history = history, isMovie = isMovie, signedIn = signedIn,
                             isTargetDownloaded = isTargetDownloaded, favorite = favorite, vm = vm, padH = padH,
@@ -714,7 +717,7 @@ fun DetailScreen(
                         contentPadding = PaddingValues(bottom = 56.dp),
                         modifier = (if (layout.isTablet) Modifier.widthIn(max = 720.dp) else Modifier).fillMaxSize(),
                     ) {
-                        item(key = "hero") { Hero(stub, anime, origin, id, accent, listState) }
+                        item(key = "hero") { Hero(stub, hdPoster, basePoster, anime, origin, id, accent, listState) }
 
                         item(key = "meta") { MetaChips(anime, vm.extrasPending, Modifier.reveal(1)) }
 
@@ -984,7 +987,7 @@ private fun LazyListScope.detailMediaItems(
 
 @Composable
 private fun TabletHero(
-    stub: AnimeStub?, anime: Anime?, origin: String, sharedId: String, accent: Color,
+    stub: AnimeStub?, hdPoster: String?, basePoster: String?, anime: Anime?, origin: String, sharedId: String, accent: Color,
     listState: LazyListState, pending: Boolean,
     play: PlayState, history: List<WatchEntry>, isMovie: Boolean, signedIn: Boolean, isTargetDownloaded: Boolean,
     favorite: Boolean, vm: DetailVm, padH: androidx.compose.ui.unit.Dp,
@@ -993,16 +996,17 @@ private fun TabletHero(
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val backdropH = 290.dp + top
     Box(Modifier.fillMaxWidth()) {
-        DetailBackdrop(stub, anime, backdropH, listState, strongerScrim = true)
+        DetailBackdrop(hdPoster, basePoster, anime, backdropH, listState, strongerScrim = true)
         Row(
             Modifier.fillMaxWidth().padding(top = backdropH - 156.dp).padding(horizontal = padH),
             verticalAlignment = Alignment.Bottom,
         ) {
             PosterImage(
-                stub?.poster,
+                hdPoster ?: basePoster,
                 Modifier.sharedPoster("poster/$origin/$sharedId", HeroShape).size(164.dp, 234.dp)
                     .shadow(28.dp, HeroShape, ambientColor = accent, spotColor = accent).clip(HeroShape)
                     .border(1.dp, Color(0x26FFFFFF), HeroShape),
+                fallbackUrl = basePoster,
             )
             Spacer(Modifier.width(26.dp))
             Column(Modifier.weight(1f)) {
@@ -1033,7 +1037,7 @@ private fun TabletHero(
 
 @Composable
 private fun DetailBackdrop(
-    stub: AnimeStub?, anime: Anime?, height: androidx.compose.ui.unit.Dp, listState: LazyListState,
+    hdPoster: String?, basePoster: String?, anime: Anime?, height: androidx.compose.ui.unit.Dp, listState: LazyListState,
     strongerScrim: Boolean = false,
 ) {
     val ctx = LocalContext.current
@@ -1044,7 +1048,11 @@ private fun DetailBackdrop(
             translationY = if (first) listState.firstVisibleItemScrollOffset * 0.45f else 0f
         }
     ) {
-        PosterImage(stub?.poster, Modifier.fillMaxSize().graphicsLayer { scaleX = 1.3f; scaleY = 1.3f }.blur(40.dp).alpha(0.7f))
+        PosterImage(
+            hdPoster ?: basePoster,
+            Modifier.fillMaxSize().graphicsLayer { scaleX = 1.3f; scaleY = 1.3f }.blur(40.dp).alpha(0.7f),
+            fallbackUrl = basePoster,
+        )
         if (shot != null) {
             var loaded by remember(shot) { mutableStateOf(false) }
             val a by animateFloatAsState(if (loaded) 1f else 0f, tween(600), label = "shot")
@@ -1105,22 +1113,23 @@ private fun DetailTitleBlock(stub: AnimeStub?, anime: Anime?, titleSize: android
 }
 
 @Composable
-private fun Hero(stub: AnimeStub?, anime: Anime?, origin: String, sharedId: String, accent: Color, listState: LazyListState) {
+private fun Hero(stub: AnimeStub?, hdPoster: String?, basePoster: String?, anime: Anime?, origin: String, sharedId: String, accent: Color, listState: LazyListState) {
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val backdropH = 250.dp + top
     Box(Modifier.fillMaxWidth()) {
         // Backdrop: the blurred poster at once (it's already in memory), a real frame from the show fading in over it.
-        DetailBackdrop(stub, anime, backdropH, listState)
+        DetailBackdrop(hdPoster, basePoster, anime, backdropH, listState)
 
         Row(
             Modifier.fillMaxWidth().padding(top = backdropH - 104.dp).padding(horizontal = 20.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
             PosterImage(
-                stub?.poster,
+                hdPoster ?: basePoster,
                 Modifier.sharedPoster("poster/$origin/$sharedId", HeroShape).size(PosterW, PosterH)
                     .shadow(28.dp, HeroShape, ambientColor = accent, spotColor = accent).clip(HeroShape)
                     .border(1.dp, Color(0x1FFFFFFF), HeroShape),
+                fallbackUrl = basePoster,
             )
             Spacer(Modifier.width(16.dp))
             // Late data (status, original name) grows the block smoothly instead of jolting the title upwards.

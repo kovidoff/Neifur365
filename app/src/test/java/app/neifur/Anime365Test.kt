@@ -19,6 +19,7 @@ import app.neifur.data.a365.isHardMirrorFailure
 import app.neifur.data.a365.isHtmlResponse
 import app.neifur.data.a365.isMirrorBlockedBody
 import app.neifur.data.a365.pickBetterChannel
+import app.neifur.data.shikimori.Poster
 import app.neifur.ui.screens.filterWatchNextForHome
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.jsonObject
@@ -251,5 +252,16 @@ class Anime365Test {
         assertNull(pickBetterChannel(2, ok, ch2, faster, preferSwitch = true))
         // No working best -> never switch
         assertNull(pickBetterChannel(1, broken, ch2, broken, preferSwitch = true))
+    }
+
+    @Test fun posterFullPriorityAndSeriesStubOverride() {
+        assertEquals("https://shiki/orig.jpg", Poster("https://shiki/orig.jpg", "https://shiki/main.jpg", "https://shiki/2x.jpg").full)
+        assertEquals("https://shiki/2x.jpg", Poster(null, "https://shiki/main.jpg", "https://shiki/2x.jpg").full)
+        assertEquals("https://shiki/main.jpg", Poster(null, "https://shiki/main.jpg", null).full)
+
+        val s = Series(id = 30414L, myAnimeListId = 52991L, posterUrl = "https://a365/low.jpg", posterUrlSmall = "https://a365/tiny.jpg")
+        assertEquals("https://a365/low.jpg", s.stub().poster)
+        assertEquals("https://a365/low.jpg", s.stub("  ").poster)
+        assertEquals("https://shiki/orig.jpg", s.stub("https://shiki/orig.jpg").poster)
     }
 }

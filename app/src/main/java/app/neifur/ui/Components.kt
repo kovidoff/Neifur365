@@ -149,13 +149,32 @@ fun Modifier.shimmer(): Modifier = composed {
 }
 
 @Composable
-fun PosterImage(url: String?, modifier: Modifier = Modifier, cacheKey: String? = url, contentScale: ContentScale = ContentScale.Crop) {
+fun PosterImage(
+    url: String?,
+    modifier: Modifier = Modifier,
+    cacheKey: String? = url,
+    fallbackUrl: String? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+) {
     val ctx = LocalContext.current
+    var failed by remember(url) { mutableStateOf(false) }
+    val activeUrl = if (failed && !fallbackUrl.isNullOrBlank()) fallbackUrl else url
+    val activeKey = if (failed && !fallbackUrl.isNullOrBlank()) fallbackUrl else cacheKey
+    val placeholderKey = fallbackUrl?.takeIf { it.isNotBlank() } ?: activeKey
     AsyncImage(
-        model = remember(url) {
-            ImageRequest.Builder(ctx).data(url).memoryCacheKey(cacheKey).placeholderMemoryCacheKey(cacheKey).crossfade(240).build()
+        model = remember(activeUrl, placeholderKey) {
+            ImageRequest.Builder(ctx)
+                .data(activeUrl)
+                .memoryCacheKey(activeKey)
+                .placeholderMemoryCacheKey(placeholderKey)
+                .crossfade(240)
+                .build()
         },
-        contentDescription = null, contentScale = contentScale,
+        contentDescription = null,
+        contentScale = contentScale,
+        onError = {
+            if (!failed && !fallbackUrl.isNullOrBlank() && fallbackUrl != url) failed = true
+        },
         modifier = modifier.background(Nf.Surface),
     )
 }
@@ -178,7 +197,7 @@ fun ScoreBadge(score: Double?, modifier: Modifier = Modifier) {
 @Composable
 fun PosterCard(
     stub: AnimeStub, origin: String, onClick: () -> Unit, modifier: Modifier = Modifier, width: Dp? = 128.dp,
-    listStatus: ListStatus? = null, onLongClick: (() -> Unit)? = null,
+    listStatus: ListStatus? = null, onLongClick: (() -> Unit)? = null, fallbackPoster: String? = null,
 ) {
     Column(
         (if (width != null) modifier.width(width) else modifier).pressable(onLongClick = onLongClick, onClick = onClick)
@@ -186,7 +205,7 @@ fun PosterCard(
         // Badges sit inside the shared poster: they fly with it to and from the title page instead of being
         // covered by it and popping back in when the transition ends.
         Box(Modifier.sharedPoster("poster/$origin/${stub.id}").fillMaxWidth().aspectRatio(0.7f).clip(PosterShape)) {
-            PosterImage(stub.poster, Modifier.fillMaxSize())
+            PosterImage(stub.poster, Modifier.fillMaxSize(), fallbackUrl = fallbackPoster)
             ScoreBadge(stub.score, Modifier.align(Alignment.TopStart).padding(7.dp))
             if (listStatus != null) ListMark(listStatus, Modifier.align(Alignment.TopEnd).padding(7.dp))
         }

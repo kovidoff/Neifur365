@@ -62,9 +62,14 @@ data class AnimeStub(
     fun saved() = SavedAnime(id, title, poster, kind, year, score, System.currentTimeMillis())
 }
 
-fun Series.stub() = AnimeStub(
+fun Series.stub(posterOverride: String? = null) = AnimeStub(
     if (id <= 0L && myAnimeListId > 0L) "mal:$myAnimeListId" else id.toString(),
-    title, posterUrl ?: posterUrlSmall, type, year.takeIf { it > 0 }, score, myAnimeListId,
+    title,
+    posterOverride?.takeIf { it.isNotBlank() } ?: posterUrl ?: posterUrlSmall,
+    type,
+    year.takeIf { it > 0 },
+    score,
+    myAnimeListId,
 )
 
 /**
