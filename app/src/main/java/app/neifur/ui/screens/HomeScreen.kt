@@ -75,14 +75,10 @@ import app.neifur.downloads.formatBytes
 import app.neifur.nfViewModel
 import app.neifur.stub
 import app.neifur.ui.*
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -100,10 +96,8 @@ data class HomeFeed(val ongoing: List<Series>, val popular: List<Series>, val th
 class HomeVm(private val c: Container) : ViewModel() {
     val feed = MutableStateFlow<Load<HomeFeed>>(Load.Loading)
     val schedule = MutableStateFlow<List<Anime>>(emptyList())
-    val hdPosters = MutableStateFlow<Map<Long, String>>(emptyMap())
     var refreshing by mutableStateOf(false)
         private set
-    private var posterJob: Job? = null
     /** Rows that already played their entrance: scrolling back to them must not replay it. */
     val appeared = HashSet<String>()
     /** The viewer's Anime 365 lists and watch-next queue, shared across screens. */
@@ -124,31 +118,6 @@ class HomeVm(private val c: Container) : ViewModel() {
                     loadSchedule(force = false)
                 }
             }
-        }
-        viewModelScope.launch {
-            combine(c.lists.watchNext, c.lists.state) { next, st ->
-                next.mapNotNull { st.titles[it.series.id]?.series?.myAnimeListId?.takeIf { id -> id > 0L } }.distinct()
-            }.collectLatest { ids ->
-                if (ids.isEmpty()) return@collectLatest
-                val cached = c.shikimori.cachedPosters(ids)
-                if (cached.isNotEmpty()) hdPosters.update { it + cached }
-                val fetched = c.shikimori.posters(ids)
-                if (fetched.isNotEmpty()) hdPosters.update { it + fetched }
-            }
-        }
-    }
-
-    private fun enrichPosters(f: HomeFeed) {
-        val heroIds = f.ongoing.take(7).map { it.myAnimeListId }
-        val restIds = (f.ongoing.drop(7) + f.popular + f.thisYear + f.movies).map { it.myAnimeListId }
-        val cached = c.shikimori.cachedPosters(heroIds + restIds)
-        if (cached.isNotEmpty()) hdPosters.update { it + cached }
-        posterJob?.cancel()
-        posterJob = viewModelScope.launch {
-            val heroMap = c.shikimori.posters(heroIds)
-            if (heroMap.isNotEmpty()) hdPosters.update { it + heroMap }
-            val restMap = c.shikimori.posters(restIds)
-            if (restMap.isNotEmpty()) hdPosters.update { it + restMap }
         }
     }
 
@@ -185,7 +154,7 @@ class HomeVm(private val c: Container) : ViewModel() {
                     HomeFeed(ongoing.await(), popular.await(), thisYear.await().filterNot { it.airing }, movies.await())
                 }
             }.fold(
-                { feed.value = Load.Ready(it); enrichPosters(it) },
+                { feed.value = Load.Ready(it) },
                 { if (!pull || feed.value !is Load.Ready) feed.value = Load.Error(it.userMessage()) },
             )
             refreshing = false
@@ -219,7 +188,6 @@ fun HomeScreen(
     val ctx = LocalContext.current
     val feed by vm.feed.collectAsStateWithLifecycle()
     val scheduleRaw by vm.schedule.collectAsStateWithLifecycle()
-    val hdPosters by vm.hdPosters.collectAsStateWithLifecycle()
     val history by vm.history.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
     val watchNext by vm.watchNext.collectAsStateWithLifecycle()
@@ -282,16 +250,14 @@ fun HomeScreen(
                     LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 120.dp)) {
                         item(key = "hero", contentType = "hero") {
                             val heroVisible by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
-                            if (data == null) HeroSkeleton(layout) else Hero(
-                                data.ongoing.take(7), visible = heroVisible, hdPosters = hdPosters, layout = layout, open = open,
-                            ) { a, hd -> showQuick(a.stub(hd), a, "hero", false) }
+                            if (data == null) HeroSkeleton(layout) else Hero(data.ongoing.take(7), visible = heroVisible, layout = layout, open = open) { a -> showQuick(a.stub(), a, "hero", false) }
                         }
                         if (cont.isNotEmpty()) item(key = "continue", contentType = "continue") {
                             Appear("continue", 0, vm.appeared) { ContinueRow(cont, lists.titles, padH, open) { s -> showQuick(s, null, "continue", true) } }
                         }
                         if (watchNextItems.isNotEmpty()) item(key = "watch-next", contentType = "watch-next") {
                             Appear("watch-next", 1, vm.appeared) {
-                                WatchNextRow(watchNextItems, lists.titles, hdPosters, layout, open) { stub, series ->
+                                WatchNextRow(watchNextItems, lists.titles, layout, open) { stub, series ->
                                     showQuick(stub, series, "watch-next", false)
                                 }
                             }
@@ -308,11 +274,7 @@ fun HomeScreen(
                                     "ongoing" -> data?.ongoing?.drop(7); "year" -> data?.thisYear; "popular" -> data?.popular
                                     else -> data?.movies
                                 }
-                                Appear(key, i + 2, vm.appeared, ready = list != null) {
-                                    AnimeRow(title, key, list, marks, hdPosters, layout, open) { a, hd ->
-                                        showQuick(a.stub(hd), a, key, false)
-                                    }
-                                }
+                                Appear(key, i + 2, vm.appeared, ready = list != null) { AnimeRow(title, key, list, marks, layout, open) { a -> showQuick(a.stub(), a, key, false) } }
                             }
                         }
                     }
@@ -464,14 +426,7 @@ private fun heroHeight(layout: ScreenLayout) = if (layout.isTablet) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Hero(
-    items: List<Series>,
-    visible: Boolean,
-    hdPosters: Map<Long, String>,
-    layout: ScreenLayout,
-    open: OpenAnime,
-    onLongPress: (Series, String?) -> Unit = { _, _ -> },
-) {
+private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, open: OpenAnime, onLongPress: (Series) -> Unit = {}) {
     if (items.isEmpty()) return
     val height = heroHeight(layout)
     val padH = layout.horizontalPadding
@@ -500,15 +455,11 @@ private fun Hero(
     Box(Modifier.fillMaxWidth().height(height)) {
         HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
             val a = items[page]
-            val fallback = a.posterUrl ?: a.posterUrlSmall
-            val hd = hdPosters[a.myAnimeListId]
-            val poster = hd ?: fallback
-            val heroStub = a.stub(poster)
-            Box(Modifier.fillMaxSize().clipToBounds().pressable(0.985f, onLongClick = { onLongPress(a, hd) }) { open(heroStub, "hero") }) {
+            Box(Modifier.fillMaxSize().clipToBounds().pressable(0.985f, onLongClick = { onLongPress(a) }) { open(a.stub(), "hero") }) {
                 if (layout.isTablet) {
                     // Wide screens: ambient blurred backdrop + crisp full vertical poster on the right, so characters are never brutally cropped.
                     PosterImage(
-                        poster, cacheKey = poster, fallbackUrl = fallback,
+                        a.posterUrl, cacheKey = a.posterUrl,
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
                             translationX = offset * size.width * 0.24f
@@ -541,7 +492,6 @@ private fun Hero(
                     ) {
                         HeroMeta(
                             a = a,
-                            stub = heroStub,
                             open = open,
                             titleSize = 30.sp,
                             modifier = Modifier.weight(1f).padding(end = 36.dp).widthIn(max = 560.dp)
@@ -552,7 +502,7 @@ private fun Hero(
                                 },
                         )
                         PosterImage(
-                            poster, cacheKey = poster, fallbackUrl = fallback,
+                            a.posterUrl, cacheKey = a.posterUrl,
                             modifier = Modifier
                                 .graphicsLayer {
                                     val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
@@ -567,7 +517,7 @@ private fun Hero(
                     }
                 } else {
                     PosterImage(
-                        poster, cacheKey = poster, fallbackUrl = fallback,
+                        a.posterUrl, cacheKey = a.posterUrl,
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
                             // Parallax: subtle offset during swipe while staying sharp at 1.0x scale when at rest.
@@ -586,7 +536,6 @@ private fun Hero(
                     )
                     HeroMeta(
                         a = a,
-                        stub = heroStub,
                         open = open,
                         titleSize = Type.Hero.fontSize,
                         modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 20.dp).padding(bottom = 44.dp)
@@ -609,7 +558,7 @@ private fun Hero(
 }
 
 @Composable
-private fun HeroMeta(a: Series, stub: AnimeStub, open: OpenAnime, titleSize: androidx.compose.ui.unit.TextUnit, modifier: Modifier) {
+private fun HeroMeta(a: Series, open: OpenAnime, titleSize: androidx.compose.ui.unit.TextUnit, modifier: Modifier) {
     Column(modifier) {
         Text("СЕЙЧАС ВЫХОДИТ", style = Type.Overline, color = Nf.Violet)
         Spacer(Modifier.height(8.dp))
@@ -625,7 +574,7 @@ private fun HeroMeta(a: Series, stub: AnimeStub, open: OpenAnime, titleSize: and
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.clip(CircleShape).background(Nf.Text).pressable { open(stub, "hero") }
+                Modifier.clip(CircleShape).background(Nf.Text).pressable { open(a.stub(), "hero") }
                     .padding(start = 14.dp, end = 20.dp, top = 11.dp, bottom = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -652,16 +601,7 @@ private fun HeroSkeleton(layout: ScreenLayout) {
 }
 
 @Composable
-private fun AnimeRow(
-    title: String,
-    key: String,
-    list: List<Series>?,
-    marks: Map<Long, ListStatus?>,
-    hdPosters: Map<Long, String>,
-    layout: ScreenLayout,
-    open: OpenAnime,
-    onLongPress: (Series, String?) -> Unit = { _, _ -> },
-) {
+private fun AnimeRow(title: String, key: String, list: List<Series>?, marks: Map<Long, ListStatus?>, layout: ScreenLayout, open: OpenAnime, onLongPress: (Series) -> Unit = {}) {
     if (list != null && list.isEmpty()) return
     Column(Modifier.padding(top = 26.dp)) {
         SectionTitle(title, horizontalPadding = layout.horizontalPadding)
@@ -669,15 +609,11 @@ private fun AnimeRow(
         LazyRow(contentPadding = PaddingValues(horizontal = layout.horizontalPadding), horizontalArrangement = Arrangement.spacedBy(if (layout.isTablet) 14.dp else 12.dp)) {
             if (list == null) items(if (layout.isTablet) 8 else 6) { PosterCardSkeleton(width = layout.posterCardWidth) }
             else items(list, key = { it.id }) { a ->
-                val fallback = a.posterUrl ?: a.posterUrlSmall
-                val hd = hdPosters[a.myAnimeListId]
-                val stub = a.stub(hd)
                 PosterCard(
-                    stub, key,
-                    onClick = { open(stub, key) },
+                    a.stub(), key,
+                    onClick = { open(a.stub(), key) },
                     width = layout.posterCardWidth, listStatus = marks[a.id],
-                    onLongClick = { onLongPress(a, hd) },
-                    fallbackPoster = fallback,
+                    onLongClick = { onLongPress(a) },
                 )
             }
         }
@@ -723,7 +659,6 @@ private fun ContinueRow(entries: List<WatchEntry>, listed: Map<Long, ListedTitle
 private fun WatchNextRow(
     items: List<WatchNextItem>,
     listed: Map<Long, ListedTitle>,
-    hdPosters: Map<Long, String>,
     layout: ScreenLayout,
     open: OpenAnime,
     onLongPress: (AnimeStub, Series?) -> Unit = { _, _ -> },
@@ -737,10 +672,7 @@ private fun WatchNextRow(
         ) {
             items(items, key = { it.series.id }) { item ->
                 val series = listed[item.series.id]?.series
-                val fallback = item.series.posterUrl ?: series?.posterUrl ?: series?.posterUrlSmall
-                val hd = series?.myAnimeListId?.let { hdPosters[it] }
-                val poster = hd ?: fallback
-                val stub = series?.stub(poster) ?: AnimeStub(item.series.id.toString(), item.series.title, poster)
+                val stub = series?.stub() ?: AnimeStub(item.series.id.toString(), item.series.title, item.series.posterUrl)
                 val badgeBg = if (item.isNewRelease) Nf.Mint else Color(0xCC0B0C10)
                 val badgeFg = if (item.isNewRelease) Nf.Ink else Nf.Text
                 Column(
@@ -748,7 +680,7 @@ private fun WatchNextRow(
                 ) {
                     // The badge lives inside the shared poster, so it travels with it instead of popping in after.
                     Box(Modifier.sharedPoster("poster/watch-next/${stub.id}").fillMaxWidth().aspectRatio(0.7f).clip(PosterShape)) {
-                        PosterImage(poster, Modifier.fillMaxSize(), fallbackUrl = fallback)
+                        PosterImage(item.series.posterUrl ?: series?.posterUrl ?: series?.posterUrlSmall, Modifier.fillMaxSize())
                         val badgeShape = RoundedCornerShape(8.dp)
                         Text(
                             item.episode.label,

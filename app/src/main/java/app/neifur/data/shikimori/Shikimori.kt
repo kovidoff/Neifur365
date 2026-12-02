@@ -32,9 +32,6 @@ data class Poster(val originalUrl: String? = null, val mainUrl: String? = null, 
 }
 
 @Serializable
-private data class PosterEntry(val id: String = "", val poster: Poster? = null)
-
-@Serializable
 data class ScoreStat(val score: Int = 0, val count: Int = 0)
 
 @Serializable
@@ -185,49 +182,7 @@ class ShikimoriApi(
     private val castCache = ConcurrentHashMap<String, Pair<Long, AnimeCast>>()
     private val franchiseCache = ConcurrentHashMap<String, Pair<Long, List<RelatedRef>>>()
     private val studioCache = ConcurrentHashMap<String, Pair<Long, List<Anime>>>()
-    private val posterCache = ConcurrentHashMap<Long, String>()
     @Volatile private var scheduleCache: Triple<Long, Set<Long>, List<Anime>>? = null
-
-    private fun rememberPoster(id: String, poster: Poster?) {
-        val malId = id.toLongOrNull()?.takeIf { it > 0L } ?: return
-        val full = poster?.full?.takeIf { it.isNotBlank() } ?: return
-        posterCache[malId] = full
-    }
-
-    fun cachedPoster(malId: Long): String? = if (malId > 0L) posterCache[malId] else null
-
-    fun cachedPosters(malIds: Iterable<Long>): Map<Long, String> {
-        val out = HashMap<Long, String>()
-        malIds.forEach { id -> if (id > 0L) posterCache[id]?.let { out[id] = it } }
-        return out
-    }
-
-    /** Batch-resolves full-size Shikimori posters (`originalUrl`) by MAL IDs, caching results in memory. */
-    suspend fun posters(malIds: List<Long>): Map<Long, String> {
-        val ids = malIds.filter { it > 0L }.distinct()
-        if (ids.isEmpty()) return emptyMap()
-        val out = LinkedHashMap<Long, String>()
-        val missing = ArrayList<Long>()
-        ids.forEach { id ->
-            val hit = posterCache[id]
-            if (hit != null) out[id] = hit else missing += id
-        }
-        for (chunk in missing.chunked(50)) {
-            val res = runCatching {
-                val joined = chunk.joinToString(",")
-                query("""{ animes(ids: "$joined", limit: ${chunk.size}, censored: false) { id poster { originalUrl main2xUrl mainUrl } } }""")["animes"]
-                    .decodeList<PosterEntry>()
-            }
-            res.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-            res.getOrDefault(emptyList()).forEach { entry ->
-                val malId = entry.id.toLongOrNull()?.takeIf { it > 0L } ?: return@forEach
-                val full = entry.poster?.full?.takeIf { it.isNotBlank() } ?: return@forEach
-                posterCache[malId] = full
-                out[malId] = full
-            }
-        }
-        return out
-    }
 
     // Shikimori allows 5 rps / 90 rpm. A small gate keeps bursts (home + detail + franchise) polite.
     private val gate = Mutex()
@@ -296,7 +251,6 @@ class ShikimoriApi(
         return d["animes"].decodeList<Anime>().firstOrNull()?.also {
             trimCache(detailCache)
             detailCache[id] = System.currentTimeMillis() to it
-            rememberPoster(it.id, it.poster)
         } ?: throw ApiError("Тайтл не найден")
     }
 
@@ -362,7 +316,6 @@ class ShikimoriApi(
             .also {
                 trimCache(studioCache)
                 studioCache[clean] = System.currentTimeMillis() to it
-                it.forEach { a -> rememberPoster(a.id, a.poster) }
             }
     }
 
@@ -395,7 +348,6 @@ class ShikimoriApi(
                 val ts = System.currentTimeMillis()
                 scheduleCache = Triple(ts, wanted, merged)
                 offlineCache?.writeSchedule(merged, ts)
-                merged.forEach { a -> rememberPoster(a.id, a.poster) }
             }
         }.getOrElse { err ->
             if (err is kotlinx.coroutines.CancellationException) throw err
