@@ -65,6 +65,7 @@ import app.neifur.data.WatchEntry
 import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.ListedTitle
 import app.neifur.data.a365.Series
+import app.neifur.data.a365.WatchNextItem
 import app.neifur.data.shikimori.Anime
 import java.time.LocalDate
 import java.time.ZoneId
@@ -99,8 +100,9 @@ class HomeVm(private val c: Container) : ViewModel() {
         private set
     /** Rows that already played their entrance: scrolling back to them must not replay it. */
     val appeared = HashSet<String>()
-    /** The viewer's Anime 365 lists: what's new in "Смотрю", and which posters are already in a list. */
+    /** The viewer's Anime 365 lists and watch-next queue, shared across screens. */
     val lists = c.lists.state
+    val watchNext = c.lists.watchNext
     val downloads = c.downloads.state
     val history = c.prefs.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -120,7 +122,9 @@ class HomeVm(private val c: Container) : ViewModel() {
     }
 
     /** New episodes come out while the app sits in the background: reread the lists when Home shows up again. */
-    fun refreshLists() = c.lists.refreshIfStale()
+    fun refreshLists(force: Boolean = false) {
+        if (force) c.lists.refresh() else c.lists.refreshIfStale()
+    }
 
     fun forgetHistory(animeId: String) = viewModelScope.launch { c.prefs.removeFromHistory(animeId) }
 
@@ -158,6 +162,9 @@ class HomeVm(private val c: Container) : ViewModel() {
     }
 }
 
+internal fun filterWatchNextForHome(items: List<WatchNextItem>): List<WatchNextItem> =
+    items.filter { it.listStatus == ListStatus.Watching }
+
 /** Filters out fully finished / dropped titles from "Продолжить просмотр" while keeping full watch history intact. */
 internal fun filterContinueWatching(history: List<WatchEntry>, listed: Map<Long, ListedTitle>): List<WatchEntry> =
     history.distinctBy { it.animeId }
@@ -183,11 +190,11 @@ fun HomeScreen(
     val scheduleRaw by vm.schedule.collectAsStateWithLifecycle()
     val history by vm.history.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
+    val watchNext by vm.watchNext.collectAsStateWithLifecycle()
     val cont = remember(history, lists.titles) { filterContinueWatching(history, lists.titles) }
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val offlineGroups = remember(downloads.items) { downloads.byAnime() }
-    // Only what the viewer is watching: a planned title's new episode isn't news to them.
-    val fresh = remember(lists, history) { lists.watching(history).filter { it.behind > 0 && it.series != null } }
+    val watchNextItems = remember(watchNext) { filterWatchNextForHome(watchNext) }
     val marks = remember(lists) { lists.titles.mapValues { it.value.status } }
     val zone = remember { ZoneId.systemDefault() }
     val today = remember { LocalDate.now(zone) }
@@ -237,7 +244,7 @@ fun HomeScreen(
                 val data = (f as? Load.Ready)?.value
                 PullToRefreshBox(
                     isRefreshing = vm.refreshing,
-                    onRefresh = { vm.load(pull = true); vm.refreshLists(); vm.loadSchedule(force = true) },
+                    onRefresh = { vm.load(pull = true); vm.refreshLists(force = true); vm.loadSchedule(force = true) },
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 120.dp)) {
@@ -248,8 +255,12 @@ fun HomeScreen(
                         if (cont.isNotEmpty()) item(key = "continue", contentType = "continue") {
                             Appear("continue", 0, vm.appeared) { ContinueRow(cont, lists.titles, padH, open) { s -> showQuick(s, null, "continue", true) } }
                         }
-                        if (fresh.isNotEmpty()) item(key = "fresh", contentType = "fresh") {
-                            Appear("fresh", 1, vm.appeared) { FreshRow(fresh, layout, open) { s -> showQuick(s.stub(), s, "fresh", false) } }
+                        if (watchNextItems.isNotEmpty()) item(key = "watch-next", contentType = "watch-next") {
+                            Appear("watch-next", 1, vm.appeared) {
+                                WatchNextRow(watchNextItems, lists.titles, layout, open) { stub, series ->
+                                    showQuick(stub, series, "watch-next", false)
+                                }
+                            }
                         }
                         if (todayAiring.isNotEmpty()) item(key = "today", contentType = "today") {
                             Appear("today", 2, vm.appeared) { TodayAiringRow(todayAiring, padH, open, onSchedule) }
@@ -641,32 +652,59 @@ private fun ContinueRow(entries: List<WatchEntry>, listed: Map<Long, ListedTitle
 }
 
 /**
- * "Новые серии": titles in "Смотрю" with episodes out that the viewer hasn't watched yet. The badge counts them,
- * the caption names the one to watch next.
+ * "Серии к просмотру": next unwatched episodes from "Смотрю" via `GET /api/me/watch-next`,
+ * showing the episode badge and Anime 365's localized release/list date line.
  */
 @Composable
-private fun FreshRow(items: List<ListedTitle>, layout: ScreenLayout, open: OpenAnime, onLongPress: (Series) -> Unit = {}) {
+private fun WatchNextRow(
+    items: List<WatchNextItem>,
+    listed: Map<Long, ListedTitle>,
+    layout: ScreenLayout,
+    open: OpenAnime,
+    onLongPress: (AnimeStub, Series?) -> Unit = { _, _ -> },
+) {
     Column(Modifier.padding(top = 22.dp)) {
-        SectionTitle("Новые серии", horizontalPadding = layout.horizontalPadding)
+        SectionTitle("Серии к просмотру", horizontalPadding = layout.horizontalPadding)
         Spacer(Modifier.height(14.dp))
-        LazyRow(contentPadding = PaddingValues(horizontal = layout.horizontalPadding), horizontalArrangement = Arrangement.spacedBy(if (layout.isTablet) 14.dp else 12.dp)) {
-            items(items, key = { it.entry.seriesId }) { t ->
-                val series = t.series ?: return@items
-                val stub = series.stub()
-                Column(Modifier.width(layout.posterCardWidth).pressable(onLongClick = { onLongPress(series) }) { open(stub, "fresh") }) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = layout.horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(if (layout.isTablet) 14.dp else 12.dp),
+        ) {
+            items(items, key = { it.series.id }) { item ->
+                val series = listed[item.series.id]?.series
+                val stub = series?.stub() ?: AnimeStub(item.series.id.toString(), item.series.title, item.series.posterUrl)
+                val badgeBg = if (item.isNewRelease) Nf.Mint else Color(0xCC0B0C10)
+                val badgeFg = if (item.isNewRelease) Nf.Ink else Nf.Text
+                Column(
+                    Modifier.width(layout.posterCardWidth).pressable(onLongClick = { onLongPress(stub, series) }) { open(stub, "watch-next") },
+                ) {
                     // The badge lives inside the shared poster, so it travels with it instead of popping in after.
-                    Box(Modifier.sharedPoster("poster/fresh/${series.id}").fillMaxWidth().aspectRatio(0.7f).clip(PosterShape)) {
-                        PosterImage(series.posterUrl ?: series.posterUrlSmall, Modifier.fillMaxSize())
+                    Box(Modifier.sharedPoster("poster/watch-next/${stub.id}").fillMaxWidth().aspectRatio(0.7f).clip(PosterShape)) {
+                        PosterImage(item.series.posterUrl ?: series?.posterUrl ?: series?.posterUrlSmall, Modifier.fillMaxSize())
+                        val badgeShape = RoundedCornerShape(8.dp)
                         Text(
-                            if (t.behind == 1) "Новая" else "+${t.behind}", style = Type.Caption, color = Nf.Ink,
-                            modifier = Modifier.align(Alignment.BottomStart).padding(7.dp).clip(RoundedCornerShape(8.dp))
-                                .background(Nf.Mint).padding(horizontal = 7.dp, vertical = 3.dp),
+                            item.episode.label,
+                            style = Type.Caption,
+                            color = badgeFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(7.dp)
+                                .clip(badgeShape)
+                                .background(badgeBg)
+                                .then(if (item.isNewRelease) Modifier else Modifier.border(1.dp, Nf.Line, badgeShape))
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
                         )
                     }
                     Spacer(Modifier.height(9.dp))
-                    Text(series.title, style = Type.Label, color = Nf.Text, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(item.series.title, style = Type.Label, color = Nf.Text, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "Дальше ${t.entry.watched + 1} серия", style = Type.Caption, color = Nf.Mint, maxLines = 1,
+                        item.displayDate.text.ifBlank { item.episode.label },
+                        style = Type.Caption,
+                        color = if (item.isNewRelease) Nf.Mint else Nf.TextMute,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }

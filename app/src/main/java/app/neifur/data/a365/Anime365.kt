@@ -17,15 +17,21 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -39,6 +45,8 @@ class SubscriptionRequired : ApiError(MESSAGE) {
 }
 
 class InvalidCredentials : ApiError("Неверный e-mail или пароль")
+
+class ApiHttpError(val code: Int, message: String) : ApiError(message)
 
 private class MirrorBlockedException(msg: String) : IOException(msg)
 
@@ -120,7 +128,51 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         val BUILTIN = listOf("smotret-anime.app", "smotret-anime.co", "smotretanime.co", "smotret-anime.com", "smotret-anime.org")
         private val EXTRA_SITE_HOSTS = listOf("anime365.ru", "smotret-anime.ru")
         const val CARD_FIELDS = "id,myAnimeListId,myAnimeListScore,numberOfEpisodes,season,year,type,typeTitle,isAiring,titles,posterUrl,posterUrlSmall,genres"
+        const val APP_ID = "app-85e37e1bdf5dd0c0e569d041"
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private const val BROWSER_UA = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Mobile Safari/537.36"
+    }
+
+    private class TokenRejectedException(msg: String) : ApiError(msg)
+
+    private val authStore = context.getSharedPreferences("a365_auth", Context.MODE_PRIVATE)
+    @Volatile private var accessToken: String? = authStore.getString("access_token", null)?.takeIf { it.isNotBlank() }
+    private val tokenLock = Mutex()
+
+    private fun saveToken(token: String?) {
+        val clean = token?.takeIf { it.isNotBlank() }
+        accessToken = clean
+        authStore.edit().apply {
+            if (clean == null) remove("access_token") else putString("access_token", clean)
+        }.apply()
+    }
+
+    fun hasSession(): Boolean = !accessToken.isNullOrBlank() || cookies.header().isNotEmpty()
+
+    fun adoptCookies(cookieHeader: String) {
+        cookies.import(cookieHeader)
+        saveToken(null)
+    }
+
+    suspend fun ensureAccessToken(forceRefresh: Boolean = false): String {
+        if (!forceRefresh) accessToken?.takeIf { it.isNotBlank() }?.let { return it }
+        return tokenLock.withLock {
+            if (!forceRefresh) accessToken?.takeIf { it.isNotBlank() }?.let { return@withLock it }
+            if (cookies.header().isEmpty()) throw sessionLost()
+            val data = try {
+                apiRequest(
+                    "/accessToken",
+                    AccessTokenData.serializer(),
+                    queryParams = mapOf("app" to APP_ID),
+                )
+            } catch (e: ApiHttpError) {
+                if (e.code == 403) throw sessionLost() else throw e
+            }
+            val token = data.accessToken.takeIf { it.isNotBlank() }
+                ?: throw ApiError("Anime 365 не выдал access_token")
+            saveToken(token)
+            token
+        }
     }
 
     @Volatile private var known: Set<String> = BUILTIN.toSet()
@@ -258,7 +310,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
     suspend fun baseUrl(): String = "https://${host()}"
 
     // --- transport -------------------------------------------------------------------------------------
-    private suspend fun text(req: Request, allow403: Boolean = false): String = withContext(Dispatchers.IO) {
+    private suspend fun text(req: Request, allow4xx: Boolean = false): String = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
         val call = runCatching { http.newCall(req).await() }
             .onFailure { if (dumpDir != null) android.util.Log.w("A365", "${req.method} ${req.url.encodedPath} failed: $it") }
@@ -267,7 +319,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
             val body = r.body?.string().orEmpty()
             if (dumpDir != null) android.util.Log.d("A365", "${req.method} ${req.url.encodedPath} → ${r.code} in ${System.currentTimeMillis() - t0} ms")
             if (isHtmlResponse(body) && isMirrorBlockedBody(body)) throw MirrorBlockedException("Cloudflare challenge on ${req.url.host}")
-            if (!r.isSuccessful && !(allow403 && r.code == 403)) throw HttpError(r.code, body.take(300))
+            if (!r.isSuccessful && !(allow4xx && r.code in 400..499)) throw HttpError(r.code, body.take(300))
             // Debug builds keep the last copy of each site page, to check the parsers against real markup.
             if (dumpDir != null && !req.url.encodedPath.startsWith("/api")) runCatching {
                 val name = (req.url.encodedPath.trim('/').ifEmpty { "index" } + "_" + req.url.query.orEmpty()).replace(Regex("[^\\w.-]"), "_").take(80)
@@ -280,22 +332,67 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
     private val dumpDir: java.io.File? =
         if (app.neifur.BuildConfig.DEBUG) java.io.File(context.filesDir, "pages").apply { mkdirs() } else null
 
-    private suspend fun <T> api(path: String, ser: KSerializer<T>): T = mirrored { base ->
-        val raw = text(Request.Builder().url("$base/api$path").header("Accept", "application/json").build(), allow403 = true)
-        if (isHtmlResponse(raw)) throw MirrorBlockedException("HTML response instead of JSON on $base")
-        val root = runCatching { AppJson.parseToJsonElement(raw).jsonObject }.getOrNull()
-            ?: throw ApiError("Anime 365 ответил что-то непонятное")
-        root["error"]?.jsonObject?.let { err ->
-            val code = err["code"]?.jsonPrimitive?.intOrNull ?: 0
-            val msg = runCatching { err["message"]!!.jsonPrimitive.content }.getOrNull().orEmpty()
-            when {
-                code == 403 && msg.contains("login", true) -> throw sessionLost()
-                msg.contains("subscription", true) -> throw SubscriptionRequired()
-                code == 404 -> throw ApiError("Не найдено на Anime 365")
-                else -> throw ApiError(msg.ifBlank { "Ошибка Anime 365 ($code)" })
+    private suspend fun <T> api(path: String, ser: KSerializer<T>): T = apiRequest(path, ser)
+
+    private suspend fun <T> apiRequest(
+        path: String,
+        ser: KSerializer<T>,
+        method: String = "GET",
+        jsonBody: String? = null,
+        requireToken: Boolean = false,
+        optionalToken: Boolean = false,
+        queryParams: Map<String, String> = emptyMap(),
+    ): T {
+        var retriedToken = false
+        while (true) {
+            val token = when {
+                requireToken -> ensureAccessToken()
+                optionalToken -> accessToken?.takeIf { it.isNotBlank() }
+                    ?: if (cookies.header().isNotEmpty()) runCatching { ensureAccessToken() }.getOrNull() else null
+                else -> null
+            }
+            try {
+                return mirrored { base ->
+                    val urlBuilder = "$base/api$path".toHttpUrl().newBuilder()
+                    queryParams.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+                    if (!token.isNullOrBlank()) urlBuilder.addQueryParameter("access_token", token)
+                    val reqBuilder = Request.Builder()
+                        .url(urlBuilder.build())
+                        .header("Accept", "application/json")
+                    when (method) {
+                        "GET" -> reqBuilder.get()
+                        "DELETE" -> if (jsonBody != null) reqBuilder.delete(jsonBody.toRequestBody(JSON_MEDIA)) else reqBuilder.delete()
+                        "POST" -> reqBuilder.post((jsonBody ?: "").toRequestBody(if (jsonBody != null) JSON_MEDIA else null))
+                        "PATCH" -> reqBuilder.patch((jsonBody ?: "{}").toRequestBody(JSON_MEDIA))
+                        else -> reqBuilder.method(method, jsonBody?.toRequestBody(JSON_MEDIA))
+                    }
+                    val raw = text(reqBuilder.build(), allow4xx = true)
+                    if (isHtmlResponse(raw)) throw MirrorBlockedException("HTML response instead of JSON on $base")
+                    val root = runCatching { AppJson.parseToJsonElement(raw).jsonObject }.getOrNull()
+                        ?: throw ApiError("Anime 365 ответил что-то непонятное")
+                    root["error"]?.jsonObject?.let { err ->
+                        val code = err["code"]?.jsonPrimitive?.intOrNull ?: 0
+                        val msg = runCatching { err["message"]!!.jsonPrimitive.content }.getOrNull().orEmpty()
+                        when {
+                            msg.contains("subscription", true) -> throw SubscriptionRequired()
+                            path != "/login" && code == 403 && (requireToken || msg.contains("login", true) || msg.contains("authorization", true)) ->
+                                throw TokenRejectedException(msg)
+                            code == 404 -> throw ApiHttpError(404, "Не найдено на Anime 365")
+                            else -> throw ApiHttpError(code, msg.ifBlank { "Ошибка Anime 365 ($code)" })
+                        }
+                    }
+                    AppJson.decodeFromJsonElement(ser, root["data"] ?: throw ApiError("Пустой ответ Anime 365"))
+                }
+            } catch (e: TokenRejectedException) {
+                if ((requireToken || optionalToken) && !retriedToken && cookies.header().isNotEmpty()) {
+                    retriedToken = true
+                    saveToken(null)
+                    continue
+                }
+                if (requireToken || optionalToken) saveToken(null)
+                throw sessionLost()
             }
         }
-        AppJson.decodeFromJsonElement(ser, root["data"] ?: throw ApiError("Пустой ответ Anime 365"))
     }
 
     private suspend fun page(path: String): String = mirrored { base -> text(Request.Builder().url(base + path).build()) }
@@ -394,99 +491,212 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
     }
 
     // --- playback --------------------------------------------------------------------------------------
-    suspend fun embed(translationId: Long): Embed = api("/translations/embed/$translationId", Embed.serializer()).also { e ->
-        if (dumpDir != null) android.util.Log.d("A365", "embed $translationId: " + e.stream.joinToString { "${it.height}p×${it.urls.size}" })
-    }
+    suspend fun embed(translationId: Long): Embed =
+        apiRequest("/translations/embed/$translationId", Embed.serializer(), optionalToken = true).also { e ->
+            if (dumpDir != null) android.util.Log.d("A365", "embed $translationId: " + e.stream.joinToString { "${it.height}p×${it.urls.size}" })
+        }
 
     /** Subtitle files are served to the signed-in session only, so they're fetched here rather than by the player. */
     suspend fun subtitles(url: String): String = mirrored { base ->
-        val body = text(Request.Builder().url(SitePages.resolve(base, url)).build())
+        val rawUrl = SitePages.resolve(base, url)
+        val reqUrl = if (cookies.header().isEmpty() && !accessToken.isNullOrBlank()) {
+            rawUrl.toHttpUrl().newBuilder().addQueryParameter("access_token", accessToken).build()
+        } else {
+            rawUrl.toHttpUrl()
+        }
+        val body = text(Request.Builder().url(reqUrl).build())
         if (isHtmlResponse(body)) throw ApiError("Сервер вернул HTML вместо субтитров")
         body
     }
 
     // --- account ---------------------------------------------------------------------------------------
-    private val commentCache = ConcurrentHashMap<Long, String>()
 
     suspend fun login(email: String, password: String): Profile {
-        val html = post("/users/login", mapOf("LoginForm[username]" to email.trim(), "LoginForm[password]" to password, "dynpage" to "1", "yt0" to ""))
-        if (SitePages.loginFailed(html)) throw InvalidCredentials()
+        val cleanEmail = email.trim()
+        val data = try {
+            apiRequest(
+                "/login",
+                AccessTokenData.serializer(),
+                queryParams = mapOf("app" to APP_ID, "email" to cleanEmail, "password" to password),
+            )
+        } catch (e: ApiHttpError) {
+            if (e.code == 403) throw InvalidCredentials() else throw e
+        }
+        val token = data.accessToken.takeIf { it.isNotBlank() }
+            ?: throw ApiError("Anime 365 не выдал access_token")
+        saveToken(token)
+        // Best-effort site login so /diagnostic video channel switching also has web cookies.
+        runCatching {
+            post(
+                "/users/login",
+                mapOf("LoginForm[username]" to cleanEmail, "LoginForm[password]" to password, "dynpage" to "1", "yt0" to ""),
+            )
+        }
         return profile() ?: throw ApiError("Не получилось войти. Попробуйте вход через сайт")
     }
 
     /** The signed-in viewer, or null when the session is missing or expired. */
-    suspend fun profile(): Profile? {
-        if (cookies.header().isEmpty()) return null
-        return mirrored { base -> SitePages.profile(text(Request.Builder().url("$base/users/profile?dynpage=1").build()), base) }
+    suspend fun profile(cachedAvatarFor: ((Long) -> String?)? = null): Profile? {
+        if (!hasSession()) return null
+        if (accessToken.isNullOrBlank() && cookies.header().isNotEmpty()) {
+            runCatching { ensureAccessToken() }
+        }
+        var u = try {
+            apiRequest("/me", ApiUser.serializer(), optionalToken = true)
+        } catch (_: SignInRequired) {
+            return null
+        }
+        // If a saved token was revoked (e.g. password reset) while site cookies remain valid, refresh the token once.
+        if (!u.isLogined && !accessToken.isNullOrBlank() && cookies.header().isNotEmpty()) {
+            saveToken(null)
+            runCatching { ensureAccessToken(forceRefresh = true) }
+            u = try {
+                apiRequest("/me", ApiUser.serializer(), optionalToken = true)
+            } catch (_: SignInRequired) {
+                return null
+            }
+        }
+        if (!u.isLogined || u.id <= 0L) return null
+        val subscribedUntil = if (u.isPremium) u.premiumUntil?.let { SitePages.parseSubscriptionUntil(it) } else null
+        val apiAvatar = (u.avatarUrl ?: u.avatar)?.takeIf { it.isNotBlank() }?.let { raw ->
+            mirrored { base -> SitePages.resolve(base, raw) }
+        }
+        val avatar = apiAvatar
+            ?: cachedAvatarFor?.invoke(u.id)
+            ?: if (cookies.header().isNotEmpty()) {
+                runCatching {
+                    mirrored { base -> SitePages.profile(text(Request.Builder().url("$base/users/profile?dynpage=1").build()), base)?.avatarUrl }
+                }.getOrNull()
+            } else null
+        return Profile(u.id, u.name.ifBlank { "Профиль" }, avatar, u.isPremium, subscribedUntil)
     }
 
     fun logout() {
         cookies.clear()
-        commentCache.clear()
+        saveToken(null)
     }
 
     /** Called when the site turns out to have ended a session the app still holds (password changed, expired). */
     @Volatile var onSessionLost: (() -> Unit)? = null
 
     private fun sessionLost(): SignInRequired {
-        if (cookies.header().isNotEmpty()) onSessionLost?.invoke()
+        if (hasSession()) onSessionLost?.invoke()
         return SignInRequired()
     }
 
-    /** Every list of the viewer at once, each row with its status. */
-    suspend fun allLists(userId: Long): List<ListEntry> {
-        val html = page("/users/$userId/list?dynpage=1")
-        if (SitePages.isSignedOut(html)) throw sessionLost()
-        return SitePages.list(html)
-    }
+    private val apiListEntries = ListSerializer(AnimeListEntry.serializer())
+    private val watchNextList = ListSerializer(WatchNextItem.serializer())
 
-    suspend fun list(userId: Long, status: ListStatus): List<ListEntry> {
-        val html = page("/users/$userId/list/${status.path}?dynpage=1")
-        if (SitePages.isSignedOut(html)) throw sessionLost()
-        return SitePages.list(html)
-    }
-
-    suspend fun listRecord(seriesId: Long): ListRecord {
-        val html = page("/animelist/edit/$seriesId?mode=mini")
-        if (SitePages.isSignedOut(html)) throw sessionLost()
-        return SitePages.listRecord(html).also {
-            if (it.status == null) commentCache.remove(seriesId) else commentCache[seriesId] = it.comment
+    /** Every list of the viewer at once, ordered by recently updated first. */
+    suspend fun allLists(): List<ListEntry> {
+        val out = ArrayList<ListEntry>()
+        var offset = 0
+        val pageLimit = 100
+        while (offset < 10_000) {
+            val page = apiRequest(
+                "/me/anime-list",
+                apiListEntries,
+                requireToken = true,
+                queryParams = mapOf("limit" to pageLimit.toString(), "offset" to offset.toString()),
+            )
+            page.forEach { out += it.toListEntry() }
+            if (page.size < pageLimit) break
+            offset += page.size
         }
+        return out
     }
 
-    /** [status] null removes the title from the list. */
-    suspend fun setListRecord(seriesId: Long, status: ListStatus?, watched: Int, score: Int?, comment: String? = null) {
-        if (status == null) commentCache.remove(seriesId)
-        val resolvedComment = if (status == null) {
-            ""
+    suspend fun listRecord(seriesId: Long): ListRecord = try {
+        apiRequest("/me/anime-list/$seriesId", AnimeListEntry.serializer(), requireToken = true).toListRecord()
+    } catch (e: ApiHttpError) {
+        if (e.code == 404) ListRecord(null, 0, null) else throw e
+    }
+
+    private fun listJsonBody(seriesId: Long?, status: ListStatus, watched: Int, score: Int?, comment: String?): String =
+        buildJsonObject {
+            if (seriesId != null) put("seriesId", seriesId)
+            put("status", status.apiName)
+            put("episodes", watched.coerceAtLeast(0))
+            put("score", (score ?: 0).coerceIn(0, 10))
+            if (comment != null) put("comment", comment)
+        }.toString()
+
+    /** [status] null removes the title from the list. Returns the saved entry, or null when deleted. */
+    suspend fun setListRecord(
+        seriesId: Long,
+        status: ListStatus?,
+        watched: Int,
+        score: Int?,
+        comment: String? = null,
+        existsHint: Boolean = true,
+    ): ListEntry? {
+        if (status == null) {
+            try {
+                apiRequest("/me/anime-list/$seriesId", JsonElement.serializer(), method = "DELETE", requireToken = true)
+            } catch (e: ApiHttpError) {
+                if (e.code != 404) throw e
+            }
+            return null
+        }
+        val saved = if (existsHint) {
+            try {
+                apiRequest(
+                    "/me/anime-list/$seriesId",
+                    AnimeListEntry.serializer(),
+                    method = "PATCH",
+                    jsonBody = listJsonBody(null, status, watched, score, comment),
+                    requireToken = true,
+                )
+            } catch (e: ApiHttpError) {
+                if (e.code != 404) throw e
+                apiRequest(
+                    "/me/anime-list",
+                    AnimeListEntry.serializer(),
+                    method = "POST",
+                    jsonBody = listJsonBody(seriesId, status, watched, score, comment),
+                    requireToken = true,
+                )
+            }
         } else {
-            comment ?: commentCache[seriesId] ?: runCatching { listRecord(seriesId).comment }.getOrDefault("").also {
-                commentCache[seriesId] = it
+            try {
+                apiRequest(
+                    "/me/anime-list",
+                    AnimeListEntry.serializer(),
+                    method = "POST",
+                    jsonBody = listJsonBody(seriesId, status, watched, score, comment),
+                    requireToken = true,
+                )
+            } catch (e: ApiHttpError) {
+                if (e.code != 409) throw e
+                apiRequest(
+                    "/me/anime-list/$seriesId",
+                    AnimeListEntry.serializer(),
+                    method = "PATCH",
+                    jsonBody = listJsonBody(null, status, watched, score, comment),
+                    requireToken = true,
+                )
             }
         }
-        val html = try {
-            post(
-                "/animelist/edit/$seriesId?mode=mini",
-                mapOf(
-                    "UsersRates[score]" to (score ?: 0).toString(), "UsersRates[episodes]" to watched.toString(),
-                    "UsersRates[status]" to (status?.id ?: 99).toString(), "UsersRates[comment]" to resolvedComment,
-                ),
-            )
-        } catch (e: HttpError) {
-            if (e.code == 403) throw sessionLost() else throw e
-        }
-        if (SitePages.isSignedOut(html)) throw sessionLost()
+        return saved.toListEntry()
     }
 
-    /** Marks the episode of this translation as watched; the site moves the list counter itself. */
-    suspend fun markWatched(translationId: Long) {
-        val html = try {
-            post("/translations/watched/$translationId", emptyMap())
-        } catch (e: HttpError) {
-            if (e.code == 403) throw sessionLost() else throw e
-        }
-        if (SitePages.isSignedOut(html)) throw sessionLost()
-    }
+    /** Marks the episode of this translation as watched; the site returns the updated list entry. */
+    suspend fun markWatched(translationId: Long): ListEntry? =
+        apiRequest(
+            "/translations/$translationId/watched",
+            WatchedResult.serializer(),
+            method = "POST",
+            requireToken = true,
+        ).userRate?.toListEntry()
+
+    /** Next unwatched episodes from "Смотрю" and "Запланировано", ordered as on the site. */
+    suspend fun watchNext(limit: Int = 50, offset: Int = 0): List<WatchNextItem> =
+        apiRequest(
+            "/me/watch-next",
+            watchNextList,
+            requireToken = true,
+            queryParams = mapOf("limit" to limit.coerceIn(1, 100).toString(), "offset" to offset.coerceAtLeast(0).toString()),
+        )
 
     // --- video channels ----------------------------------------------------------------------------------
 

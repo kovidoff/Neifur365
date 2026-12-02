@@ -38,6 +38,7 @@ import kotlinx.serialization.json.jsonObject
 import app.neifur.container
 import app.neifur.core.ApiError
 import app.neifur.core.userMessage
+import app.neifur.data.a365.ApiHttpError
 import app.neifur.data.a365.EmbedStream
 import app.neifur.data.a365.Picker
 import app.neifur.data.a365.Translation
@@ -574,8 +575,15 @@ class PlayerActivity : ComponentActivity() {
                 return@launch
             }
             runCatching { container.a365.markWatched(tr.id) }
-                .onSuccess { if (animeId > 0L) container.lists.reload(animeId) }
-                .onFailure { container.prefs.enqueuePendingWatched(tr.id, animeId) }
+                .onSuccess { entry ->
+                    if (entry != null) container.lists.applyEntry(entry)
+                    else if (animeId > 0L) container.lists.reload(animeId)
+                }
+                .onFailure { e ->
+                    if (e !is ApiHttpError || (e.code != 422 && e.code != 404)) {
+                        container.prefs.enqueuePendingWatched(tr.id, animeId)
+                    }
+                }
         }
     }
 

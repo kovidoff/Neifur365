@@ -102,8 +102,9 @@ class LibraryVm(private val c: Container) : ViewModel() {
     var undoGen by mutableIntStateOf(0)
         private set
 
-    fun refresh() = c.lists.refresh()
+    fun refresh() = c.lists.refresh(countAiredNow = true)
     fun refreshIfStale() = c.lists.refreshIfStale()
+    fun ensureAiredCounts(force: Boolean = false) = c.lists.ensureAiredCounts(force)
 
     fun bump(t: ListedTitle) = viewModelScope.launch {
         c.lists.bump(t.entry.seriesId).onFailure { notice = LibraryNotice(it.userMessage()) }
@@ -168,6 +169,7 @@ fun LibraryScreen(open: OpenAnime, scrollTopSignal: Int = 0, onDownloads: () -> 
     val focus = LocalFocusManager.current
     val signedIn = account is AccountState.SignedIn
     LaunchedEffect(signedIn) { if (signedIn) vm.refreshIfStale() }
+    LaunchedEffect(signedIn, lists.loaded) { if (signedIn && lists.loaded) vm.ensureAiredCounts() }
     LaunchedEffect(vm.notice) {
         val n = vm.notice ?: return@LaunchedEffect
         kotlinx.coroutines.delay(if (n.onUndo != null) 4500 else 3500)

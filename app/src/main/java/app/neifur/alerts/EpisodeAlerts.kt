@@ -119,13 +119,13 @@ object EpisodeAlerts {
      * to see the notifications without waiting for a release.
      */
     suspend fun check(c: Container, demo: Boolean = false): List<EpisodeAlert> = checkMutex.withLock {
-        val profile = c.a365.profile() ?: return@withLock emptyList()
+        c.a365.profile() ?: return@withLock emptyList()
         val planned = c.prefs.alertsPlanned.first()
         val myStudio = c.prefs.alertsMyStudio.first()
         val preferred = runCatching { TranslationKind.valueOf(c.prefs.preferredKind.first()) }.getOrDefault(TranslationKind.VoiceRu)
         val studios = c.prefs.favouriteStudios.first().toMap()
         val favourites = studios.keys.toList()
-        val entries = c.a365.allLists(profile.id)
+        val entries = c.a365.allLists()
             .filter { it.status == ListStatus.Watching || (planned && it.status == ListStatus.Planned) }
         if (entries.isEmpty()) return@withLock emptyList()
         // One request for the cards tells which titles still air (or recently finished before our last seen mark).

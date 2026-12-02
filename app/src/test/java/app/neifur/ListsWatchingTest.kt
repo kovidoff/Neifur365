@@ -124,4 +124,12 @@ class ListsWatchingTest {
         val history = listOf(entry("1", ep = 5, at = 999))
         assertEquals(listOf(3L, 2L, 1L, 4L), state.display(ListStatus.Watching, history, sort = ListSort.NewEpisodes).map { it.entry.seriesId })
     }
+
+    @Test fun updatedAtTieBreaksCrossDeviceTitlesWithoutPhoneHistory() {
+        val old = 1L to ListedTitle(ListEntry(1, "Старый", 2, 12, null, ListStatus.Watching, updatedAt = "2026-11-01 12:00:00"), Series(1))
+        val mid = 2L to ListedTitle(ListEntry(2, "Средний", 4, 12, null, ListStatus.Watching, updatedAt = "2026-11-20 12:00:00"), Series(2))
+        val fresh = 3L to ListedTitle(ListEntry(3, "Свежий с ПК", 5, 12, null, ListStatus.Watching, updatedAt = "2026-12-02 22:00:00"), Series(3))
+        val state = ListsState(loaded = true, titles = linkedMapOf(old, mid, fresh))
+        assertEquals(listOf(3L, 2L, 1L), state.watching(emptyList()).map { it.entry.seriesId })
+    }
 }

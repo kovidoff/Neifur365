@@ -1,5 +1,6 @@
 package app.neifur.data.a365
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -190,14 +191,20 @@ data class Profile(
 )
 
 @Serializable
-enum class ListStatus(val id: Int, val path: String, val title: String) {
-    Watching(1, "watching", "Смотрю"),
-    Planned(0, "planned", "Запланировано"),
-    Completed(2, "completed", "Просмотрено"),
-    OnHold(3, "onhold", "Отложено"),
-    Dropped(4, "dropped", "Брошено");
+enum class ListStatus(val id: Int, val path: String, val apiName: String, val title: String) {
+    Watching(1, "watching", "watching", "Смотрю"),
+    Planned(0, "planned", "planned", "Запланировано"),
+    Completed(2, "completed", "completed", "Просмотрено"),
+    OnHold(3, "onhold", "on_hold", "Отложено"),
+    Dropped(4, "dropped", "dropped", "Брошено");
 
-    companion object { fun of(id: Int) = entries.firstOrNull { it.id == id } }
+    companion object {
+        fun of(id: Int) = entries.firstOrNull { it.id == id }
+        fun fromApi(raw: String?): ListStatus? = when (raw) {
+            "rewatching" -> Watching
+            else -> entries.firstOrNull { it.apiName == raw }
+        }
+    }
 }
 
 /** The site's own words for each score. */
@@ -211,8 +218,91 @@ fun scoreLabel(score: Int): String = when (score) {
 data class ListEntry(
     val seriesId: Long, val title: String, val watched: Int, val total: Int?, val score: Int?,
     val status: ListStatus? = null,
+    val updatedAt: String? = null,
+    val posterUrl: String? = null,
 )
 
 /** The viewer's own record for one title; [status] null means "not in the list". */
 data class ListRecord(val status: ListStatus?, val watched: Int, val score: Int?, val comment: String = "")
+
+@Serializable
+data class ApiUser(
+    val isLogined: Boolean = false,
+    val id: Long = 0,
+    val name: String = "",
+    val isPremium: Boolean = false,
+    val premiumUntil: String? = null,
+    val avatar: String? = null,
+    val avatarUrl: String? = null,
+)
+
+@Serializable
+data class AccessTokenData(
+    @SerialName("access_token") val accessToken: String = "",
+)
+
+@Serializable
+data class AnimeListSeries(
+    val id: Long = 0,
+    val title: String = "",
+    val posterUrl: String? = null,
+)
+
+@Serializable
+data class AnimeListEntry(
+    val id: Long = 0,
+    val seriesId: Long = 0,
+    val status: String = "",
+    val episodes: Int = 0,
+    val score: Int = 0,
+    val comment: String? = null,
+    val rewatches: Int = 0,
+    val startedDateTime: String? = null,
+    val endedDateTime: String? = null,
+    val updatedDateTime: String? = null,
+    val series: AnimeListSeries = AnimeListSeries(),
+) {
+    fun toListEntry(): ListEntry = ListEntry(
+        seriesId = seriesId,
+        title = series.title,
+        watched = episodes,
+        total = null,
+        score = score.takeIf { it > 0 },
+        status = ListStatus.fromApi(status),
+        updatedAt = updatedDateTime,
+        posterUrl = series.posterUrl,
+    )
+
+    fun toListRecord(): ListRecord = ListRecord(
+        status = ListStatus.fromApi(status),
+        watched = episodes,
+        score = score.takeIf { it > 0 },
+        comment = comment.orEmpty(),
+    )
+}
+
+@Serializable
+data class WatchedResult(
+    val translationId: Long = 0,
+    val episodeId: Long = 0,
+    val userRate: AnimeListEntry? = null,
+)
+
+@Serializable
+data class WatchNextDisplayDate(
+    val kind: String = "",
+    val date: String = "",
+    val text: String = "",
+)
+
+@Serializable
+data class WatchNextItem(
+    val episode: Episode,
+    val series: AnimeListSeries,
+    val status: String = "",
+    val displayDate: WatchNextDisplayDate = WatchNextDisplayDate(),
+) {
+    val listStatus: ListStatus? get() = ListStatus.fromApi(status)
+    val isNewRelease: Boolean get() = displayDate.kind == "episode_uploaded"
+}
 

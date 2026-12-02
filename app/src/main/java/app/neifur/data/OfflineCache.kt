@@ -3,6 +3,7 @@ package app.neifur.data
 import android.content.Context
 import app.neifur.core.AppJson
 import app.neifur.data.a365.ListedTitle
+import app.neifur.data.a365.WatchNextItem
 import app.neifur.data.shikimori.Anime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -11,6 +12,9 @@ import java.io.File
 
 @Serializable
 data class CachedLists(val updatedAt: Long, val titles: List<ListedTitle>)
+
+@Serializable
+data class CachedWatchNext(val updatedAt: Long, val items: List<WatchNextItem>)
 
 @Serializable
 data class CachedSchedule(val updatedAt: Long, val animes: List<Anime>)
@@ -23,6 +27,7 @@ class OfflineCache(context: Context) {
     private val dir = File(context.filesDir, "offline_cache").apply { mkdirs() }
 
     private fun listsFile(userId: Long) = File(dir, "lists_$userId.json")
+    private fun watchNextFile(userId: Long) = File(dir, "watch_next_$userId.json")
     private fun scheduleFile() = File(dir, "schedule.json")
 
     suspend fun readLists(userId: Long): CachedLists? = withContext(Dispatchers.IO) {
@@ -39,6 +44,19 @@ class OfflineCache(context: Context) {
             }
             val payload = AppJson.encodeToString(CachedLists.serializer(), CachedLists(updatedAt, compact))
             atomicWrite(listsFile(userId), payload)
+        }
+    }
+
+    suspend fun readWatchNext(userId: Long): CachedWatchNext? = withContext(Dispatchers.IO) {
+        val f = watchNextFile(userId)
+        if (!f.exists()) return@withContext null
+        runCatching { AppJson.decodeFromString(CachedWatchNext.serializer(), f.readText()) }.getOrNull()
+    }
+
+    suspend fun writeWatchNext(userId: Long, items: List<WatchNextItem>, updatedAt: Long) = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = AppJson.encodeToString(CachedWatchNext.serializer(), CachedWatchNext(updatedAt, items))
+            atomicWrite(watchNextFile(userId), payload)
         }
     }
 

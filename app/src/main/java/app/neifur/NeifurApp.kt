@@ -29,6 +29,7 @@ import app.neifur.data.SavedAnime
 import app.neifur.data.aniskip.AniSkipApi
 import app.neifur.data.a365.Account
 import app.neifur.data.a365.AccountState
+import app.neifur.data.a365.ApiHttpError
 import app.neifur.data.a365.Lists
 import app.neifur.data.a365.ChannelPilot
 import app.neifur.data.a365.Anime365
@@ -148,12 +149,17 @@ class Container(app: Application) {
                 outboxLock.withLock {
                     val touchedAnime = LinkedHashSet<Long>()
                     for (item in pending) {
-                        val ok = runCatching { a365.markWatched(item.translationId) }.isSuccess
-                        if (ok) {
+                        val res = runCatching { a365.markWatched(item.translationId) }
+                        res.onSuccess { entry ->
                             prefs.removePendingWatched(item.translationId)
-                            if (item.animeId > 0L) touchedAnime += item.animeId
-                        } else if (!online.value) {
-                            break
+                            if (entry != null) lists.applyEntry(entry)
+                            else if (item.animeId > 0L) touchedAnime += item.animeId
+                        }.onFailure { err ->
+                            if (err is ApiHttpError && (err.code == 422 || err.code == 404)) {
+                                prefs.removePendingWatched(item.translationId)
+                            } else if (!online.value) {
+                                return@withLock
+                            }
                         }
                     }
                     touchedAnime.forEach { lists.reload(it) }

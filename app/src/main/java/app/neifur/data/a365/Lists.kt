@@ -61,6 +61,7 @@ data class ListsState(
             compareByDescending<ListedTitle> { last[it.entry.seriesId] ?: 0L }
                 .thenByDescending { it.behind > 0 }
                 .thenByDescending { it.airing }
+                .thenByDescending { it.entry.updatedAt.orEmpty() }
         )
     }
 
@@ -128,7 +129,12 @@ class Lists(
 ) {
     private val _state = MutableStateFlow(ListsState())
     val state: StateFlow<ListsState> = _state
+    private val _watchNext = MutableStateFlow<List<WatchNextItem>>(emptyList())
+    val watchNext: StateFlow<List<WatchNextItem>> = _watchNext
     private var job: Job? = null
+    private var airedJob: Job? = null
+    private var watchNextJob: Job? = null
+    @Volatile private var airedCountedAt: Long = 0L
     private val gate = Semaphore(3)
 
     init {
@@ -144,10 +150,20 @@ class Lists(
                                     updatedAt = cached.updatedAt,
                                 )
                             }
+                            offlineCache?.readWatchNext(s.profile.id)?.let { cached ->
+                                _watchNext.value = cached.items
+                            }
                         }
                         refresh()
                     }
-                    AccountState.SignedOut -> { job?.cancel(); _state.value = ListsState() }
+                    AccountState.SignedOut -> {
+                        job?.cancel()
+                        airedJob?.cancel()
+                        watchNextJob?.cancel()
+                        airedCountedAt = 0L
+                        _state.value = ListsState()
+                        _watchNext.value = emptyList()
+                    }
                     AccountState.Unknown -> {}
                 }
             }
@@ -161,25 +177,44 @@ class Lists(
         scope.launch { offlineCache?.writeLists(userId, cur.titles, cur.updatedAt) }
     }
 
-    /** Reloads every list in one request, then the cards and, for airing titles, how many episodes are out. */
-    fun refresh() {
+    private fun persistWatchNext(userId: Long, items: List<WatchNextItem>, now: Long) {
+        scope.launch { offlineCache?.writeWatchNext(userId, items, now) }
+    }
+
+    /** Reloads every list and watch-next queue via JSON API, plus series cards. Aired episode counts load lazily in Library. */
+    fun refresh(countAiredNow: Boolean = false) {
         val user = account.profile ?: return
         job?.cancel()
+        airedJob?.cancel()
+        watchNextJob?.cancel()
         _state.update { it.copy(loading = true, error = null) }
         job = scope.launch {
             runCatching {
-                val entries = api.allLists(user.id)
-                val cards = runCatching { api.cards(entries.map { it.seriesId }) }.getOrDefault(emptyList()).associateBy { it.id }
-                val known = _state.value.titles
-                entries.associate { e -> e.seriesId to ListedTitle(e, cards[e.seriesId] ?: known[e.seriesId]?.series, known[e.seriesId]?.aired) }
-            }.onSuccess { titles ->
-                _state.value = ListsState(loaded = true, titles = titles, updatedAt = System.currentTimeMillis())
+                coroutineScope {
+                    val entriesDef = async { api.allLists() }
+                    val nextDef = async { runCatching { api.watchNext(limit = 50) }.getOrNull() }
+                    val entries = entriesDef.await()
+                    val cards = runCatching { api.cards(entries.map { it.seriesId }) }.getOrDefault(emptyList()).associateBy { it.id }
+                    val known = _state.value.titles
+                    val titles = entries.associate { e ->
+                        e.seriesId to ListedTitle(e, cards[e.seriesId] ?: known[e.seriesId]?.series, known[e.seriesId]?.aired)
+                    }
+                    titles to nextDef.await()
+                }
+            }.onSuccess { (titles, next) ->
+                val now = System.currentTimeMillis()
+                _state.value = ListsState(loaded = true, titles = titles, updatedAt = now)
+                if (next != null) {
+                    _watchNext.value = next
+                    persistWatchNext(user.id, next, now)
+                }
                 persistSnapshot()
                 titles.values.filter { it.series == null }.forEach { fill(it.entry.seriesId) }
-                // Count aired episodes for "Смотрю" first so huge "Запланировано" lists never delay fresh badges.
-                countAired(titles.values.filter { it.airing && it.status == ListStatus.Watching })
-                countAired(titles.values.filter { it.airing && it.status == ListStatus.Planned })
-                persistSnapshot()
+                if (countAiredNow) {
+                    runAiredCounts()
+                } else {
+                    airedCountedAt = 0L
+                }
             }.onFailure { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 // If we already have cached titles loaded, clear loading quietly without wiping the offline view.
@@ -192,6 +227,37 @@ class Lists(
     fun refreshIfStale(maxAgeMs: Long = 120_000) {
         val s = _state.value
         if (!s.loading && System.currentTimeMillis() - s.updatedAt > maxAgeMs) refresh()
+    }
+
+    /** Lazily counts aired episodes for airing Watching & Planned titles (used by Library "+N серий" badges). */
+    fun ensureAiredCounts(force: Boolean = false) {
+        if (account.profile == null || !_state.value.loaded) return
+        if (!force && airedJob?.isActive == true) return
+        val cur = _state.value.titles.values
+        val stale = force || System.currentTimeMillis() - airedCountedAt > 120_000L ||
+            cur.any { it.airing && it.status == ListStatus.Watching && it.aired == null }
+        if (!stale) return
+        airedJob?.cancel()
+        airedJob = scope.launch { runAiredCounts() }
+    }
+
+    private suspend fun runAiredCounts() {
+        val list = _state.value.titles.values
+        // Count aired episodes for "Смотрю" first so huge "Запланировано" lists never delay fresh badges.
+        countAired(list.filter { it.airing && it.status == ListStatus.Watching })
+        countAired(list.filter { it.airing && it.status == ListStatus.Planned })
+        airedCountedAt = System.currentTimeMillis()
+        persistSnapshot()
+    }
+
+    private fun refreshWatchNext() {
+        val userId = account.profile?.id ?: return
+        watchNextJob?.cancel()
+        watchNextJob = scope.launch {
+            val next = runCatching { api.watchNext(limit = 50) }.getOrNull() ?: return@launch
+            _watchNext.value = next
+            persistWatchNext(userId, next, System.currentTimeMillis())
+        }
     }
 
     private suspend fun countAired(list: List<ListedTitle>) = coroutineScope {
@@ -222,11 +288,22 @@ class Lists(
             s.copy(titles = titles)
         }
         if (status != null && (before?.series == null || (series?.airing == true && before.aired == null))) fill(seriesId)
-        return runCatching { api.setListRecord(seriesId, status, watched, score) }
-            .onSuccess { persistSnapshot() }
+        return runCatching { api.setListRecord(seriesId, status, watched, score, existsHint = before != null) }
+            .onSuccess { saved ->
+                if (saved != null) {
+                    _state.update { s ->
+                        val prev = s.titles[seriesId]
+                        val merged = saved.copy(total = prev?.entry?.total ?: saved.total)
+                        s.copy(titles = s.titles + (seriesId to ListedTitle(merged, prev?.series ?: series, prev?.aired)))
+                    }
+                }
+                persistSnapshot()
+                refreshWatchNext()
+            }
             .onFailure {
                 _state.update { s -> s.copy(titles = if (before == null) s.titles - seriesId else s.titles + (seriesId to before)) }
             }
+            .map { }
     }
 
     /**
@@ -253,7 +330,20 @@ class Lists(
         return set(seriesId, if (done) ListStatus.Completed else t.status ?: ListStatus.Watching, if (total != null) minOf(next, total) else next, t.entry.score)
     }
 
-    /** After the site marked an episode (the player does that itself), read the title's record back. */
+    /** Applies the updated entry returned by `POST /api/translations/{id}/watched` without an extra GET. */
+    fun applyEntry(entry: ListEntry, series: Series? = null) {
+        _state.update { s ->
+            val prev = s.titles[entry.seriesId]
+            val merged = entry.copy(total = prev?.entry?.total ?: entry.total)
+            s.copy(titles = s.titles + (entry.seriesId to ListedTitle(merged, prev?.series ?: series, prev?.aired)))
+        }
+        val now = _state.value.titles[entry.seriesId]
+        if (now != null && (now.series == null || (now.airing && now.aired == null))) fill(entry.seriesId)
+        persistSnapshot()
+        refreshWatchNext()
+    }
+
+    /** After the site marked an episode, read the title's record back (fallback if userRate wasn't returned). */
     fun reload(seriesId: Long, series: Series? = null) = scope.launch {
         val r = runCatching { api.listRecord(seriesId) }.getOrNull() ?: return@launch
         _state.update { s ->
@@ -267,6 +357,8 @@ class Lists(
         }
         val now = _state.value.titles[seriesId]
         if (now != null && (now.series == null || (now.airing && now.aired == null))) fill(seriesId)
+        persistSnapshot()
+        refreshWatchNext()
     }
 
     /** The title's record: from the loaded lists, or asked from the site when they aren't loaded yet. */

@@ -1,6 +1,8 @@
 package app.neifur
 
 import app.neifur.core.AppJson
+import app.neifur.data.a365.AnimeListEntry
+import app.neifur.data.a365.ApiUser
 import app.neifur.data.a365.ChannelSpeed
 import app.neifur.data.a365.Episode
 import app.neifur.data.a365.ListStatus
@@ -10,11 +12,14 @@ import app.neifur.data.a365.SitePages
 import app.neifur.data.a365.Translation
 import app.neifur.data.a365.TranslationKind
 import app.neifur.data.a365.VideoChannel
+import app.neifur.data.a365.WatchNextItem
+import app.neifur.data.a365.WatchedResult
 import app.neifur.data.a365.hostMatchesDomain
 import app.neifur.data.a365.isHardMirrorFailure
 import app.neifur.data.a365.isHtmlResponse
 import app.neifur.data.a365.isMirrorBlockedBody
 import app.neifur.data.a365.pickBetterChannel
+import app.neifur.ui.screens.filterWatchNextForHome
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -133,32 +138,72 @@ class Anime365Test {
         assertNull(SitePages.profile("<p>ID аккаунта: 307957</p>", "https://anime365.ru")!!.subscribed)
     }
 
-    @Test fun listPageParses() {
-        val html = """
-            <div class="card m-animelist-card"><table>
-            <tr class="m-animelist-item" data-id="30414"><td><a href="/catalog/x-30414">Фрирен</a></td>
-              <td data-name="episodes">5 / 28</td><td data-name="score">9</td></tr>
-            <tr class="m-animelist-item" data-id="2400"><td><a href="/catalog/y-2400">Алхимик</a></td>
-              <td data-name="episodes">0 / ?</td><td data-name="score"></td></tr>
-            </table></div>
+    @Test fun apiUserAndListModelsParseAndMap() {
+        val user = AppJson.decodeFromString(
+            ApiUser.serializer(),
+            """{"isLogined":true,"id":307957,"name":"Testing789","isPremium":true,"premiumUntil":"2027-03-01"}""",
+        )
+        assertTrue(user.isLogined)
+        assertEquals(307957L, user.id)
+        assertTrue(user.isPremium)
+        assertEquals("2027-03-01", SitePages.parseSubscriptionUntil(user.premiumUntil!!))
+
+        val onHoldJson = """
+            {"id":10,"seriesId":30414,"status":"on_hold","episodes":3,"score":0,"comment":"Жду проду",
+             "rewatches":0,"startedDateTime":null,"endedDateTime":null,"updatedDateTime":"2026-12-02 20:15:30",
+             "series":{"id":30414,"title":"Фрирен","posterUrl":"https://cdn.example/frieren.jpg"}}
         """.trimIndent()
-        val l = SitePages.list(html)
-        assertEquals(2, l.size)
-        assertEquals(5, l[0].watched); assertEquals(28, l[0].total); assertEquals(9, l[0].score)
-        assertNull(l[1].total); assertNull(l[1].score)
+        val onHold = AppJson.decodeFromString(AnimeListEntry.serializer(), onHoldJson)
+        val entry = onHold.toListEntry()
+        assertEquals(ListStatus.OnHold, entry.status)
+        assertEquals(3, entry.watched)
+        assertNull(entry.score)
+        assertEquals("2026-12-02 20:15:30", entry.updatedAt)
+        assertEquals("https://cdn.example/frieren.jpg", entry.posterUrl)
+        assertEquals("Жду проду", onHold.toListRecord().comment)
+
+        // Imported "rewatching" maps cleanly to Watching instead of getting dropped.
+        assertEquals(ListStatus.Watching, ListStatus.fromApi("rewatching"))
+        assertEquals("on_hold", ListStatus.OnHold.apiName)
+
+        val watchedJson = """
+            {"translationId":2423373,"episodeId":291395,"userRate":{
+              "id":10,"seriesId":30414,"status":"watching","episodes":4,"score":9,"comment":null,
+              "rewatches":0,"startedDateTime":null,"endedDateTime":null,"updatedDateTime":"2026-12-02 21:00:00",
+              "series":{"id":30414,"title":"Фрирен","posterUrl":"https://cdn.example/frieren.jpg"}
+            }}
+        """.trimIndent()
+        val watched = AppJson.decodeFromString(WatchedResult.serializer(), watchedJson)
+        assertEquals(4, watched.userRate?.toListEntry()?.watched)
+        assertEquals(9, watched.userRate?.toListEntry()?.score)
     }
 
-    @Test fun listRecordParses() {
-        val html = """
-            <input id="UsersRates_episodes" value="3">
-            <select id="UsersRates_status"><option value="0">План</option><option value="1" selected>Смотрю</option></select>
-            <select id="UsersRates_score"><option value="0">-</option><option value="8" selected>8</option></select>
-            <textarea id="UsersRates_comment" name="UsersRates[comment]">Шедевр 10/10</textarea>
+    @Test fun watchNextParsesAndHomeFiltersOnlyWatching() {
+        val raw = """
+            [
+              {"episode":{"id":101,"seriesId":30414,"episodeFull":"5 серия","episodeInt":5,"episodeTitle":"","episodeType":"tv","firstUploadedDateTime":"2026-12-02","isActive":1,"isFirstUploaded":1},
+               "series":{"id":30414,"title":"Фрирен","posterUrl":"https://cdn.example/1.jpg"},
+               "status":"watching",
+               "displayDate":{"kind":"episode_uploaded","date":"2026-12-02","text":"вышла 02.12.26"}},
+              {"episode":{"id":102,"seriesId":8245,"episodeFull":"1 серия","episodeInt":1,"episodeTitle":"","episodeType":"tv","firstUploadedDateTime":"2026-11-01","isActive":1,"isFirstUploaded":1},
+               "series":{"id":8245,"title":"В планах","posterUrl":"https://cdn.example/2.jpg"},
+               "status":"planned",
+               "displayDate":{"kind":"planned_since","date":"2026-12-01","text":"в планах с 01.12.26"}},
+              {"episode":{"id":103,"seriesId":9001,"episodeFull":"2 серия","episodeInt":2,"episodeTitle":"","episodeType":"tv","firstUploadedDateTime":"2026-11-20","isActive":1,"isFirstUploaded":1},
+               "series":{"id":9001,"title":"В процессе","posterUrl":"https://cdn.example/3.jpg"},
+               "status":"watching",
+               "displayDate":{"kind":"list_updated","date":"2026-11-30","text":"обновлено 30.11.26"}}
+            ]
         """.trimIndent()
-        val r = SitePages.listRecord(html)
-        assertEquals(ListStatus.Watching, r.status); assertEquals(3, r.watched); assertEquals(8, r.score)
-        assertEquals("Шедевр 10/10", r.comment)
-        assertNull(SitePages.listRecord("<button>Добавить в список</button>").status)
+        val items = AppJson.decodeFromString(ListSerializer(WatchNextItem.serializer()), raw)
+        assertEquals(3, items.size)
+        assertTrue(items[0].isNewRelease)
+        assertFalse(items[2].isNewRelease)
+
+        val home = filterWatchNextForHome(items)
+        assertEquals(listOf(30414L, 9001L), home.map { it.series.id })
+        assertEquals("Серия 5", home[0].episode.label)
+        assertEquals("вышла 02.12.26", home[0].displayDate.text)
     }
 
     @Test fun hostMatchingRejectsSpoofedSuffixesAndMatchesSubdomains() {

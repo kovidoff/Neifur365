@@ -73,7 +73,8 @@ class Account(
     fun refresh(): Job {
         refreshJob?.cancel()
         val job = scope.launch {
-            runCatching { api.profile() }
+            val saved = runCatching { prefs.savedProfile() }.getOrNull()
+            runCatching { api.profile { id -> saved?.takeIf { it.id == id }?.avatarUrl } }
                 .onSuccess {
                     if (it != null) signIn(it)
                     else { unconfirmed = false; _state.value = AccountState.SignedOut; runCatching { prefs.saveProfile(null) } }
@@ -81,10 +82,9 @@ class Account(
                 .onFailure {
                     if (it is CancellationException) throw it
                     if (_state.value == AccountState.Unknown) {
-                        val last = runCatching { prefs.savedProfile() }.getOrNull()
                         // Either way the site hasn't said yet: ask again once the network is back.
                         unconfirmed = true
-                        _state.value = if (last != null) AccountState.SignedIn(last) else AccountState.SignedOut
+                        _state.value = if (saved != null) AccountState.SignedIn(saved) else AccountState.SignedOut
                     }
                 }
         }
@@ -98,11 +98,12 @@ class Account(
         return api.login(email, password).also { signIn(it) }
     }
 
-    /** After signing in through the site page: take its cookies and confirm who we are. */
+    /** After signing in through the site page: take its cookies, exchange for an access_token and confirm who we are. */
     suspend fun adoptBrowserSession(cookieHeader: String): Profile? {
         refreshJob?.cancel()
         refreshJob = null
-        api.cookies.import(cookieHeader)
+        api.adoptCookies(cookieHeader)
+        runCatching { api.ensureAccessToken(forceRefresh = true) }
         val p = runCatching { api.profile() }.getOrNull()
         if (p != null) signIn(p)
         return p

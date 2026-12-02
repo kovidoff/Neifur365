@@ -1,7 +1,6 @@
 package app.neifur.data.a365
 
 import org.jsoup.Jsoup
-import org.jsoup.nodes.Document
 
 /**
  * Parsers for the Anime 365 pages that have no JSON counterpart. Pure functions over HTML,
@@ -66,36 +65,6 @@ internal object SitePages {
         val series = parts.getOrNull(i + 1)?.substringAfterLast('-')?.toLongOrNull() ?: return null
         val episode = parts.getOrNull(i + 2)?.substringAfterLast('-')?.toLongOrNull() ?: return null
         return series to episode
-    }
-
-    /**
-     * Rows of a list page. The "all" page (`/users/<id>/list`) holds every list, one card per status
-     * (`data-status`), so one request brings in everything.
-     */
-    fun list(html: String): List<ListEntry> {
-        val doc = Jsoup.parse(html)
-        return doc.select("tr.m-animelist-item").mapNotNull { el ->
-            val status = el.parents().firstOrNull { it.hasAttr("data-status") }?.attr("data-status")?.toIntOrNull()?.let { ListStatus.of(it) }
-            val id = el.attr("data-id").toLongOrNull() ?: return@mapNotNull null
-            val title = el.selectFirst("a[href]")?.text()?.trim().orEmpty()
-            val eps = el.selectFirst("td[data-name=episodes]")?.text()?.trim().orEmpty().split("/").map { it.trim() }
-            val watched = eps.getOrNull(0)?.toIntOrNull() ?: 0
-            val total = eps.getOrNull(1)?.toIntOrNull()
-            val score = el.selectFirst("td[data-name=score]")?.text()?.trim()?.toIntOrNull()?.takeIf { it > 0 }
-            ListEntry(id, title, watched, total, score, status)
-        }
-    }
-
-    fun listRecord(html: String): ListRecord {
-        if (html.contains("Добавить в список")) return ListRecord(null, 0, null)
-        val doc: Document = Jsoup.parse(html)
-        val watched = doc.selectFirst("input#UsersRates_episodes")?.attr("value")?.toIntOrNull() ?: 0
-        val status = doc.selectFirst("select#UsersRates_status option[selected]")?.attr("value")?.toIntOrNull()?.let { ListStatus.of(it) }
-        val score = doc.selectFirst("#UsersRates_score option[selected]")?.attr("value")?.toIntOrNull()?.takeIf { it > 0 }
-        val comment = doc.selectFirst("textarea#UsersRates_comment, textarea[name='UsersRates[comment]'], input[name='UsersRates[comment]']")
-            ?.let { if (it.tagName().equals("textarea", true)) it.text() else it.attr("value") }
-            .orEmpty()
-        return ListRecord(status, watched, score, comment)
     }
 
     fun resolve(base: String, url: String): String = when {
