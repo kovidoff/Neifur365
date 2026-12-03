@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class)
 
 package app.neifur.ui.screens
 
@@ -16,8 +16,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -49,6 +47,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -117,8 +117,6 @@ fun ListEditor(
     var lastObservedSavedComment by remember { mutableStateOf(savedComment) }
     var commentFocused by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
-    val noteBringIntoView = remember { BringIntoViewRequester() }
-    val epBringIntoView = remember { BringIntoViewRequester() }
     val noteFocus = remember { FocusRequester() }
 
     LaunchedEffect(watched) {
@@ -182,23 +180,28 @@ fun ListEditor(
         contentColor = Nf.Text,
         dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(40.dp, 4.dp).clip(CircleShape).background(Nf.Line)) },
     ) {
-        // Read IME insets inside the ModalBottomSheet Dialog window (outside it reads the host Activity and stays 0).
+        // Track IME insets and visible viewport bottom inside the ModalBottomSheet Dialog window,
+        // locking the focused input's full container (+ bottom breathing room) 1:1 to the keyboard
+        // without post-animation jumps.
         val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-        LaunchedEffect(commentFocused, imeBottom) {
-            if (commentFocused && imeBottom > 0) {
-                noteBringIntoView.bringIntoView()
-                delay(120L)
-                noteBringIntoView.bringIntoView()
+        var viewportBottom by remember { mutableFloatStateOf(0f) }
+        var noteBottom by remember { mutableFloatStateOf(0f) }
+        var epBottom by remember { mutableFloatStateOf(0f) }
+
+        LaunchedEffect(commentFocused, imeBottom, noteBottom, viewportBottom) {
+            if (commentFocused && imeBottom > 0 && viewportBottom > 0f) {
+                val overflow = (noteBottom - viewportBottom).toInt()
+                if (overflow > 0) {
+                    scrollState.scrollTo((scrollState.value + overflow).coerceAtMost(scrollState.maxValue))
+                }
             }
         }
-        LaunchedEffect(commentFocused, commentDraft, imeBottom) {
-            if (commentFocused && imeBottom > 0) noteBringIntoView.bringIntoView()
-        }
-        LaunchedEffect(editingEp, imeBottom) {
-            if (editingEp && imeBottom > 0) {
-                epBringIntoView.bringIntoView()
-                delay(120L)
-                epBringIntoView.bringIntoView()
+        LaunchedEffect(editingEp, imeBottom, epBottom, viewportBottom) {
+            if (editingEp && imeBottom > 0 && viewportBottom > 0f) {
+                val overflow = (epBottom - viewportBottom).toInt()
+                if (overflow > 0) {
+                    scrollState.scrollTo((scrollState.value + overflow).coerceAtMost(scrollState.maxValue))
+                }
             }
         }
 
@@ -206,6 +209,7 @@ fun ListEditor(
             Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .onGloballyPositioned { viewportBottom = it.boundsInRoot().bottom }
                 .verticalScroll(scrollState)
                 .padding(bottom = 18.dp),
         ) {
@@ -239,7 +243,7 @@ fun ListEditor(
                         Label("Просмотрено серий")
                         Row(
                             Modifier
-                                .bringIntoViewRequester(epBringIntoView)
+                                .onGloballyPositioned { epBottom = it.boundsInRoot().bottom }
                                 .padding(horizontal = 22.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -345,7 +349,11 @@ fun ListEditor(
                     )
 
                     val commentDirty = commentDraft.trim() != savedComment
-                    Column(Modifier.fillMaxWidth().bringIntoViewRequester(noteBringIntoView)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { noteBottom = it.boundsInRoot().bottom },
+                    ) {
                         Row(
                             Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
