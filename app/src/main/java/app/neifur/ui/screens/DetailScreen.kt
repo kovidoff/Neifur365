@@ -846,7 +846,7 @@ fun DetailScreen(
             title = stub?.title.orEmpty(), record = vm.record, total = vm.series?.numberOfEpisodes?.takeIf { it > 0 },
             aired = (play as? PlayState.Ready)?.episodes?.size, isMovie = isMovie, airing = vm.series?.airing == true,
             onDismiss = { listSheet = false },
-            onChange = { st, w, sc, cm -> vm.setList(st, w, sc, cm) },
+            onChange = { st, w, sc -> vm.setList(st, w, sc) },
         )
         shotViewerIndex?.let { startIdx ->
             val shots = anime?.screenshots.orEmpty()
@@ -1463,16 +1463,6 @@ private fun ListSummaryPill(
             }
             Spacer(Modifier.weight(1f))
             Icon(Icons.Rounded.ChevronRight, null, tint = Nf.TextMute, modifier = Modifier.size(18.dp))
-        }
-        if (record.comment.isNotBlank()) {
-            Text(
-                record.comment,
-                style = Type.Caption,
-                color = Nf.TextDim,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 6.dp),
-            )
         }
     }
 }

@@ -41,9 +41,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -87,7 +84,7 @@ fun statusIcon(s: ListStatus?): ImageVector = when (s) {
 val ListOrder = listOf(ListStatus.Watching, ListStatus.Planned, ListStatus.Completed, ListStatus.OnHold, ListStatus.Dropped)
 
 /**
- * A title's place in the viewer's Anime 365 lists: which list, how many episodes are watched, the score, and a note.
+ * A title's place in the viewer's Anime 365 lists: which list, how many episodes are watched, and the score.
  * Stepper taps debounce locally (350 ms) and flush immediately on dismissal or direct entry.
  */
 @Composable
@@ -99,13 +96,12 @@ fun ListEditor(
     isMovie: Boolean,
     airing: Boolean = false,
     onDismiss: () -> Unit,
-    onChange: (ListStatus?, Int, Int?, String) -> Unit,
+    onChange: (ListStatus?, Int, Int?) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val status = record?.status
     val watched = record?.watched ?: 0
     val score = record?.score
-    val savedComment = record?.comment.orEmpty()
     // Episodes can't go past what exists: the full count, or what has aired for an ongoing title.
     val cap = total ?: aired
 
@@ -113,11 +109,7 @@ fun ListEditor(
     var pendingWatchedFlush by remember { mutableStateOf(false) }
     var editingEp by remember { mutableStateOf(false) }
     var epDraft by remember { mutableStateOf(watched.toString()) }
-    var commentDraft by remember { mutableStateOf(savedComment) }
-    var lastObservedSavedComment by remember { mutableStateOf(savedComment) }
-    var commentFocused by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
-    val noteFocus = remember { FocusRequester() }
 
     LaunchedEffect(watched) {
         if (!pendingWatchedFlush) {
@@ -125,31 +117,21 @@ fun ListEditor(
             if (!editingEp) epDraft = watched.toString()
         }
     }
-    LaunchedEffect(savedComment) {
-        if (savedComment != lastObservedSavedComment) {
-            if (commentDraft == lastObservedSavedComment) commentDraft = savedComment
-            lastObservedSavedComment = savedComment
-        }
-    }
     LaunchedEffect(localWatched, pendingWatchedFlush) {
         if (!pendingWatchedFlush) return@LaunchedEffect
         delay(350L)
         pendingWatchedFlush = false
         val done = !airing && total != null && total > 0 && localWatched >= total && status != ListStatus.Completed
-        val trimmed = commentDraft.trim()
-        lastObservedSavedComment = trimmed
-        onChange(if (done) ListStatus.Completed else status, localWatched, score, trimmed)
+        onChange(if (done) ListStatus.Completed else status, localWatched, score)
     }
 
     fun commitNow(
         nextStatus: ListStatus? = status,
         nextWatched: Int = localWatched,
         nextScore: Int? = score,
-        nextComment: String = commentDraft.trim(),
     ) {
         pendingWatchedFlush = false
-        lastObservedSavedComment = nextComment
-        onChange(nextStatus, nextWatched, nextScore, nextComment)
+        onChange(nextStatus, nextWatched, nextScore)
     }
 
     fun commitEpDraft() {
@@ -168,7 +150,7 @@ fun ListEditor(
 
     val dismiss: () -> Unit = {
         if (editingEp) commitEpDraft()
-        else if (pendingWatchedFlush || commentDraft.trim() != savedComment) commitNow()
+        else if (pendingWatchedFlush) commitNow()
         onDismiss()
     }
 
@@ -180,22 +162,10 @@ fun ListEditor(
         contentColor = Nf.Text,
         dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(40.dp, 4.dp).clip(CircleShape).background(Nf.Line)) },
     ) {
-        // Track IME insets and visible viewport bottom inside the ModalBottomSheet Dialog window,
-        // locking the focused input's full container (+ bottom breathing room) 1:1 to the keyboard
-        // without post-animation jumps.
         val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
         var viewportBottom by remember { mutableFloatStateOf(0f) }
-        var noteBottom by remember { mutableFloatStateOf(0f) }
         var epBottom by remember { mutableFloatStateOf(0f) }
 
-        LaunchedEffect(commentFocused, imeBottom, noteBottom, viewportBottom) {
-            if (commentFocused && imeBottom > 0 && viewportBottom > 0f) {
-                val overflow = (noteBottom - viewportBottom).toInt()
-                if (overflow > 0) {
-                    scrollState.scrollTo((scrollState.value + overflow).coerceAtMost(scrollState.maxValue))
-                }
-            }
-        }
         LaunchedEffect(editingEp, imeBottom, epBottom, viewportBottom) {
             if (editingEp && imeBottom > 0 && viewportBottom > 0f) {
                 val overflow = (epBottom - viewportBottom).toInt()
@@ -348,71 +318,9 @@ fun ListEditor(
                         modifier = Modifier.padding(horizontal = 22.dp).padding(top = 10.dp),
                     )
 
-                    val commentDirty = commentDraft.trim() != savedComment
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .onGloballyPositioned { noteBottom = it.boundsInRoot().bottom },
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("ЗАМЕТКА", style = Type.Overline, color = Nf.TextMute, modifier = Modifier.weight(1f))
-                            if (commentDirty) {
-                                Text(
-                                    "Сохранить",
-                                    style = Type.Caption,
-                                    color = Nf.Mint,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(Nf.Mint.copy(alpha = 0.14f))
-                                        .border(1.dp, Nf.Mint.copy(alpha = 0.4f), CircleShape)
-                                        .pressable(0.92f) { commitNow() }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                        val noteBorder by animateColorAsState(
-                            if (commentFocused) Nf.Violet.copy(alpha = 0.7f) else Nf.Line,
-                            label = "noteBorder",
-                        )
-                        Box(
-                            Modifier
-                                .padding(horizontal = 18.dp)
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Nf.Ink)
-                                .border(1.dp, noteBorder, RoundedCornerShape(16.dp))
-                                .clickable { noteFocus.requestFocus() }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                        ) {
-                            if (commentDraft.isEmpty()) {
-                                Text("Добавить заметку к тайтлу…", style = Type.Body.copy(fontSize = 14.sp), color = Nf.TextMute)
-                            }
-                            BasicTextField(
-                                value = commentDraft,
-                                onValueChange = { if (it.length <= 500) commentDraft = it },
-                                textStyle = Type.Body.copy(fontSize = 14.sp, color = Nf.Text),
-                                cursorBrush = SolidColor(Nf.Violet),
-                                maxLines = 3,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(onDone = { commitNow() }),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(noteFocus)
-                                    .onFocusChanged { st ->
-                                        if (commentFocused && !st.isFocused && commentDraft.trim() != savedComment) commitNow()
-                                        commentFocused = st.isFocused
-                                    },
-                            )
-                        }
-                        Spacer(Modifier.height(16.dp))
-                    }
-
                     Row(
-                        Modifier.padding(horizontal = 16.dp).padding(top = 6.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                            .clickable { pendingWatchedFlush = false; onChange(null, 0, null, ""); onDismiss() }.padding(horizontal = 8.dp, vertical = 12.dp),
+                        Modifier.padding(horizontal = 16.dp).padding(top = 18.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                            .clickable { pendingWatchedFlush = false; onChange(null, 0, null); onDismiss() }.padding(horizontal = 8.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Rounded.DeleteOutline, null, tint = Nf.Red, modifier = Modifier.size(20.dp))

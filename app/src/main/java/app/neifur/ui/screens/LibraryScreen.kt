@@ -373,7 +373,7 @@ fun LibraryScreen(
             record = if (lists.titles.containsKey(t.entry.seriesId)) ListRecord(live.status, live.entry.watched, live.entry.score, live.entry.comment) else ListRecord(null, 0, null),
             total = live.total, aired = live.aired, isMovie = live.series?.isMovie == true, airing = live.airing,
             onDismiss = { editing = null },
-            onChange = { s, w, sc, cm -> vm.change(live, s, w, sc, cm) },
+            onChange = { s, w, sc -> vm.change(live, s, w, sc) },
         )
     }
     if (sortSheet) OptionSheet(

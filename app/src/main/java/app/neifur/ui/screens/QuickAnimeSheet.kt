@@ -131,9 +131,9 @@ fun QuickAnimeSheet(
             isMovie = isMovie,
             airing = (activeSeries ?: listed?.series)?.airing == true,
             onDismiss = { openFullEditor = false; onDismiss() },
-            onChange = { st, w, sc, cm ->
+            onChange = { st, w, sc ->
                 c.scope.launch {
-                    c.lists.set(seriesId, st, w, sc, series = activeSeries ?: listed?.series, title = activeStub.title, comment = cm)
+                    c.lists.set(seriesId, st, w, sc, series = activeSeries ?: listed?.series, title = activeStub.title)
                         .onFailure { onNotice(it.userMessage()) }
                 }
             },
