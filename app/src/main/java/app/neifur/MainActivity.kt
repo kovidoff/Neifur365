@@ -213,7 +213,7 @@ private fun AppRoot() {
                             HomeScreen(
                                 open,
                                 scrollTopSignal = homeTop,
-                                onSearch = { catalogFocusSearch = true; nav.switchTab("catalog") },
+                                onSearch = { catalogFocusSearch = true; nav.openCatalogTab() },
                                 onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
                                 onSchedule = { nav.navigate("schedule") { launchSingleTop = true } },
                             )
@@ -240,7 +240,7 @@ private fun AppRoot() {
                                 onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
                                 onOpenGenre = { gid ->
                                     pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreIds = setOf(gid))
-                                    nav.switchTab("catalog")
+                                    nav.openCatalogTab()
                                 },
                             )
                         }
@@ -250,7 +250,7 @@ private fun AppRoot() {
                             onOpenSection = { s -> nav.navigate("settings/${s.route}") { launchSingleTop = true } },
                             onOpenGenre = { gid ->
                                 pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreIds = setOf(gid))
-                                nav.switchTab("catalog")
+                                nav.openCatalogTab()
                             },
                         )
                     }
@@ -311,11 +311,11 @@ private fun AppRoot() {
                                 open = open,
                                 onOpenGenre = { genreId ->
                                     pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreIds = setOf(genreId))
-                                    nav.switchTab("catalog")
+                                    nav.openCatalogTab()
                                 },
                                 onOpenStudio = { st ->
                                     pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(studioId = st.id, studioName = st.name)
-                                    nav.switchTab("catalog")
+                                    nav.openCatalogTab()
                                 },
                                 onBack = { nav.popBackStack() },
                             )
@@ -365,6 +365,17 @@ private fun NavHostController.switchTab(route: String) = navigate(route) {
     popUpTo(graph.findStartDestination().id) { saveState = true }
     launchSingleTop = true
     restoreState = true
+}
+
+/** Navigates to Catalog for an explicit query, popping Detail screens on top if Catalog is in the back stack. */
+private fun NavHostController.openCatalogTab() {
+    if (!popBackStack("catalog", inclusive = false)) {
+        navigate("catalog") {
+            popUpTo(graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = false
+        }
+    }
 }
 
 /** +1 when moving to a tab on the right, -1 to the left, 0 when it is not a tab-to-tab move. */

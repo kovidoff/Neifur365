@@ -2,10 +2,12 @@
 
 package app.neifur.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -13,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -32,11 +35,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import app.neifur.AnimeStub
 import app.neifur.Container
@@ -197,7 +204,32 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
     val zone = remember { ZoneId.systemDefault() }
     val today = remember { LocalDate.now(zone) }
     val days = remember(today) { (0L..6L).map { today.plusDays(it) } }
-    val selectedIdx = vm.selectedIdx.coerceIn(0, days.lastIndex)
+    val pagerState = rememberPagerState(initialPage = vm.selectedIdx.coerceIn(0, days.lastIndex)) { days.size }
+    val stripState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            if (vm.selectedIdx != page) vm.selectedIdx = page
+        }
+    }
+    LaunchedEffect(pagerState, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (!pagerState.isScrollInProgress && pagerState.currentPageOffsetFraction != 0f) {
+                pagerState.scrollToPage(pagerState.currentPage)
+            }
+        }
+    }
+    LaunchedEffect(pagerState.isScrollInProgress) {
+        if (!pagerState.isScrollInProgress && pagerState.currentPageOffsetFraction != 0f) {
+            pagerState.scrollToPage(pagerState.currentPage)
+        }
+    }
+    val activeIdx = pagerState.targetPage.coerceIn(0, days.lastIndex)
+    LaunchedEffect(activeIdx) {
+        stripState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+    }
 
     val byMalId = remember(lists) {
         lists.titles.values.mapNotNull { t ->
@@ -213,6 +245,16 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
     var quick by remember { mutableStateOf<ScheduleItem?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(notice) { if (notice != null) { kotlinx.coroutines.delay(2800); notice = null } }
+
+    val colorSpec = remember { tween<Color>(240, easing = FastOutSlowInEasing) }
+    val dayBgOn = remember { Nf.Violet.copy(alpha = 0.20f).compositeOver(Nf.Surface) }
+    val dayBgOff = remember { Nf.Surface.compositeOver(Nf.Ink) }
+    val dayBrOn = remember { Nf.Violet.copy(alpha = 0.62f).compositeOver(Nf.Surface) }
+    val dayBrOff = remember { Nf.Line.compositeOver(Nf.Ink) }
+    val mineBgOn = remember { Nf.Mint.copy(alpha = 0.16f).compositeOver(Nf.Surface) }
+    val mineBgOff = remember { Nf.Surface.compositeOver(Nf.Ink) }
+    val mineBrOn = remember { Nf.Mint.copy(alpha = 0.55f).compositeOver(Nf.Surface) }
+    val mineBrOff = remember { Nf.Line.compositeOver(Nf.Ink) }
 
     Box(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding().navigationBarsPadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
@@ -235,59 +277,66 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
             }
             if (hasAnyMine) {
                 val on = vm.onlyMine
-                val bg by animateColorAsState(if (on) Nf.Mint.copy(alpha = 0.16f) else Nf.Surface, label = "mbg")
-                val br by animateColorAsState(if (on) Nf.Mint.copy(alpha = 0.5f) else Nf.Line, label = "mbr")
+                val bg by animateColorAsState(if (on) mineBgOn else mineBgOff, colorSpec, label = "mbg")
+                val br by animateColorAsState(if (on) mineBrOn else mineBrOff, colorSpec, label = "mbr")
+                val mineTint by animateColorAsState(if (on) Nf.Mint else Nf.TextDim, colorSpec, label = "mt")
                 Row(
                     Modifier.height(36.dp).clip(CircleShape).background(bg).border(1.dp, br, CircleShape)
                         .pressable(0.92f) { vm.onlyMine = !vm.onlyMine }.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Bookmark, null, tint = if (on) Nf.Mint else Nf.TextDim, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Rounded.Bookmark, null, tint = mineTint, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Мои", style = Type.Label, color = if (on) Nf.Mint else Nf.TextDim)
+                    Text("Мои", style = Type.Label, color = mineTint)
                 }
             }
         }
 
         // 7-day calendar strip
         LazyRow(
+            state = stripState,
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(bottom = 14.dp),
         ) {
             itemsIndexed(days) { i, day ->
-                val on = i == selectedIdx
+                val on = i == activeIdx
                 val dayItems = schedule[day].orEmpty().let { l -> if (vm.onlyMine) l.filter { it.isMine } else l }
                 val hasMine = dayItems.any { it.isMine }
-                val bg by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.2f) else Nf.Surface, label = "dbg")
-                val br by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.6f) else Nf.Line, label = "dbr")
+                val bg by animateColorAsState(if (on) dayBgOn else dayBgOff, colorSpec, label = "dbg")
+                val br by animateColorAsState(if (on) dayBrOn else dayBrOff, colorSpec, label = "dbr")
+                val labelColor by animateColorAsState(if (on) Nf.Violet else Nf.TextMute, colorSpec, label = "dlbl")
+                val numColor by animateColorAsState(if (on) Nf.Text else Nf.TextDim, colorSpec, label = "dnum")
+                val targetDot = when {
+                    hasMine -> Nf.Mint
+                    dayItems.isNotEmpty() -> if (on) Nf.Violet else Nf.TextMute.copy(alpha = 0.45f)
+                    else -> Color.Transparent
+                }
+                val dotColor by animateColorAsState(targetDot, colorSpec, label = "ddot")
                 Column(
                     Modifier.width(54.dp).height(68.dp).clip(RoundedCornerShape(18.dp)).background(bg)
-                        .border(1.dp, br, RoundedCornerShape(18.dp)).pressable(0.92f) { vm.selectedIdx = i },
+                        .border(1.dp, br, RoundedCornerShape(18.dp)).pressable(0.92f) {
+                            vm.selectedIdx = i
+                            scope.launch {
+                                pagerState.animateScrollToPage(i, animationSpec = tween(320, easing = FastOutSlowInEasing))
+                            }
+                        },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
                         if (i == 0) "Сег" else shortWeekday(day.dayOfWeek),
                         style = Type.Caption.copy(fontSize = 11.sp),
-                        color = if (on) Nf.Violet else Nf.TextMute,
+                        color = labelColor,
                     )
                     Text(
                         day.dayOfMonth.toString(),
                         style = Type.Title.copy(fontSize = 17.sp),
-                        color = if (on) Nf.Text else Nf.TextDim,
+                        color = numColor,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                     Spacer(Modifier.height(5.dp))
-                    Box(
-                        Modifier.size(5.dp).clip(CircleShape).background(
-                            when {
-                                hasMine -> Nf.Mint
-                                dayItems.isNotEmpty() -> if (on) Nf.Violet else Nf.TextMute.copy(alpha = 0.45f)
-                                else -> Color.Transparent
-                            }
-                        )
-                    )
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(dotColor))
                 }
             }
         }
@@ -300,16 +349,7 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
                 EmptyState("Не получилось загрузить расписание", f.message, Icons.Rounded.WifiOff, action = "Повторить", onAction = vm::load)
             }
             is Load.Ready -> {
-                val now = remember(selectedIdx) { ZonedDateTime.now(zone) }
-                val pagerState = rememberPagerState(initialPage = selectedIdx) { days.size }
-                LaunchedEffect(pagerState) {
-                    snapshotFlow { pagerState.currentPage }.collect { page ->
-                        if (vm.selectedIdx != page) vm.selectedIdx = page
-                    }
-                }
-                LaunchedEffect(selectedIdx) {
-                    if (pagerState.currentPage != selectedIdx) pagerState.animateScrollToPage(selectedIdx)
-                }
+                val now = remember(activeIdx) { ZonedDateTime.now(zone) }
                 PullToRefreshBox(
                     isRefreshing = vm.refreshing,
                     onRefresh = { vm.load(pull = true) },
@@ -317,6 +357,7 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
                 ) {
                     HorizontalPager(
                         state = pagerState,
+                        beyondViewportPageCount = 1,
                         modifier = Modifier.fillMaxSize(),
                     ) { idx ->
                         val day = days[idx]

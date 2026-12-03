@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package app.neifur.ui.screens
 
@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -45,6 +47,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -111,6 +114,20 @@ fun ListEditor(
     var commentDraft by remember { mutableStateOf(savedComment) }
     var lastObservedSavedComment by remember { mutableStateOf(savedComment) }
     var commentFocused by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+    val noteBringIntoView = remember { BringIntoViewRequester() }
+    val epBringIntoView = remember { BringIntoViewRequester() }
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+
+    LaunchedEffect(commentFocused, imeBottom) {
+        if (commentFocused && imeBottom > 0) noteBringIntoView.bringIntoView()
+    }
+    LaunchedEffect(commentFocused, commentDraft, imeBottom) {
+        if (commentFocused && imeBottom > 0) noteBringIntoView.bringIntoView()
+    }
+    LaunchedEffect(editingEp, imeBottom) {
+        if (editingEp && imeBottom > 0) epBringIntoView.bringIntoView()
+    }
 
     LaunchedEffect(watched) {
         if (!pendingWatchedFlush) {
@@ -175,8 +192,8 @@ fun ListEditor(
         Column(
             Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .imePadding()
+                .verticalScroll(scrollState)
                 .navigationBarsPadding()
                 .padding(bottom = 18.dp),
         ) {
@@ -208,7 +225,12 @@ fun ListEditor(
                 Column {
                     if (!isMovie) {
                         Label("Просмотрено серий")
-                        Row(Modifier.padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier
+                                .bringIntoViewRequester(epBringIntoView)
+                                .padding(horizontal = 22.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Stepper(Icons.Rounded.Remove, "Меньше", enabled = localWatched > 0) {
                                 editingEp = false
                                 localWatched = (localWatched - 1).coerceAtLeast(0)
@@ -311,60 +333,63 @@ fun ListEditor(
                     )
 
                     val commentDirty = commentDraft.trim() != savedComment
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("ЗАМЕТКА", style = Type.Overline, color = Nf.TextMute, modifier = Modifier.weight(1f))
-                        if (commentDirty) {
-                            Text(
-                                "Сохранить",
-                                style = Type.Caption,
-                                color = Nf.Mint,
+                    Column(Modifier.fillMaxWidth().bringIntoViewRequester(noteBringIntoView)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("ЗАМЕТКА", style = Type.Overline, color = Nf.TextMute, modifier = Modifier.weight(1f))
+                            if (commentDirty) {
+                                Text(
+                                    "Сохранить",
+                                    style = Type.Caption,
+                                    color = Nf.Mint,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Nf.Mint.copy(alpha = 0.14f))
+                                        .border(1.dp, Nf.Mint.copy(alpha = 0.4f), CircleShape)
+                                        .pressable(0.92f) { commitNow() }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        val noteBorder by animateColorAsState(
+                            if (commentFocused) Nf.Violet.copy(alpha = 0.7f) else Nf.Line,
+                            label = "noteBorder",
+                        )
+                        Box(
+                            Modifier
+                                .padding(horizontal = 18.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Nf.Ink)
+                                .border(1.dp, noteBorder, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            if (commentDraft.isEmpty()) {
+                                Text("Добавить заметку к тайтлу…", style = Type.Body.copy(fontSize = 14.sp), color = Nf.TextMute)
+                            }
+                            BasicTextField(
+                                value = commentDraft,
+                                onValueChange = { if (it.length <= 500) commentDraft = it },
+                                textStyle = Type.Body.copy(fontSize = 14.sp, color = Nf.Text),
+                                cursorBrush = SolidColor(Nf.Violet),
+                                maxLines = 3,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { commitNow() }),
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Nf.Mint.copy(alpha = 0.14f))
-                                    .border(1.dp, Nf.Mint.copy(alpha = 0.4f), CircleShape)
-                                    .pressable(0.92f) { commitNow() }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    .fillMaxWidth()
+                                    .onFocusChanged { st ->
+                                        if (commentFocused && !st.isFocused && commentDraft.trim() != savedComment) commitNow()
+                                        commentFocused = st.isFocused
+                                    },
                             )
                         }
-                    }
-                    val noteBorder by animateColorAsState(
-                        if (commentFocused) Nf.Violet.copy(alpha = 0.7f) else Nf.Line,
-                        label = "noteBorder",
-                    )
-                    Box(
-                        Modifier
-                            .padding(horizontal = 18.dp)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Nf.Ink)
-                            .border(1.dp, noteBorder, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                    ) {
-                        if (commentDraft.isEmpty()) {
-                            Text("Добавить заметку к тайтлу…", style = Type.Body.copy(fontSize = 14.sp), color = Nf.TextMute)
-                        }
-                        BasicTextField(
-                            value = commentDraft,
-                            onValueChange = { if (it.length <= 500) commentDraft = it },
-                            textStyle = Type.Body.copy(fontSize = 14.sp, color = Nf.Text),
-                            cursorBrush = SolidColor(Nf.Violet),
-                            maxLines = 3,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { commitNow() }),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { st ->
-                                    if (commentFocused && !st.isFocused && commentDraft.trim() != savedComment) commitNow()
-                                    commentFocused = st.isFocused
-                                },
-                        )
+                        Spacer(Modifier.height(14.dp))
                     }
 
                     Row(
-                        Modifier.padding(horizontal = 16.dp).padding(top = 18.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        Modifier.padding(horizontal = 16.dp).padding(top = 6.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
                             .clickable { pendingWatchedFlush = false; onChange(null, 0, null, ""); onDismiss() }.padding(horizontal = 8.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
