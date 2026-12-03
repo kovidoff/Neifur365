@@ -132,11 +132,16 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
         // libass needs a fallback font for subtitles that don't embed their own: <config-dir>/subfont.ttf.
         val dir = File(context.filesDir, "mpv").apply { mkdirs() }
         // A static SemiBold cut of Manrope: libass mis-spaces a variable font when a style asks for bold (words ran
-        // together). Rewritten whenever the bundled file changes size, so updates replace an older copy.
+        // together). Rewritten only when missing or on app upgrade, avoiding main-thread reads during normal opens.
         val font = File(dir, "subfont.ttf")
-        runCatching {
-            val bundled = context.resources.openRawResource(R.raw.subfont).use { it.readBytes() }
-            if (font.length() != bundled.size.toLong()) font.writeBytes(bundled)
+        val fontVer = File(dir, "subfont.ver")
+        val appVer = app.neifur.BuildConfig.VERSION_CODE.toString()
+        if (!font.exists() || font.length() == 0L || runCatching { fontVer.readText() }.getOrNull() != appVer) {
+            runCatching {
+                val bundled = context.resources.openRawResource(R.raw.subfont).use { it.readBytes() }
+                if (font.length() != bundled.size.toLong()) font.writeBytes(bundled)
+                fontVer.writeText(appVer)
+            }
         }
         fun opt(k: String, v: String) = mpv.setOptionString(k, v)
         // config=yes is required so libmpv loads <config-dir>/subfont.ttf for libass (sub-font-provider=none disables system fonts).
@@ -147,6 +152,7 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
         // mediacodec-copy keeps the decoded frame in mpv memory so pausing, locking the screen or recreating the surface
         // redraws the exact paused frame immediately without waiting for a new decoder keyframe.
         opt("hwdec", "mediacodec-copy"); opt("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
+        opt("audio-channels", "stereo")
         if (audioSessionId > 0) {
             opt("ao", "aaudio,audiotrack,opensles")
             opt("aaudio-session-id", audioSessionId.toString())
@@ -269,7 +275,7 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
     // --- control -------------------------------------------------------------------------------------
     /** A file is open or opening; replacing it makes mpv emit END_FILE for the old one first. */
     private var active = false
-    private var loadGen = 0
+    @Volatile private var loadGen = 0
     /** Number of files currently submitted to libmpv whose END_FILE has not arrived yet. */
     private var mpvOpenCount = 0
     private var skipEndFile = 0
@@ -390,6 +396,7 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
 
     private var lastSubPos = 100
     private var lastNormalize: Boolean? = null
+    private var wantNormalize: Boolean = false
     private var embeddedChapters: List<Chapter> = emptyList()
     private var externalChapters: List<Chapter> = emptyList()
 
@@ -404,33 +411,44 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
 
     /** Dynamic range compression via Android's native DynamicsProcessing DSP (libmpv's stripped libavfilter has no audio filters). */
     fun setAudioNormalize(on: Boolean) {
-        if (released || lastNormalize == on) return
-        lastNormalize = on
+        if (released) return
+        wantNormalize = on
+        if (lastNormalize == on && (!on || normalizer != null)) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || audioSessionId <= 0) return
-        applyNormalizerApi28(on)
+        if (applyNormalizerApi28(on)) lastNormalize = on
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun applyNormalizerApi28(on: Boolean) {
+    private fun ensureNormalizerAttached() {
+        if (!wantNormalize || released || Build.VERSION.SDK_INT < Build.VERSION_CODES.P || audioSessionId <= 0) return
+        if (normalizer == null || lastNormalize != true) {
+            if (applyNormalizerApi28(true)) lastNormalize = true
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun applyNormalizerApi28(on: Boolean): Boolean {
         if (!on) {
             runCatching { normalizer?.enabled = false }
             runCatching { normalizer?.release() }
             normalizer = null
-            return
+            return true
         }
-        runCatching {
+        return runCatching {
             val dp = normalizer ?: buildNormalizerApi28(audioSessionId).also { normalizer = it }
             dp.enabled = true
-        }.onFailure {
+            true
+        }.getOrElse {
             runCatching { normalizer?.release() }
             normalizer = null
+            false
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
     private fun buildNormalizerApi28(sessionId: Int): DynamicsProcessing {
         val cfg = DynamicsProcessing.Config.Builder(
-            DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+            DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION,
             2,
             false, 0,
             true, 1,
@@ -572,27 +590,30 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
 
     override fun eventProperty(property: String) {
         if (released) return
+        val gen = loadGen
         when (property) {
-            "track-list" -> main.post { if (!released && active) readTracks() }
-            "chapter-list" -> main.post { if (!released && active) readChapters() }
+            "track-list" -> main.post { if (!released && active && gen == loadGen) readTracks() }
+            "chapter-list" -> main.post { if (!released && active && gen == loadGen) readChapters() }
         }
     }
 
     override fun eventProperty(property: String, value: Long) {
         if (released) return
+        val gen = loadGen
         when (property) {
-            "dwidth", "dheight" -> if (value > 0) main.post { syncVideoDimensions() }
+            "dwidth", "dheight" -> if (value > 0) main.post { if (!released && gen == loadGen) syncVideoDimensions() }
         }
     }
 
     override fun eventProperty(property: String, value: Double) {
         if (released) return
+        val gen = loadGen
         when (property) {
             "time-pos" -> if (!shouldThrottle(value, lastPos, 0.2)) {
                 val advanced = lastPos >= 0.0 && value > lastPos && value - lastPos < 4.0
                 lastPos = value
                 main.post {
-                    if (released || !loaded) return@post
+                    if (released || !loaded || gen != loadGen) return@post
                     // Time moving forward in small steps is the ground truth that nothing is stalled:
                     // mpv doesn't always send the matching "seeking=false" after a track switch.
                     if (advanced && !paused) { seeking = false; cacheWait = false; buffering = false }
@@ -602,10 +623,10 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
                     }
                 }
             }
-            "duration" -> main.post { if (!released && active) duration = value }
+            "duration" -> main.post { if (!released && active && gen == loadGen) duration = value }
             "demuxer-cache-time" -> if (!shouldThrottle(value, lastBuffered, 0.5)) {
                 lastBuffered = value
-                main.post { if (!released && active) buffered = value }
+                main.post { if (!released && active && gen == loadGen) buffered = value }
             }
             "speed" -> main.post { if (!released) speed = value }
         }
@@ -613,8 +634,9 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
 
     override fun eventProperty(property: String, value: Boolean) {
         if (released) return
+        val gen = loadGen
         main.post {
-            if (released) return@post
+            if (released || gen != loadGen) return@post
             when (property) {
                 "pause" -> paused = value
                 // Both flags feed the spinner; one turning off must not hide the other.
@@ -634,6 +656,7 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
                 // While skipEndFile > 0, an older file's END_FILE is still pending, so this FILE_LOADED is stale.
                 if (released || !active || skipEndFile > 0) return@post
                 loaded = true; buffering = cacheWait || seeking; failed = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) ensureNormalizerAttached()
                 syncVideoDimensions()
                 val sub = pendingSub
                 pendingSub = null
@@ -662,6 +685,7 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
                 if (released || !active || skipEndFile > 0) return@post
                 seeking = false
                 buffering = cacheWait || !loaded
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) ensureNormalizerAttached()
                 if (loaded && voEnabled) {
                     syncVideoDimensions()
                     cancelVideoReveal()
@@ -676,7 +700,7 @@ class MpvPlayer(context: Context) : MPVLib.EventObserver {
                     else -> {
                         mpvOpenCount = (mpvOpenCount - 1).coerceAtLeast(0)
                         when {
-                            !active -> {}
+                            !active || pendingLoad != null -> {}
                             !loaded -> {
                                 val fallback = onOpenFailed
                                 if (fallback != null) {

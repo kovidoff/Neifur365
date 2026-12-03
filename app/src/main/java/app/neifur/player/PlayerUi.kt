@@ -745,7 +745,7 @@ fun PlayerScreen(
         // ---- next episode card (lifts above controls just like SkipButton) ----
         val nextBottom by animateDpAsState(if (showControls) 118.dp else 26.dp, spring(dampingRatio = 0.8f, stiffness = 300f), label = "nextY")
         AnimatedVisibility(
-            player.ended && hasNext && failure == null && !autoNextCancelled && !autoNextBlocked && panel == null,
+            player.ended && hasNext && failure == null && !locked && !autoNextCancelled && !autoNextBlocked && panel == null,
             Modifier.align(Alignment.BottomEnd).displayCutoutPadding().padding(end = 26.dp, bottom = nextBottom),
             enter = fadeIn() + slideInHorizontally { it / 3 },
             exit = fadeOut(),
@@ -1004,7 +1004,7 @@ private fun SkipButton(
         now == null || remainingInChapter < 2 -> null
         kind == ChapterKind.Opening -> "Пропустить опенинг"
         kind == ChapterKind.Recap -> "Пропустить рекап"
-        kind == ChapterKind.Ending && hasNext && now.second >= player.duration - 120 -> "Следующая серия"
+        kind == ChapterKind.Ending && hasNext && now.second >= player.duration - 30 -> "Следующая серия"
         kind == ChapterKind.Ending -> "Пропустить эндинг"
         kind == ChapterKind.Preview && hasNext -> "Следующая серия"
         else -> null

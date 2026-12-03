@@ -50,8 +50,12 @@ import java.util.concurrent.TimeUnit
 
 internal fun shouldCheckSeries(entry: ListEntry, card: Series?, knownSeen: Int?): Boolean {
     if (card?.airing == true) return true
-    if (knownSeen == null) return false
-    val total = card?.numberOfEpisodes?.takeIf { it > 0 } ?: entry.total?.takeIf { it > 0 } ?: return false
+    val total = card?.numberOfEpisodes?.takeIf { it > 0 } ?: entry.total?.takeIf { it > 0 }
+    if (knownSeen == null) {
+        // Finished airing in Japan while dubs/subs catch up: seed or check when user still hasn't finished.
+        return total != null && entry.watched < total
+    }
+    if (total == null) return false
     return knownSeen < total && entry.watched < total
 }
 
@@ -119,14 +123,16 @@ object EpisodeAlerts {
      * to see the notifications without waiting for a release.
      */
     suspend fun check(c: Container, demo: Boolean = false): List<EpisodeAlert> = checkMutex.withLock {
-        c.a365.profile() ?: return@withLock emptyList()
+        if (!c.a365.hasSession()) return@withLock emptyList()
         val planned = c.prefs.alertsPlanned.first()
         val myStudio = c.prefs.alertsMyStudio.first()
         val preferred = runCatching { TranslationKind.valueOf(c.prefs.preferredKind.first()) }.getOrDefault(TranslationKind.VoiceRu)
         val studios = c.prefs.favouriteStudios.first().toMap()
         val favourites = studios.keys.toList()
-        val entries = c.a365.allLists()
-            .filter { it.status == ListStatus.Watching || (planned && it.status == ListStatus.Planned) }
+        val entries = buildList {
+            addAll(c.a365.allLists(ListStatus.Watching))
+            if (planned) addAll(c.a365.allLists(ListStatus.Planned))
+        }.distinctBy { it.seriesId }
         if (entries.isEmpty()) return@withLock emptyList()
         // One request for the cards tells which titles still air (or recently finished before our last seen mark).
         val cards = c.a365.cards(entries.map { it.seriesId }).associateBy { it.id }
@@ -150,13 +156,19 @@ object EpisodeAlerts {
 
                             val pick = c.prefs.pick(e.seriesId.toString())
                             if (!myStudio) {
-                                val trs = c.a365.translations(listOf(newest.id)).filter { it.shown }
-                                if (trs.isEmpty()) return@runCatching null
+                                val candidates = freshEps.takeLast(5)
+                                val allTrs = c.a365.translations(candidates.map { it.id }).filter { it.shown }.groupBy { it.episodeId }
+                                val latestReady = candidates.asReversed().firstNotNullOfOrNull { ep ->
+                                    val trs = allTrs[ep.id].orEmpty()
+                                    if (trs.isEmpty()) null else ep to trs
+                                } ?: return@runCatching null
+                                val (epReady, trs) = latestReady
                                 val mine = pick?.let { k -> Picker.best(trs.filter { it.pickKey == k }, 1080) }
-                                seen[e.seriesId] = newest.number
+                                seen[e.seriesId] = maxOf(known, epReady.number)
                                 val shown = mine ?: Picker.choose(trs, pick, preferred, favourites, 1080)
                                 val waiting = if (pick != null && mine == null) studios[pick] ?: pick.substringAfter('|').replaceFirstChar { it.uppercase() } else null
-                                EpisodeAlert(s, freshEps.map { it.number }.distinct().sorted(), shown, waiting)
+                                val nums = freshEps.filter { it.number <= epReady.number }.map { it.number }.distinct().sorted()
+                                EpisodeAlert(s, nums, shown, waiting)
                             } else {
                                 val candidates = freshEps.takeLast(5)
                                 val allTrs = c.a365.translations(candidates.map { it.id }).filter { it.shown }.groupBy { it.episodeId }

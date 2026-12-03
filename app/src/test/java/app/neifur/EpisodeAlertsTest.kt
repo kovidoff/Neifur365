@@ -24,6 +24,8 @@ class EpisodeAlertsTest {
         assertTrue(shouldCheckSeries(entry, finishedCard, knownSeen = 11))
         assertFalse(shouldCheckSeries(entry, finishedCard, knownSeen = 12))
         assertFalse(shouldCheckSeries(entry.copy(watched = 12), finishedCard, knownSeen = 11))
-        assertFalse(shouldCheckSeries(entry, finishedCard, knownSeen = null))
+        // Newly added finished-in-Japan title where user still hasn't watched all episodes should seed & check for dub releases.
+        assertTrue(shouldCheckSeries(entry, finishedCard, knownSeen = null))
+        assertFalse(shouldCheckSeries(entry.copy(watched = 12), finishedCard, knownSeen = null))
     }
 }

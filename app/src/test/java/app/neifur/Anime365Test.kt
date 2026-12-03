@@ -206,6 +206,24 @@ class Anime365Test {
         assertEquals("вышла 02.12.26", home[0].displayDate.text)
     }
 
+    @Test fun airedEpisodeCountExcludesNonMainExtrasAndRecaps() {
+        val eps = listOf(
+            Episode(1, episodeInt = 1.0, episodeType = "tv"),
+            Episode(2, episodeInt = 2.0, episodeType = "tv"),
+            Episode(3, episodeInt = 2.5, episodeType = "tv"),
+            Episode(4, episodeInt = 1.0, episodeType = "opening"),
+            Episode(5, episodeInt = 1.0, episodeType = "ending"),
+            Episode(6, episodeInt = 1.0, episodeType = "preview"),
+        )
+        assertEquals(2, app.neifur.data.a365.countAiredEpisodes(eps))
+        // Fallback for OVA/special-only titles without regular integer TV episodes
+        val ovaOnly = listOf(
+            Episode(10, episodeInt = 1.0, episodeType = "bonus"),
+            Episode(11, episodeInt = 1.0, episodeType = "preview"),
+        )
+        assertEquals(1, app.neifur.data.a365.countAiredEpisodes(ovaOnly))
+    }
+
     @Test fun hostMatchingRejectsSpoofedSuffixesAndMatchesSubdomains() {
         assertTrue(hostMatchesDomain("smotret-anime.app", "smotret-anime.app"))
         assertTrue(hostMatchesDomain("www.anime365.ru", "anime365.ru"))

@@ -55,6 +55,7 @@ class Account(
                     try {
                         val p = runCatching { api.profile() }
                         if (p.isSuccess && p.getOrNull() == null) {
+                            api.logout()
                             _expired.value = true; unconfirmed = false; _state.value = AccountState.SignedOut
                             runCatching { prefs.saveProfile(null) }
                         }
@@ -68,16 +69,32 @@ class Account(
 
     /**
      * Re-checks the saved session. A network failure keeps the last known state instead of signing out; at start-up
-     * it shows the account last seen (if any) until the site can confirm it.
+     * it immediately shows the last known account when a local session exists until the site confirms it.
      */
     fun refresh(): Job {
         refreshJob?.cancel()
         val job = scope.launch {
             val saved = runCatching { prefs.savedProfile() }.getOrNull()
+            if (_state.value == AccountState.Unknown) {
+                if (saved != null && api.hasSession()) {
+                    unconfirmed = true
+                    _state.value = AccountState.SignedIn(saved)
+                } else if (!api.hasSession()) {
+                    unconfirmed = false
+                    _state.value = AccountState.SignedOut
+                }
+            }
             runCatching { api.profile { id -> saved?.takeIf { it.id == id }?.avatarUrl } }
                 .onSuccess {
                     if (it != null) signIn(it)
-                    else { unconfirmed = false; _state.value = AccountState.SignedOut; runCatching { prefs.saveProfile(null) } }
+                    else {
+                        val wasSignedIn = state.value is AccountState.SignedIn || saved != null
+                        api.logout()
+                        _expired.value = wasSignedIn
+                        unconfirmed = false
+                        _state.value = AccountState.SignedOut
+                        runCatching { prefs.saveProfile(null) }
+                    }
                 }
                 .onFailure {
                     if (it is CancellationException) throw it
@@ -105,7 +122,7 @@ class Account(
         api.adoptCookies(cookieHeader)
         runCatching { api.ensureAccessToken(forceRefresh = true) }
         val p = runCatching { api.profile() }.getOrNull()
-        if (p != null) signIn(p)
+        if (p != null) signIn(p) else api.logout()
         return p
     }
 

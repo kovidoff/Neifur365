@@ -101,8 +101,7 @@ fun ListEditor(
                         row.forEach { s ->
                             StatusTile(s, s == status, Modifier.weight(1f)) {
                                 if (s == status) return@StatusTile
-                                // Finishing a title fills the counter; starting one keeps it.
-                                val w = if (s == ListStatus.Completed && cap != null && !isMovie) cap else if (s == ListStatus.Completed && isMovie) 1 else watched
+                                val w = quickWatchedFor(s, watched, total, aired, isMovie)
                                 onChange(s, w, score)
                             }
                         }

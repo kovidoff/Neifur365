@@ -6,6 +6,8 @@ import app.neifur.data.a365.ListedTitle
 import app.neifur.data.a365.WatchNextItem
 import app.neifur.data.shikimori.Anime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.File
@@ -25,6 +27,7 @@ data class CachedSchedule(val updatedAt: Long, val animes: List<Anime>)
  */
 class OfflineCache(context: Context) {
     private val dir = File(context.filesDir, "offline_cache").apply { mkdirs() }
+    private val writeLock = Mutex()
 
     private fun listsFile(userId: Long) = File(dir, "lists_$userId.json")
     private fun watchNextFile(userId: Long) = File(dir, "watch_next_$userId.json")
@@ -73,8 +76,8 @@ class OfflineCache(context: Context) {
         }
     }
 
-    private fun atomicWrite(target: File, content: String) {
-        val tmp = File(target.parentFile, "${target.name}.tmp")
+    private suspend fun atomicWrite(target: File, content: String) = writeLock.withLock {
+        val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
         tmp.writeText(content)
         if (!tmp.renameTo(target)) {
             target.writeText(content)

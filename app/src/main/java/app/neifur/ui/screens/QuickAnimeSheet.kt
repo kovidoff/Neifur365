@@ -55,9 +55,19 @@ internal fun quickWatchedFor(
     aired: Int? = null,
     isMovie: Boolean = false,
 ): Int {
-    if (target != ListStatus.Completed) return currentWatched.coerceAtLeast(0)
-    val full = total?.takeIf { it > 0 } ?: aired?.takeIf { it > 0 } ?: if (isMovie) 1 else null
-    return maxOf(currentWatched.coerceAtLeast(0), full ?: 0)
+    val clean = currentWatched.coerceAtLeast(0)
+    return when (target) {
+        ListStatus.Planned -> 0
+        ListStatus.Completed -> {
+            val full = total?.takeIf { it > 0 } ?: aired?.takeIf { it > 0 } ?: if (isMovie) 1 else null
+            maxOf(clean, full ?: 0)
+        }
+        else -> when {
+            isMovie -> 0
+            total != null && total > 0 && clean >= total -> (total - 1).coerceAtLeast(0)
+            else -> clean
+        }
+    }
 }
 
 /**

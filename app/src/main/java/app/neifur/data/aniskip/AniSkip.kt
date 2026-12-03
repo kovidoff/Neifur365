@@ -87,13 +87,21 @@ internal fun skipSegmentsToChapters(segments: List<SkipSegment>, duration: Doubl
     val sorted = segments.sortedBy { it.start }
     val out = ArrayList<app.neifur.player.Chapter>(sorted.size * 2 + 1)
     var cursor = 0.0
+    fun addChapter(start: Double, title: String, kind: ChapterKind) {
+        val last = out.lastOrNull()
+        if (last != null && kotlin.math.abs(last.start - start) < 0.5) {
+            out[out.lastIndex] = app.neifur.player.Chapter(last.start, title, kind)
+        } else {
+            out += app.neifur.player.Chapter(start, title, kind)
+        }
+    }
     for (seg in sorted) {
         val s = seg.start.coerceIn(cursor, duration)
         val e = seg.end.coerceIn(s, duration)
         if (e - s < 2.0) continue
-        if (s > cursor + 1.0 && out.isEmpty()) out += app.neifur.player.Chapter(0.0, "", ChapterKind.Other)
-        out += app.neifur.player.Chapter(s, seg.label, seg.kind)
-        if (e < duration - 1.5) out += app.neifur.player.Chapter(e, "", ChapterKind.Other)
+        if (s > cursor + 1.0 && out.isEmpty()) addChapter(0.0, "", ChapterKind.Other)
+        addChapter(s, seg.label, seg.kind)
+        if (e < duration - 1.5) addChapter(e, "", ChapterKind.Other)
         cursor = e
     }
     return out
@@ -102,7 +110,7 @@ internal fun skipSegmentsToChapters(segments: List<SkipSegment>, duration: Doubl
 /**
  * Queries crowdsourced OP/ED timestamps from AniSkip v2.
  * Always passes the actual stream duration and double-checks [episodeLength] locally so studio intros
- * never cause misaligned jumps. Silently returns empty on network errors or 404.
+ * never cause misaligned jumps. Silently returns empty on network errors or 404 (never caches transient errors).
  */
 class AniSkipApi(baseHttp: OkHttpClient) {
     private val http = baseHttp.newBuilder()
@@ -118,22 +126,29 @@ class AniSkipApi(baseHttp: OkHttpClient) {
         val key = "$malId:$episodeNumber:${videoDurationSec.toInt()}"
         cache[key]?.let { return it }
 
-        val result = withContext(Dispatchers.IO) {
+        val fetched: Pair<Boolean, List<SkipSegment>> = withContext(Dispatchers.IO) {
             runCatching {
                 val len = String.format(Locale.US, "%.3f", videoDurationSec)
                 val url = "https://api.aniskip.com/v2/skip-times/$malId/$episodeNumber" +
                     "?types=op&types=ed&types=mixed-op&types=mixed-ed&types=recap&episodeLength=$len"
                 val req = Request.Builder().url(url).get().build()
                 http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@runCatching emptyList()
-                    val body = resp.body?.string() ?: return@runCatching emptyList()
-                    parseAndFilterSkipTimes(body, videoDurationSec)
+                    when {
+                        resp.code == 404 -> true to emptyList()
+                        resp.isSuccessful -> {
+                            val body = resp.body?.string() ?: return@use false to emptyList()
+                            true to parseAndFilterSkipTimes(body, videoDurationSec)
+                        }
+                        else -> false to emptyList()
+                    }
                 }
-            }.getOrDefault(emptyList())
+            }.getOrDefault(false to emptyList())
         }
 
-        if (cache.size >= 64) cache.clear()
-        cache[key] = result
-        return result
+        if (fetched.first) {
+            if (cache.size >= 64) cache.clear()
+            cache[key] = fetched.second
+        }
+        return fetched.second
     }
 }

@@ -45,10 +45,12 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -128,10 +130,10 @@ class Container(app: Application) {
     private val outboxLock = Mutex()
 
     init {
-        // Started offline: confirm the account with the site once there is a network, then load its lists.
+        // Started offline (or behind blocked Wi-Fi): confirm the account once any working network / VPN appears.
         scope.launch {
-            online.collect { on ->
-                if (on && account.unconfirmed) {
+            networkKey.collect { key ->
+                if (key.isNotEmpty() && account.unconfirmed) {
                     val before = account.state.value
                     account.refresh().join()
                     // Same account as guessed: the state didn't change, so the lists need asking for themselves.
@@ -141,20 +143,24 @@ class Container(app: Application) {
         }
         // Offline watched outbox: sync episode marks made while offline once the network & account are ready.
         scope.launch {
-            combine(online, account.state, prefs.pendingWatched) { on, acc, pending ->
-                Triple(on, acc is AccountState.SignedIn, pending)
-            }.collectLatest { (on, signedIn, pending) ->
-                if (!on || !signedIn || pending.isEmpty()) return@collectLatest
+            combine(online, account.state, prefs.pendingWatched.map { it.isNotEmpty() }) { on, acc, has ->
+                on && acc is AccountState.SignedIn && has
+            }.distinctUntilChanged().collectLatest { ready ->
+                if (!ready) return@collectLatest
                 delay(1200)
                 outboxLock.withLock {
+                    val snapshot = prefs.pendingWatched.first()
+                    if (snapshot.isEmpty()) return@withLock
+                    val appliedEntries = ArrayList<app.neifur.data.a365.ListEntry>()
                     val touchedAnime = LinkedHashSet<Long>()
-                    for (item in pending) {
+                    for (item in snapshot) {
                         val res = runCatching { a365.markWatched(item.translationId) }
                         res.onSuccess { entry ->
                             prefs.removePendingWatched(item.translationId)
-                            if (entry != null) lists.applyEntry(entry)
+                            if (entry != null) appliedEntries += entry
                             else if (item.animeId > 0L) touchedAnime += item.animeId
                         }.onFailure { err ->
+                            if (err is CancellationException) throw err
                             if (err is ApiHttpError && (err.code == 422 || err.code == 404)) {
                                 prefs.removePendingWatched(item.translationId)
                             } else if (!online.value) {
@@ -162,6 +168,7 @@ class Container(app: Application) {
                             }
                         }
                     }
+                    if (appliedEntries.isNotEmpty()) lists.applyEntries(appliedEntries)
                     touchedAnime.forEach { lists.reload(it) }
                 }
             }

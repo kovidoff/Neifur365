@@ -18,8 +18,13 @@ class QuickActionsTest {
     }
 
     @Test
-    fun nonCompletedPreservesCurrentProgress() {
-        assertEquals(7, quickWatchedFor(ListStatus.Planned, currentWatched = 7, total = 24))
+    fun nonCompletedEnforcesApiConstraintsForPlannedAndReopenedTitles() {
+        // API moves planned with episodes > 0 to watching, so Planned always resets watched to 0.
+        assertEquals(0, quickWatchedFor(ListStatus.Planned, currentWatched = 7, total = 24))
+        // Returning a completed 12/12 title (or movie) drops watched by 1 so the server doesn't keep it completed.
+        assertEquals(11, quickWatchedFor(ListStatus.Watching, currentWatched = 12, total = 12))
+        assertEquals(0, quickWatchedFor(ListStatus.OnHold, currentWatched = 1, total = 1, isMovie = true))
+        assertEquals(5, quickWatchedFor(ListStatus.Watching, currentWatched = 5, total = 12))
         assertEquals(0, quickWatchedFor(ListStatus.Watching, currentWatched = -2, total = 12))
     }
 }

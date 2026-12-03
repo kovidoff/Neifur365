@@ -10,9 +10,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** A title in the viewer's lists, with what the list screen needs to show about it. */
 @Serializable
@@ -134,14 +138,30 @@ class Lists(
     private var job: Job? = null
     private var airedJob: Job? = null
     private var watchNextJob: Job? = null
+    private var loadedUserId: Long? = null
     @Volatile private var airedCountedAt: Long = 0L
     private val gate = Semaphore(3)
+    private val mutationGen = AtomicLong(0L)
+    private val mutatedAtGen = ConcurrentHashMap<Long, Long>()
+    private val seriesLocks = ConcurrentHashMap<Long, Mutex>()
+
+    private fun lockFor(seriesId: Long): Mutex = seriesLocks.getOrPut(seriesId) { Mutex() }
 
     init {
         scope.launch {
             account.state.collect { s ->
                 when (s) {
                     is AccountState.SignedIn -> {
+                        if (loadedUserId != s.profile.id) {
+                            loadedUserId = s.profile.id
+                            job?.cancel()
+                            airedJob?.cancel()
+                            watchNextJob?.cancel()
+                            airedCountedAt = 0L
+                            mutatedAtGen.clear()
+                            _state.value = ListsState()
+                            _watchNext.value = emptyList()
+                        }
                         if (_state.value.titles.isEmpty()) {
                             offlineCache?.readLists(s.profile.id)?.let { cached ->
                                 _state.value = ListsState(
@@ -157,10 +177,12 @@ class Lists(
                         refresh()
                     }
                     AccountState.SignedOut -> {
+                        loadedUserId = null
                         job?.cancel()
                         airedJob?.cancel()
                         watchNextJob?.cancel()
                         airedCountedAt = 0L
+                        mutatedAtGen.clear()
                         _state.value = ListsState()
                         _watchNext.value = emptyList()
                     }
@@ -188,6 +210,7 @@ class Lists(
         airedJob?.cancel()
         watchNextJob?.cancel()
         _state.update { it.copy(loading = true, error = null) }
+        val startGen = mutationGen.get()
         job = scope.launch {
             runCatching {
                 coroutineScope {
@@ -201,15 +224,29 @@ class Lists(
                     }
                     titles to nextDef.await()
                 }
-            }.onSuccess { (titles, next) ->
+            }.onSuccess { (fetched, next) ->
+                if (account.profile?.id != user.id) return@onSuccess
                 val now = System.currentTimeMillis()
-                _state.value = ListsState(loaded = true, titles = titles, updatedAt = now)
+                val cur = _state.value.titles
+                val merged = if (mutationGen.get() == startGen) {
+                    fetched
+                } else {
+                    val out = LinkedHashMap(fetched)
+                    mutatedAtGen.forEach { (id, g) ->
+                        if (g > startGen) {
+                            val local = cur[id]
+                            if (local == null) out.remove(id) else out[id] = local
+                        }
+                    }
+                    out
+                }
+                _state.value = ListsState(loaded = true, titles = merged, updatedAt = now)
                 if (next != null) {
                     _watchNext.value = next
                     persistWatchNext(user.id, next, now)
                 }
                 persistSnapshot()
-                titles.values.filter { it.series == null }.forEach { fill(it.entry.seriesId) }
+                merged.values.filter { it.series == null }.take(20).forEach { fill(it.entry.seriesId) }
                 if (countAiredNow) {
                     runAiredCounts()
                 } else {
@@ -264,7 +301,7 @@ class Lists(
         list.map { t ->
             async {
                 gate.withPermit {
-                    runCatching { api.series(t.entry.seriesId).playable.count { it.episodeType != "preview" } }.getOrNull()
+                    runCatching { api.airedEpisodeCount(t.entry.seriesId) }.getOrNull()
                 }?.let { n -> _state.update { s -> s.copy(titles = s.titles + (t.entry.seriesId to (s.titles[t.entry.seriesId] ?: t).copy(aired = n))) } }
             }
         }.awaitAll()
@@ -276,35 +313,39 @@ class Lists(
      * Puts a title in a list (or out of all of them with [status] null), with [watched] episodes and [score].
      * [series] fills the card when the title wasn't listed before.
      */
-    suspend fun set(seriesId: Long, status: ListStatus?, watched: Int, score: Int?, series: Series? = null, title: String = ""): Result<Unit> {
-        val before = _state.value.titles[seriesId]
-        _state.update { s ->
-            val titles = if (status == null) s.titles - seriesId else {
-                val prev = s.titles[seriesId]
-                val entry = (prev?.entry ?: ListEntry(seriesId, series?.title ?: title, 0, series?.numberOfEpisodes?.takeIf { it > 0 }, null))
-                    .copy(status = status, watched = watched, score = score)
-                s.titles + (seriesId to ListedTitle(entry, prev?.series ?: series, prev?.aired))
-            }
-            s.copy(titles = titles)
-        }
-        if (status != null && (before?.series == null || (series?.airing == true && before.aired == null))) fill(seriesId)
-        return runCatching { api.setListRecord(seriesId, status, watched, score, existsHint = before != null) }
-            .onSuccess { saved ->
-                if (saved != null) {
-                    _state.update { s ->
-                        val prev = s.titles[seriesId]
-                        val merged = saved.copy(total = prev?.entry?.total ?: saved.total)
-                        s.copy(titles = s.titles + (seriesId to ListedTitle(merged, prev?.series ?: series, prev?.aired)))
-                    }
+    suspend fun set(seriesId: Long, status: ListStatus?, watched: Int, score: Int?, series: Series? = null, title: String = ""): Result<Unit> =
+        lockFor(seriesId).withLock {
+            val before = _state.value.titles[seriesId]
+            val gen = mutationGen.incrementAndGet()
+            mutatedAtGen[seriesId] = gen
+            _state.update { s ->
+                val titles = if (status == null) s.titles - seriesId else {
+                    val prev = s.titles[seriesId]
+                    val entry = (prev?.entry ?: ListEntry(seriesId, series?.title ?: title, 0, series?.numberOfEpisodes?.takeIf { it > 0 }, null))
+                        .copy(status = status, watched = watched, score = score)
+                    s.titles + (seriesId to ListedTitle(entry, prev?.series ?: series, prev?.aired))
                 }
-                persistSnapshot()
-                refreshWatchNext()
+                s.copy(titles = titles)
             }
-            .onFailure {
-                _state.update { s -> s.copy(titles = if (before == null) s.titles - seriesId else s.titles + (seriesId to before)) }
-            }
-            .map { }
-    }
+            if (status != null && (before?.series == null || (series?.airing == true && before.aired == null))) fill(seriesId)
+            runCatching { api.setListRecord(seriesId, status, watched, score, existsHint = before != null) }
+                .onSuccess { saved ->
+                    if (saved != null) {
+                        _state.update { s ->
+                            val prev = s.titles[seriesId]
+                            val merged = saved.copy(total = prev?.entry?.total ?: saved.total)
+                            s.copy(titles = s.titles + (seriesId to ListedTitle(merged, prev?.series ?: series, prev?.aired)))
+                        }
+                    }
+                    persistSnapshot()
+                    refreshWatchNext()
+                }
+                .onFailure {
+                    mutatedAtGen[seriesId] = mutationGen.incrementAndGet()
+                    _state.update { s -> s.copy(titles = if (before == null) s.titles - seriesId else s.titles + (seriesId to before)) }
+                }
+                .map { }
+        }
 
     /**
      * Loads the card (poster, title, episode count) and, for airing titles, how many episodes are out, for a title
@@ -313,12 +354,13 @@ class Lists(
      */
     private fun fill(seriesId: Long) = scope.launch {
         val full = gate.withPermit { runCatching { api.series(seriesId) }.getOrNull() } ?: return@launch
-        val aired = if (full.airing) full.playable.count { it.episodeType != "preview" } else null
+        val aired = if (full.airing) countAiredEpisodes(full.episodes.orEmpty()) else null
         _state.update { s ->
             val t = s.titles[seriesId] ?: return@update s
             val entry = if (t.entry.title.isBlank()) t.entry.copy(title = full.title) else t.entry
             s.copy(titles = s.titles + (seriesId to t.copy(entry = entry, series = full, aired = aired ?: t.aired)))
         }
+        persistSnapshot()
     }
 
     /** One more episode watched; reaching the last one of a finished title moves it to "Просмотрено". */
@@ -331,14 +373,26 @@ class Lists(
     }
 
     /** Applies the updated entry returned by `POST /api/translations/{id}/watched` without an extra GET. */
-    fun applyEntry(entry: ListEntry, series: Series? = null) {
+    fun applyEntry(entry: ListEntry, series: Series? = null) = applyEntries(listOf(entry), series)
+
+    /** Batch-applies updated list entries (e.g. from offline watched sync), refreshing watch-next once. */
+    fun applyEntries(entries: List<ListEntry>, series: Series? = null) {
+        if (entries.isEmpty()) return
+        val g = mutationGen.incrementAndGet()
+        val missingSeries = ArrayList<Long>()
         _state.update { s ->
-            val prev = s.titles[entry.seriesId]
-            val merged = entry.copy(total = prev?.entry?.total ?: entry.total)
-            s.copy(titles = s.titles + (entry.seriesId to ListedTitle(merged, prev?.series ?: series, prev?.aired)))
+            val updated = LinkedHashMap(s.titles)
+            for (entry in entries) {
+                mutatedAtGen[entry.seriesId] = g
+                val prev = updated[entry.seriesId]
+                val merged = entry.copy(total = prev?.entry?.total ?: entry.total)
+                val next = ListedTitle(merged, prev?.series ?: series, prev?.aired)
+                updated[entry.seriesId] = next
+                if (next.series == null || (next.airing && next.aired == null)) missingSeries += entry.seriesId
+            }
+            s.copy(titles = updated)
         }
-        val now = _state.value.titles[entry.seriesId]
-        if (now != null && (now.series == null || (now.airing && now.aired == null))) fill(entry.seriesId)
+        missingSeries.distinct().forEach { fill(it) }
         persistSnapshot()
         refreshWatchNext()
     }

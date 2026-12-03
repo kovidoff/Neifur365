@@ -311,7 +311,7 @@ class PlayerActivity : ComponentActivity() {
                 val moving = player.position != last
                 last = player.position
                 when {
-                    !player.loaded || player.paused || player.ended || reconnecting || resolving -> stuck = 0
+                    !player.loaded || player.paused || player.ended || stream.offline || reconnecting || resolving -> stuck = 0
                     player.buffering && !moving -> if (++stuck >= 8) { stuck = 0; recover() }
                     else -> { stuck = 0; if (moving) reconnects = 0 }
                 }
@@ -371,7 +371,7 @@ class PlayerActivity : ComponentActivity() {
         setIntent(intent)
         val next = container.session ?: return
         val cur = sessionState
-        if (cur != null && cur.anime.id == next.anime.id && index == next.index && pick == next.pick) return
+        if (cur != null && cur.anime.id == next.anime.id && index == next.index && pick == next.pick && cur.episodes.size == next.episodes.size) return
         if (::player.isInitialized && player.loaded) saveProgress()
         flushWatchedDeletes()
         marked.clear()
@@ -402,6 +402,20 @@ class PlayerActivity : ComponentActivity() {
      * for the video links, fetches subtitles when it's a subtitle translation, and starts at the saved spot.
      * [keep] reuses the current translation (quality change, reconnect) instead of picking again.
      */
+    private var streamPaused = false
+
+    private fun writeSubAtomically(trId: Long, ext: String, text: String): String {
+        val subsDir = java.io.File(cacheDir, "subs").apply { mkdirs() }
+        val target = subsDir.resolve("$trId.$ext")
+        val tmp = subsDir.resolve("$trId.$ext.${System.nanoTime()}.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(target)) {
+            target.writeText(text)
+            tmp.delete()
+        }
+        return target.absolutePath
+    }
+
     private fun loadEpisode(
         i: Int,
         resumeAt: Double? = null,
@@ -410,6 +424,7 @@ class PlayerActivity : ComponentActivity() {
         fromRecover: Boolean = false,
         preservePaused: Boolean = false,
         rollback: Triple<StreamUi, String?, String?>? = null,
+        persistPick: String? = null,
     ) {
         val ep = session.episodes.getOrNull(i) ?: return
         if (resumeAt == null && player.loaded) saveProgress()
@@ -460,6 +475,7 @@ class PlayerActivity : ComponentActivity() {
                     streamSub = sub
                     streamRef = null
                     streamStart = start
+                    streamPaused = preservePaused
                     player.preferAudio(if (tr.kind == TranslationKind.VoiceRu) "ru,rus" else if (tr.kind == TranslationKind.VoiceEn) "en,eng" else "ja,jpn,jp")
                     playingIndex = i; playingTr = tr
                     recoverJob?.cancel()
@@ -504,10 +520,12 @@ class PlayerActivity : ComponentActivity() {
                     val embed = c.a365.embed(tr.id)
                     streams = embed.stream.filter { it.urls.isNotEmpty() }.sortedByDescending { it.height }
                     if (streams.isEmpty()) throw ApiError("Anime 365 не отдал видео для этого перевода")
-                    subs = embed.subtitlesUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    val subCandidate = embed.subtitlesUrl?.takeIf { it.isNotBlank() }?.let { it to "ass" }
+                        ?: embed.subtitlesVttUrl?.takeIf { it.isNotBlank() }?.let { it to "vtt" }
+                    subs = subCandidate?.let { (url, ext) ->
                         runCatching {
                             val text = c.a365.subtitles(url)
-                            java.io.File(cacheDir, "subs").apply { mkdirs() }.resolve("${tr.id}.ass").apply { writeText(text) }.absolutePath
+                            writeSubAtomically(tr.id, ext, text)
                         }.getOrNull()
                     }
                 }
@@ -524,9 +542,11 @@ class PlayerActivity : ComponentActivity() {
                 streamSub = subs?.let { Triple(it, tr.author, subLang) }
                 streamRef = c.a365.baseUrl() + "/"
                 streamStart = start
+                streamPaused = preservePaused
                 playingIndex = i; playingTr = tr
                 recoverJob?.cancel()
-                player.load(streamUrls.first(), start, streamSub, streamRef) { (backgrounded && !inPip) || preservePaused }
+                persistPick?.let { c.prefs.setPick(session.anime.id, it) }
+                player.load(streamUrls.first(), start, streamSub, streamRef) { (backgrounded && !inPip) || streamPaused }
                 watchOpening(ep.id, start)
             }.onFailure {
                 if (it is kotlinx.coroutines.CancellationException) throw it
@@ -537,7 +557,7 @@ class PlayerActivity : ComponentActivity() {
                         stream = oldStream; pick = oldPick; pickName = oldName; syncContainerSession()
                     }
                     notice = it.userMessage()
-                } else if (fromRecover && reconnects < 2 && container.online.value) {
+                } else if (fromRecover && it !is app.neifur.data.a365.SubscriptionRequired && reconnects < 2 && container.online.value) {
                     notice = it.userMessage()
                     recoverJob?.cancel()
                     recoverJob = lifecycleScope.launch { delay(1500); recover() }
@@ -557,9 +577,15 @@ class PlayerActivity : ComponentActivity() {
         pick = t.pickKey
         pickName = t.author
         syncContainerSession()
-        lifecycleScope.launch { container.prefs.setPick(session.anime.id, t.pickKey) }
         stream = stream.copy(current = t)
-        loadEpisode(index, resumeAt = player.position.takeIf { player.loaded }, keep = true, preservePaused = player.paused, rollback = rollback)
+        loadEpisode(
+            index,
+            resumeAt = player.position.takeIf { player.loaded },
+            keep = true,
+            preservePaused = player.paused,
+            rollback = rollback,
+            persistPick = t.pickKey,
+        )
     }
 
     /** Past 85% the episode counts as watched on Anime 365 too (the site moves the list counter itself). */
@@ -615,10 +641,12 @@ class PlayerActivity : ComponentActivity() {
                 val embed = c.a365.embed(chosen.id)
                 val streams = embed.stream.filter { it.urls.isNotEmpty() }.sortedByDescending { it.height }
                 if (streams.isEmpty()) return@runCatching
-                val subPath = embed.subtitlesUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                val subCandidate = embed.subtitlesUrl?.takeIf { it.isNotBlank() }?.let { it to "ass" }
+                    ?: embed.subtitlesVttUrl?.takeIf { it.isNotBlank() }?.let { it to "vtt" }
+                val subPath = subCandidate?.let { (url, ext) ->
                     runCatching {
                         val text = c.a365.subtitles(url)
-                        java.io.File(cacheDir, "subs").apply { mkdirs() }.resolve("${chosen.id}.ass").apply { writeText(text) }.absolutePath
+                        writeSubAtomically(chosen.id, ext, text)
                     }.getOrNull()
                 }
                 if (pick == targetPick) {
@@ -669,7 +697,7 @@ class PlayerActivity : ComponentActivity() {
         openFallbackJob?.cancel()
         if (streamUrlIndex + 1 < streamUrls.size) {
             streamUrlIndex++
-            player.load(streamUrls[streamUrlIndex], streamStart, streamSub, streamRef) { backgrounded && !inPip }
+            player.load(streamUrls[streamUrlIndex], streamStart, streamSub, streamRef) { (backgrounded && !inPip) || streamPaused }
             sessionState?.episodes?.getOrNull(index)?.id?.let { watchOpening(it, streamStart) }
             return
         }
@@ -718,7 +746,7 @@ class PlayerActivity : ComponentActivity() {
         if (channelChecked) return
         openJob = lifecycleScope.launch {
             delay(8_000)
-            if (player.loaded || player.failed || error != null || channelChecked) return@launch
+            if (player.loaded || player.failed || error != null || channelChecked || (backgrounded && !inPip)) return@launch
             if (session.episodes.getOrNull(index)?.id != episodeId) return@launch
             notice = "Видео не грузится — подбираем рабочий канал…"
             val fix = probeChannelsOnce()
@@ -786,8 +814,10 @@ class PlayerActivity : ComponentActivity() {
             player.position, player.duration, System.currentTimeMillis(),
         )
         // Queue auto-delete synchronously so a rapid finish() -> onDestroy() -> flushWatchedDeletes() never misses it.
-        if (entry.finished && autoDeleteWatchedEnabled && container.downloads.state.value.isDownloaded(ep.id)) {
-            synchronized(deleteOnClose) { deleteOnClose += ep.id }
+        if (autoDeleteWatchedEnabled && container.downloads.state.value.isDownloaded(ep.id)) {
+            synchronized(deleteOnClose) {
+                if (entry.finished) deleteOnClose += ep.id else deleteOnClose -= ep.id
+            }
         }
         container.scope.launch { container.prefs.saveProgress(entry) }
     }
@@ -875,13 +905,15 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        val entering = isInPictureInPictureMode && !inPip
+        val exiting = !isInPictureInPictureMode && inPip
         inPip = isInPictureInPictureMode
-        if (isInPictureInPictureMode) {
+        if (entering) {
             savedWindowBrightness = window.attributes.screenBrightness
             if (savedWindowBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
                 window.attributes = window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
             }
-        } else {
+        } else if (exiting) {
             if (savedWindowBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
                 window.attributes = window.attributes.apply { screenBrightness = savedWindowBrightness }
             }
@@ -904,6 +936,10 @@ class PlayerActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         backgrounded = true
+        if (!inPip) {
+            openJob?.cancel()
+            openFallbackJob?.cancel()
+        }
         if (::player.isInitialized) { saveProgress(); player.pause(true) }
         if (::media.isInitialized) media.deactivate()
         // onStop while in PiP with screen still on means the user dismissed the floating window;

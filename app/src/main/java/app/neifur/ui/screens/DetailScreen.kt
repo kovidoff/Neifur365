@@ -400,8 +400,21 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
     private suspend fun fetch(eps: List<Episode>) {
         val missing = eps.map { it.id }.filterNot { it in loaded }
         if (missing.isEmpty()) return
-        val got = c.a365.translations(missing)
-        synchronized(translations) { translations += got; loaded += missing }
+        val sid = seriesId?.toLongOrNull()
+        val allEpisodesCount = (play as? PlayState.Ready)?.episodes?.size ?: eps.size
+        val got = if (sid != null && allEpisodesCount <= LONG_SHOW && loaded.isEmpty()) {
+            c.a365.translationsBySeries(sid)
+        } else {
+            c.a365.translations(missing)
+        }
+        synchronized(translations) {
+            translations += got
+            if (sid != null && allEpisodesCount <= LONG_SHOW && loaded.isEmpty()) {
+                loaded += eps.map { it.id }
+            } else {
+                loaded += missing
+            }
+        }
     }
 
     private suspend fun applyStudios(keepChoice: Boolean) {
@@ -602,7 +615,9 @@ fun DetailScreen(
     val targetEpId = (play as? PlayState.Ready)?.let { it.episodes.getOrNull(it.target)?.id }
     val isTargetDownloaded = targetEpId != null && downloads.isDownloaded(targetEpId)
     val listState = rememberLazyListState()
-    val isMovie = vm.series?.isMovie == true || (play as? PlayState.Ready)?.episodes?.size == 1
+    val isMovie = vm.series?.isMovie == true ||
+        (vm.series?.airing != true && vm.series?.numberOfEpisodes == 1) ||
+        (vm.series == null && (play as? PlayState.Ready)?.episodes?.size == 1)
 
     LaunchedEffect(vm.notice) { if (vm.notice != null) { delay(3800); vm.notice = null } }
 

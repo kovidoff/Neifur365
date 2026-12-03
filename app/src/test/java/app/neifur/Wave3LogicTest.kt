@@ -6,6 +6,7 @@ import app.neifur.data.a365.ListEntry
 import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.ListedTitle
 import app.neifur.data.a365.Series
+import app.neifur.data.aniskip.SkipSegment
 import app.neifur.data.aniskip.parseAndFilterSkipTimes
 import app.neifur.data.aniskip.skipSegmentsToChapters
 import app.neifur.data.decodeSettingsBackup
@@ -79,6 +80,15 @@ class Wave3LogicTest {
         assertTrue(chapters.any { it.kind == ChapterKind.Recap && it.start == 5.0 })
         assertTrue(chapters.any { it.kind == ChapterKind.Opening && it.start == 82.0 })
         assertTrue(chapters.last().kind == ChapterKind.Other && chapters.last().start == 172.0)
+
+        // Abutting segments (recap ends at 60.0, opening starts at 60.0) must not leave duplicate 60.0 timestamps.
+        val abutting = listOf(
+            SkipSegment(0.0, 60.0, ChapterKind.Recap, "Рекап"),
+            SkipSegment(60.0, 150.0, ChapterKind.Opening, "Опенинг"),
+        )
+        val merged = skipSegmentsToChapters(abutting, duration = 1400.0)
+        assertEquals(listOf(0.0, 60.0, 150.0), merged.map { it.start })
+        assertEquals(ChapterKind.Opening, merged[1].kind)
     }
 
     @Test

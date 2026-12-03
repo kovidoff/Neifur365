@@ -64,6 +64,18 @@ data class Episode(
     val label: String get() = if (episodeInt != null && episodeInt > 0 && episodeFull.contains("сери")) "Серия $number" else episodeFull.ifBlank { "Серия $number" }
 }
 
+private val NON_MAIN_EPISODE_TYPES = setOf("preview", "opening", "ending", "menu", "bonus")
+
+/** Counts main aired episodes (excluding previews/OP/ED/bonuses and fractional recaps when main episodes exist). */
+internal fun countAiredEpisodes(episodes: List<Episode>): Int {
+    val active = episodes.filter { it.isActive == 1 }
+    val regular = active.filter {
+        it.episodeType !in NON_MAIN_EPISODE_TYPES &&
+            (it.episodeInt == null || (it.episodeInt > 0.0 && it.episodeInt % 1.0 == 0.0))
+    }
+    return if (regular.isNotEmpty()) regular.size else active.count { it.episodeType != "preview" }
+}
+
 /**
  * One way to watch an episode: a voice-over, a subtitle track, or the raw original.
  * Anime 365 lists every studio separately, often with TV and BD variants of the same one.

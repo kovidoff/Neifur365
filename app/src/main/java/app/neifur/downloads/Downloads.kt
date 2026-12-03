@@ -488,6 +488,28 @@ class DownloadManager(
             }
         }
 
+        fun handleWifiPause(): Boolean {
+            if (pauseForWifiId != ep.id) return false
+            pauseForWifiId = null
+            if (activeTokens[ep.id] != req.token) return false
+            if (!wifiOnlyCached || isOnWifi()) {
+                synchronized(queue) {
+                    queue.removeAll { it.episode.id == ep.id }
+                    queue.addLast(req)
+                }
+                _state.update { st ->
+                    if (ep.id !in st.active) st else st.copy(active = st.active + (ep.id to queuedStatus(req)))
+                }
+                pump()
+                return true
+            }
+            synchronized(queue) { waitingWifi[ep.id] = req }
+            _state.update { st ->
+                if (ep.id !in st.active) st else st.copy(active = st.active + (ep.id to waitingStatus(req)))
+            }
+            return true
+        }
+
         try {
             if (activeTokens[ep.id] != req.token) return
             if (prefs.wifiOnlyDownloads.first() && !isOnWifi()) {
@@ -536,82 +558,141 @@ class DownloadManager(
 
             val referer = a365.baseUrl() + "/"
             val urls = chosenStream.urls.distinct()
+            val partKey = "${tr.id}_${chosenStream.height}"
+            val scopedVideoPart = File(dir, "ep_${ep.id}_$partKey.mp4.part")
+            if (videoPart.exists() && !scopedVideoPart.exists()) runCatching { videoPart.delete() }
             var lastErr: Throwable? = null
             var completed = false
             for (url in urls) {
                 if (!currentCoroutineContext().isActive) throw CancellationException()
-                val existing = if (videoPart.exists()) videoPart.length() else 0L
-                val reqBuilder = Request.Builder()
-                    .url(url)
-                    .header("Referer", referer)
-                    .header("User-Agent", a365.userAgent)
-                if (existing > 0L) reqBuilder.header("Range", "bytes=$existing-")
-                val call = http.newCall(reqBuilder.build())
-                activeCall = call
-                try {
-                    call.execute().use { resp ->
-                        if (resp.code == 416 && existing > 0L) {
-                            runCatching { videoPart.delete() }
-                            throw ApiError("Сервер сбросил позицию докачки")
-                        }
-                        if (!resp.isSuccessful) throw ApiError("Сервер видео ответил ${resp.code}")
-                        val body = resp.body ?: throw ApiError("Пустой ответ видеосервера")
-                        val isPartial = resp.code == 206 && existing > 0L
-                        val bodyLen = body.contentLength().coerceAtLeast(0L)
-                        val total = if (isPartial) {
-                            parseContentRangeTotal(resp.header("Content-Range"))
-                                ?: if (bodyLen > 0L) existing + bodyLen else 0L
-                        } else {
-                            bodyLen
-                        }
-                        val remainingNeed = if (total > 0L) (total - if (isPartial) existing else 0L).coerceAtLeast(0L) else 0L
-                        if (remainingNeed > 0L && dir.usableSpace < remainingNeed + (40L shl 20)) {
-                            throw ApiError("Не хватает места: нужно ${formatBytes(remainingNeed)}")
-                        }
-                        var written = if (isPartial) existing else 0L
-                        var lastEmit = 0L
-
-                        body.byteStream().use { input ->
-                            java.io.FileOutputStream(videoPart, isPartial).use { out ->
-                                val buf = ByteArray(64 * 1024)
-                                while (true) {
-                                    if (!currentCoroutineContext().isActive) throw CancellationException()
-                                    val n = input.read(buf)
-                                    if (n < 0) break
-                                    out.write(buf, 0, n)
-                                    written += n
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastEmit >= 350L) {
-                                        lastEmit = now
-                                        val p = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
-                                        setRunning(p, written, total)
-                                    }
-                                }
-                                out.flush()
-                            }
-                        }
-                        if (written <= 0L) {
-                            runCatching { videoPart.delete() }
-                            throw ApiError("Скачан пустой файл")
-                        }
-                        if (total > 0L && written < total) throw ApiError("Загрузка оборвалась раньше времени")
-                        completed = true
-                    }
-                    if (completed) break
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    lastErr = e
-                } finally {
-                    if (activeCall === call) activeCall = null
+                if (pauseForWifiId == ep.id || (wifiOnlyCached && !isOnWifi())) {
+                    pauseForWifiId = ep.id
+                    break
                 }
+                var restarted416 = false
+                while (true) {
+                    val existing = if (scopedVideoPart.exists()) scopedVideoPart.length() else 0L
+                    val reqBuilder = Request.Builder()
+                        .url(url)
+                        .header("Referer", referer)
+                        .header("User-Agent", a365.userAgent)
+                    if (existing > 0L) reqBuilder.header("Range", "bytes=$existing-")
+                    val call = http.newCall(reqBuilder.build())
+                    activeCall = call
+                    fun handleWifiPause(): Boolean {
+            if (pauseForWifiId != ep.id) return false
+            pauseForWifiId = null
+            if (activeTokens[ep.id] != req.token) return false
+            if (!wifiOnlyCached || isOnWifi()) {
+                synchronized(queue) {
+                    queue.removeAll { it.episode.id == ep.id }
+                    queue.addLast(req)
+                }
+                _state.update { st ->
+                    if (ep.id !in st.active) st else st.copy(active = st.active + (ep.id to queuedStatus(req)))
+                }
+                pump()
+                return true
             }
+            synchronized(queue) { waitingWifi[ep.id] = req }
+            _state.update { st ->
+                if (ep.id !in st.active) st else st.copy(active = st.active + (ep.id to waitingStatus(req)))
+            }
+            return true
+        }
+
+        try {
+                        call.execute().use { resp ->
+                            if (resp.code == 416 && existing > 0L) {
+                                runCatching { scopedVideoPart.delete() }
+                                if (!restarted416) {
+                                    restarted416 = true
+                                    return@use
+                                }
+                                throw ApiError("Сервер сбросил позицию докачки")
+                            }
+                            if (!resp.isSuccessful) throw ApiError("Сервер видео ответил ${resp.code}")
+                            val body = resp.body ?: throw ApiError("Пустой ответ видеосервера")
+                            val contentRange = resp.header("Content-Range")
+                            val isPartial = resp.code == 206 && existing > 0L &&
+                                (contentRange == null || contentRange.startsWith("bytes $existing-"))
+                            if (resp.code == 206 && existing > 0L && !isPartial) {
+                                runCatching { scopedVideoPart.delete() }
+                                if (!restarted416) {
+                                    restarted416 = true
+                                    return@use
+                                }
+                            }
+                            val bodyLen = body.contentLength().coerceAtLeast(0L)
+                            val total = if (isPartial) {
+                                parseContentRangeTotal(contentRange)
+                                    ?: if (bodyLen > 0L) existing + bodyLen else 0L
+                            } else {
+                                bodyLen
+                            }
+                            val remainingNeed = if (total > 0L) (total - if (isPartial) existing else 0L).coerceAtLeast(0L) else 0L
+                            if (remainingNeed > 0L && dir.usableSpace < remainingNeed + (40L shl 20)) {
+                                throw ApiError("Не хватает места: нужно ${formatBytes(remainingNeed)}")
+                            }
+                            var written = if (isPartial) existing else 0L
+                            var lastEmit = 0L
+
+                            body.byteStream().use { input ->
+                                java.io.FileOutputStream(scopedVideoPart, isPartial).use { out ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        if (!currentCoroutineContext().isActive) throw CancellationException()
+                                        if (pauseForWifiId == ep.id || (wifiOnlyCached && !isOnWifi())) {
+                                            pauseForWifiId = ep.id
+                                            throw CancellationException("wifi-pause")
+                                        }
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        out.write(buf, 0, n)
+                                        written += n
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastEmit >= 350L) {
+                                            lastEmit = now
+                                            val p = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
+                                            setRunning(p, written, total)
+                                        }
+                                    }
+                                    out.flush()
+                                }
+                            }
+                            if (written <= 0L) {
+                                runCatching { scopedVideoPart.delete() }
+                                throw ApiError("Скачан пустой файл")
+                            }
+                            if (total > 0L && written < total) throw ApiError("Загрузка оборвалась раньше времени")
+                            completed = true
+                        }
+                        if (completed || !restarted416) break
+                    } catch (e: CancellationException) {
+                        if (pauseForWifiId == ep.id || (wifiOnlyCached && !isOnWifi())) {
+                            lastErr = e
+                            break
+                        }
+                        throw e
+                    } catch (e: Throwable) {
+                        lastErr = e
+                        if (pauseForWifiId == ep.id || (wifiOnlyCached && !isOnWifi())) {
+                            pauseForWifiId = ep.id
+                        }
+                        break
+                    } finally {
+                        if (activeCall === call) activeCall = null
+                    }
+                }
+                if (completed || pauseForWifiId == ep.id) break
+            }
+            if (pauseForWifiId == ep.id) throw CancellationException("wifi-pause")
             if (!completed) throw (lastErr ?: ApiError("Не удалось скачать видео"))
 
             if (videoFinal.exists()) videoFinal.delete()
-            if (!videoPart.renameTo(videoFinal)) {
-                videoPart.copyTo(videoFinal, overwrite = true)
-                videoPart.delete()
+            if (!scopedVideoPart.renameTo(videoFinal)) {
+                scopedVideoPart.copyTo(videoFinal, overwrite = true)
+                scopedVideoPart.delete()
             }
 
             val subLang = if (tr.kind == TranslationKind.SubEn) "en" else if (tr.typeLang.isNotBlank()) tr.typeLang else "ru"
@@ -635,37 +716,35 @@ class DownloadManager(
             )
             synchronized(queue) { requests.remove(ep.id) }
             val stillCurrent = activeTokens.remove(ep.id, req.token)
+            if (!stillCurrent) {
+                runCatching { videoFinal.delete() }
+                subFinal?.let { runCatching { it.delete() } }
+                return
+            }
             indexMutex.withLock {
                 var updated: List<DownloadedEpisode> = emptyList()
                 _state.update { st ->
                     updated = listOf(saved) + st.items.filterNot { it.episodeId == ep.id }
-                    st.copy(items = updated, active = if (stillCurrent) st.active - ep.id else st.active)
+                    st.copy(items = updated, active = st.active - ep.id)
                 }
                 writeIndex(updated)
             }
         } catch (e: CancellationException) {
+            if (handleWifiPause()) return
             val stillCurrent = activeTokens.remove(ep.id, req.token)
             if (stillCurrent || activeTokens[ep.id] == null) {
+                dir.listFiles { _, name -> name.startsWith("ep_${ep.id}_") && name.endsWith(".mp4.part") }?.forEach { runCatching { it.delete() } }
                 runCatching { videoPart.delete() }
                 subFinal?.let { runCatching { it.delete() } }
             }
             if (stillCurrent) _state.update { st -> st.copy(active = st.active - ep.id) }
             throw e
         } catch (e: Throwable) {
-            if (pauseForWifiId == ep.id) {
-                pauseForWifiId = null
-                if (activeTokens[ep.id] == req.token) {
-                    synchronized(queue) { waitingWifi[ep.id] = req }
-                    _state.update { st ->
-                        if (ep.id !in st.active) st else st.copy(active = st.active + (ep.id to waitingStatus(req)))
-                    }
-                    return
-                }
-            }
+            if (handleWifiPause()) return
             val stillCurrent = activeTokens.remove(ep.id, req.token)
             if (stillCurrent || activeTokens[ep.id] == null) {
-                // Keep non-empty .part files on network failures so Retry resumes with HTTP Range.
-                if (videoPart.exists() && videoPart.length() == 0L) runCatching { videoPart.delete() }
+                dir.listFiles { f -> f.name.startsWith("ep_${ep.id}_") && f.name.endsWith(".mp4.part") && f.length() == 0L }
+                    ?.forEach { runCatching { it.delete() } }
                 subFinal?.let { runCatching { it.delete() } }
             }
             if (stillCurrent) {
