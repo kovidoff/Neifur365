@@ -458,11 +458,16 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
     }
 
     /** Changes the title's place in the viewer's Anime 365 lists ([status] null takes it out). */
-    fun setList(status: ListStatus?, watched: Int = record?.watched ?: 0, score: Int? = record?.score) {
+    fun setList(
+        status: ListStatus?,
+        watched: Int = record?.watched ?: 0,
+        score: Int? = record?.score,
+        comment: String? = null,
+    ) {
         val sid = seriesId?.toLongOrNull() ?: return
         val wasIn = record?.status != null
         viewModelScope.launch {
-            c.lists.set(sid, status, watched, score, series).onSuccess {
+            c.lists.set(sid, status, watched, score, series, comment = comment).onSuccess {
                 if (status == null) notice = "Убрано из списков"
                 else if (!wasIn) notice = "Добавлено в «${status.title}»"
             }.onFailure { notice = it.userMessage() }
@@ -815,9 +820,9 @@ fun DetailScreen(
         }
         if (listSheet) ListEditor(
             title = stub?.title.orEmpty(), record = vm.record, total = vm.series?.numberOfEpisodes?.takeIf { it > 0 },
-            aired = (play as? PlayState.Ready)?.episodes?.size, isMovie = isMovie,
+            aired = (play as? PlayState.Ready)?.episodes?.size, isMovie = isMovie, airing = vm.series?.airing == true,
             onDismiss = { listSheet = false },
-            onChange = { st, w, sc -> vm.setList(st, w, sc) },
+            onChange = { st, w, sc, cm -> vm.setList(st, w, sc, cm) },
         )
         shotViewerIndex?.let { startIdx ->
             val shots = anime?.screenshots.orEmpty()
@@ -867,6 +872,15 @@ private fun DetailActionsBlock(
             } else {
                 SquareAction(if (favorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, "Избранное", tint = if (favorite) accent else Nf.Text, onClick = vm::toggleFavorite)
             }
+        }
+        val rec = vm.record
+        if (signedIn && rec?.status != null) {
+            ListSummaryPill(
+                record = rec,
+                total = vm.series?.numberOfEpisodes?.takeIf { it > 0 },
+                isMovie = isMovie,
+                onClick = onList,
+            )
         }
         StudioCard(play, vm.startedHint, vm.record?.status, accent, onClick = onStudio)
         // Known up front: the player would only say the same after a tap.
@@ -1318,6 +1332,63 @@ private fun Available(r: PlayState.Ready, accent: Color, onClick: () -> Unit) {
  * The translation the title plays in, right under the buttons: studio, kind, quality, which episodes it has, and
  * a plain warning when the next episode isn't among them (with what plays instead). Tapping opens the picker.
  */
+@Composable
+private fun ListSummaryPill(
+    record: ListRecord,
+    total: Int?,
+    isMovie: Boolean,
+    onClick: () -> Unit,
+) {
+    val st = record.status ?: return
+    val color = statusColor(st)
+    val shape = RoundedCornerShape(16.dp)
+    val progressText = if (!isMovie && (record.watched > 0 || total != null)) {
+        total?.let { "${record.watched}/$it" } ?: "${record.watched} эп."
+    } else null
+    Column(
+        Modifier
+            .padding(top = 12.dp)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Nf.Surface)
+            .border(1.dp, color.copy(alpha = 0.28f), shape)
+            .pressable(0.97f, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+            Spacer(Modifier.width(8.dp))
+            Text(st.title, style = Type.Label, color = color)
+            if (progressText != null) {
+                Text(
+                    " · $progressText",
+                    style = Type.Label.copy(fontFeatureSettings = "tnum"),
+                    color = Nf.TextDim,
+                )
+            }
+            record.score?.let { sc ->
+                Text(
+                    " · ★ $sc",
+                    style = Type.Label.copy(fontFeatureSettings = "tnum"),
+                    color = Nf.Amber,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Icon(Icons.Rounded.ChevronRight, null, tint = Nf.TextMute, modifier = Modifier.size(18.dp))
+        }
+        if (record.comment.isNotBlank()) {
+            Text(
+                record.comment,
+                style = Type.Caption,
+                color = Nf.TextDim,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun StudioCard(state: PlayState, startedHint: Boolean?, status: ListStatus?, accent: Color, onClick: () -> Unit) {
     val r = state as? PlayState.Ready

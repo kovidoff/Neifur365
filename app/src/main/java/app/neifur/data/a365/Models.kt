@@ -232,6 +232,7 @@ data class ListEntry(
     val status: ListStatus? = null,
     val updatedAt: String? = null,
     val posterUrl: String? = null,
+    val comment: String = "",
 )
 
 /** The viewer's own record for one title; [status] null means "not in the list". */
@@ -283,6 +284,7 @@ data class AnimeListEntry(
         status = ListStatus.fromApi(status),
         updatedAt = updatedDateTime,
         posterUrl = series.posterUrl,
+        comment = comment.orEmpty(),
     )
 
     fun toListRecord(): ListRecord = ListRecord(

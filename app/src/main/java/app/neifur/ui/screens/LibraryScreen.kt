@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Star
@@ -86,6 +87,30 @@ import kotlinx.coroutines.launch
 
 data class LibraryNotice(val text: String, val onUndo: (() -> Unit)? = null)
 
+enum class ListQuickFilter(val label: String) {
+    All("Все"),
+    Ongoing("Онгоинги"),
+    NewEpisodes("Новые серии"),
+    Unrated("Без оценки"),
+}
+
+internal fun quickFiltersFor(status: ListStatus): List<ListQuickFilter> = when (status) {
+    ListStatus.Watching -> listOf(ListQuickFilter.All, ListQuickFilter.Ongoing, ListQuickFilter.NewEpisodes)
+    ListStatus.Completed -> listOf(ListQuickFilter.All, ListQuickFilter.Unrated)
+    else -> emptyList()
+}
+
+internal fun applyListQuickFilter(
+    items: List<ListedTitle>,
+    status: ListStatus,
+    filter: ListQuickFilter,
+): List<ListedTitle> = when {
+    status == ListStatus.Watching && filter == ListQuickFilter.Ongoing -> items.filter { it.airing }
+    status == ListStatus.Watching && filter == ListQuickFilter.NewEpisodes -> items.filter { it.aired != null && it.aired > it.entry.watched }
+    status == ListStatus.Completed && filter == ListQuickFilter.Unrated -> items.filter { it.entry.score == null }
+    else -> items
+}
+
 class LibraryVm(private val c: Container) : ViewModel() {
     val account = c.account.state
     val expired = c.account.expired
@@ -96,6 +121,7 @@ class LibraryVm(private val c: Container) : ViewModel() {
     val alertsAsked = c.prefs.alertsAsked
     val alertsOn = c.prefs.alerts
     var status by mutableStateOf(ListStatus.Watching)
+    var quickFilter by mutableStateOf(ListQuickFilter.All)
     var query by mutableStateOf("")
     var sort by mutableStateOf(ListSort.Default)
     var notice by mutableStateOf<LibraryNotice?>(null)
@@ -110,8 +136,8 @@ class LibraryVm(private val c: Container) : ViewModel() {
         c.lists.bump(t.entry.seriesId).onFailure { notice = LibraryNotice(it.userMessage()) }
     }
 
-    fun change(t: ListedTitle, s: ListStatus?, watched: Int, score: Int?) = viewModelScope.launch {
-        c.lists.set(t.entry.seriesId, s, watched, score).onFailure { notice = LibraryNotice(it.userMessage()) }
+    fun change(t: ListedTitle, s: ListStatus?, watched: Int, score: Int?, comment: String? = null) = viewModelScope.launch {
+        c.lists.set(t.entry.seriesId, s, watched, score, comment = comment).onFailure { notice = LibraryNotice(it.userMessage()) }
     }
 
     fun quickRemove(t: ListedTitle) = viewModelScope.launch {
@@ -137,12 +163,19 @@ class LibraryVm(private val c: Container) : ViewModel() {
         notice = null
         undoGen++
         viewModelScope.launch {
-            c.lists.set(t.entry.seriesId, prevStatus, prevWatched, prevScore, series = t.series, title = t.entry.title)
+            c.lists.set(t.entry.seriesId, prevStatus, prevWatched, prevScore, series = t.series, title = t.entry.title, comment = t.entry.comment)
                 .onFailure { notice = LibraryNotice(it.userMessage()) }
         }
     }
 
-    fun forget(animeId: String) = viewModelScope.launch { c.prefs.removeFromHistory(animeId) }
+    fun forget(entry: WatchEntry) = viewModelScope.launch {
+        val savedPick = c.prefs.pick(entry.animeId)
+        c.prefs.removeFromHistory(entry.animeId)
+        notice = LibraryNotice("Убрано из «Продолжить»") {
+            notice = null
+            viewModelScope.launch { c.prefs.restoreHistoryEntry(entry, savedPick) }
+        }
+    }
 }
 
 /**
@@ -151,7 +184,12 @@ class LibraryVm(private val c: Container) : ViewModel() {
  * show here at once; a long press edits an entry in place.
  */
 @Composable
-fun LibraryScreen(open: OpenAnime, scrollTopSignal: Int = 0, onDownloads: () -> Unit = {}) {
+fun LibraryScreen(
+    open: OpenAnime,
+    scrollTopSignal: Int = 0,
+    onDownloads: () -> Unit = {},
+    onOpenGenre: (Int) -> Unit = {},
+) {
     val vm = nfViewModel { LibraryVm(it) }
     val account by vm.account.collectAsStateWithLifecycle()
     val expired by vm.expired.collectAsStateWithLifecycle()
@@ -161,7 +199,7 @@ fun LibraryScreen(open: OpenAnime, scrollTopSignal: Int = 0, onDownloads: () -> 
     val favorites by vm.favorites.collectAsStateWithLifecycle(emptyList())
     val alertsAsked by vm.alertsAsked.collectAsStateWithLifecycle(true)
     val alertsOn by vm.alertsOn.collectAsStateWithLifecycle(true)
-    val recent = history.distinctBy { it.animeId }.take(12)
+    val recent = remember(history, lists.titles) { filterContinueWatching(history, lists.titles) }
     var editing by remember { mutableStateOf<ListedTitle?>(null) }
     var signIn by remember { mutableStateOf(false) }
     var sortSheet by remember { mutableStateOf(false) }
@@ -169,18 +207,22 @@ fun LibraryScreen(open: OpenAnime, scrollTopSignal: Int = 0, onDownloads: () -> 
     val focus = LocalFocusManager.current
     val signedIn = account is AccountState.SignedIn
     LaunchedEffect(signedIn) { if (signedIn) vm.refreshIfStale() }
-    LaunchedEffect(signedIn, lists.loaded) { if (signedIn && lists.loaded) vm.ensureAiredCounts() }
+    LaunchedEffect(signedIn, lists.loaded, lists.updatedAt) { if (signedIn && lists.loaded) vm.ensureAiredCounts() }
     LaunchedEffect(vm.notice) {
         val n = vm.notice ?: return@LaunchedEffect
         kotlinx.coroutines.delay(if (n.onUndo != null) 4500 else 3500)
         if (vm.notice === n) vm.notice = null
     }
 
-    val items = remember(lists, vm.status, history, vm.query, vm.sort) {
+    val baseItems = remember(lists, vm.status, history, vm.query, vm.sort) {
         lists.display(vm.status, history, vm.query, vm.sort)
     }
-    val otherMatches = remember(lists, vm.status, vm.query, items.isEmpty()) {
-        if (items.isEmpty() && vm.query.isNotBlank()) lists.matchesInOtherTabs(vm.status, vm.query) else emptyList()
+    val quickOptions = remember(vm.status) { quickFiltersFor(vm.status) }
+    val items = remember(baseItems, vm.status, vm.quickFilter) {
+        applyListQuickFilter(baseItems, vm.status, vm.quickFilter)
+    }
+    val otherMatches = remember(lists, vm.status, vm.query, baseItems.isEmpty()) {
+        if (baseItems.isEmpty() && vm.query.isNotBlank()) lists.matchesInOtherTabs(vm.status, vm.query) else emptyList()
     }
     val layout = rememberScreenLayout()
     val cols = layout.posterColumns
@@ -213,7 +255,12 @@ fun LibraryScreen(open: OpenAnime, scrollTopSignal: Int = 0, onDownloads: () -> 
 
                 if (signedIn) {
                     item(span = { GridItemSpan(cols) }, key = "tabs") {
-                        StatusTabs(vm.status, { lists.count(it) }, lists.loaded) { vm.status = it }
+                        StatusTabs(vm.status, { lists.count(it) }, lists.loaded) {
+                            if (it != vm.status) {
+                                vm.status = it
+                                vm.quickFilter = ListQuickFilter.All
+                            }
+                        }
                     }
                     if (showTools) item(span = { GridItemSpan(cols) }, key = "tools") {
                         ListToolsRow(
@@ -224,6 +271,15 @@ fun LibraryScreen(open: OpenAnime, scrollTopSignal: Int = 0, onDownloads: () -> 
                             onDone = { focus.clearFocus() },
                             onSort = { focus.clearFocus(); sortSheet = true },
                         )
+                    }
+                    if (lists.loaded && quickOptions.isNotEmpty() && lists.count(vm.status) > 0) {
+                        item(span = { GridItemSpan(cols) }, key = "quick-filters") {
+                            QuickFilterRow(
+                                options = quickOptions,
+                                selected = vm.quickFilter,
+                                onSelect = { vm.quickFilter = it },
+                            )
+                        }
                     }
                     // Asked once, where it makes sense: above what the viewer is watching.
                     if (vm.status == ListStatus.Watching && vm.query.isBlank() && lists.loaded && lists.count(ListStatus.Watching) > 0 && !alertsAsked && !alertsOn) {
@@ -241,8 +297,17 @@ fun LibraryScreen(open: OpenAnime, scrollTopSignal: Int = 0, onDownloads: () -> 
                             if (wide) Box(Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(20.dp)).shimmer())
                             else PosterCardSkeleton(width = null)
                         }
+                        items.isEmpty() && baseItems.isNotEmpty() && vm.quickFilter != ListQuickFilter.All -> item(span = { GridItemSpan(cols) }, key = "empty-quick-filter") {
+                            EmptyState(
+                                "Нет подходящих тайтлов",
+                                "По фильтру «${vm.quickFilter.label}» в «${vm.status.title}» пусто",
+                                Icons.Rounded.FilterList,
+                                action = "Показать все",
+                                onAction = { vm.quickFilter = ListQuickFilter.All },
+                            )
+                        }
                         items.isEmpty() && vm.query.isNotBlank() -> item(span = { GridItemSpan(cols) }, key = "empty-search") {
-                            EmptySearch(vm.status, vm.query, otherMatches, onSwitch = { vm.status = it }, onClear = { vm.query = "" })
+                            EmptySearch(vm.status, vm.query, otherMatches, onSwitch = { vm.status = it; vm.quickFilter = ListQuickFilter.All }, onClear = { vm.query = "" })
                         }
                         items.isEmpty() -> item(span = { GridItemSpan(cols) }) { EmptyList(vm.status) }
                         wide -> items(items, key = { "w${it.entry.seriesId}" }, span = { GridItemSpan(wideSpan) }, contentType = { "wide" }) { t ->
@@ -305,10 +370,10 @@ fun LibraryScreen(open: OpenAnime, scrollTopSignal: Int = 0, onDownloads: () -> 
         val live = lists.titles[t.entry.seriesId] ?: t
         ListEditor(
             title = live.series?.title ?: live.entry.title.substringBefore(" / "),
-            record = if (lists.titles.containsKey(t.entry.seriesId)) ListRecord(live.status, live.entry.watched, live.entry.score) else ListRecord(null, 0, null),
-            total = live.total, aired = live.aired, isMovie = live.series?.isMovie == true,
+            record = if (lists.titles.containsKey(t.entry.seriesId)) ListRecord(live.status, live.entry.watched, live.entry.score, live.entry.comment) else ListRecord(null, 0, null),
+            total = live.total, aired = live.aired, isMovie = live.series?.isMovie == true, airing = live.airing,
             onDismiss = { editing = null },
-            onChange = { s, w, sc -> vm.change(live, s, w, sc) },
+            onChange = { s, w, sc, cm -> vm.change(live, s, w, sc, cm) },
         )
     }
     if (sortSheet) OptionSheet(
@@ -323,7 +388,39 @@ fun LibraryScreen(open: OpenAnime, scrollTopSignal: Int = 0, onDownloads: () -> 
     )
     if (signIn) SignInSheet(onDismiss = { signIn = false }, onDone = { signIn = false })
     if (statsOpen) (account as? AccountState.SignedIn)?.profile?.let { profile ->
-        WatchStatsSheet(profile = profile, lists = lists, onDismiss = { statsOpen = false })
+        WatchStatsSheet(
+            profile = profile,
+            lists = lists,
+            onDismiss = { statsOpen = false },
+            onRetry = vm::refresh,
+            onOpenGenre = onOpenGenre,
+        )
+    }
+}
+
+@Composable
+private fun QuickFilterRow(
+    options: List<ListQuickFilter>,
+    selected: ListQuickFilter,
+    onSelect: (ListQuickFilter) -> Unit,
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(options, key = { it.name }) { opt ->
+            val on = opt == selected
+            val bg by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.18f) else Nf.Surface, label = "qfb")
+            val br by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.55f) else Nf.Line, label = "qfbr")
+            Text(
+                opt.label,
+                style = Type.Label,
+                color = if (on) Nf.Text else Nf.TextDim,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(bg)
+                    .border(1.dp, br, CircleShape)
+                    .pressable(0.94f) { onSelect(opt) }
+                    .padding(horizontal = 13.dp, vertical = 7.dp),
+            )
+        }
     }
 }
 
@@ -424,7 +521,8 @@ private fun EmptySearch(
     }
 }
 
-private fun stubOf(t: ListedTitle): AnimeStub = t.series?.stub() ?: AnimeStub(t.entry.seriesId.toString(), t.entry.title, null)
+private fun stubOf(t: ListedTitle): AnimeStub =
+    t.series?.stub() ?: AnimeStub(t.entry.seriesId.toString(), t.entry.title, t.entry.posterUrl)
 
 @Composable
 private fun Header(account: AccountState, downloads: DownloadsState, onDownloads: () -> Unit, onStats: () -> Unit) {
@@ -614,7 +712,7 @@ private fun WideRow(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onEd
         Box {
             val shape = RoundedCornerShape(12.dp)
             PosterImage(
-                t.series?.posterUrlSmall ?: t.series?.posterUrl,
+                t.series?.posterUrlSmall ?: t.series?.posterUrl ?: t.entry.posterUrl,
                 Modifier.sharedPoster("poster/lists/${t.entry.seriesId}", shape).width(62.dp).aspectRatio(0.7f).clip(shape),
             )
             if (t.status == ListStatus.Watching && t.behind > 0) Text(
@@ -662,7 +760,7 @@ private fun GridCard(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onE
     Column(modifier.combinedClickable(onClick = onOpen, onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onEdit() })) {
         Box {
             PosterImage(
-                t.series?.posterUrl ?: t.series?.posterUrlSmall,
+                t.series?.posterUrl ?: t.series?.posterUrlSmall ?: t.entry.posterUrl,
                 Modifier.sharedPoster("poster/lists/${t.entry.seriesId}", PosterShape).fillMaxWidth().aspectRatio(0.7f).clip(PosterShape),
             )
             val mine = t.entry.score
@@ -707,7 +805,7 @@ private fun EmptyList(s: ListStatus) {
 
 /** Episodes started on this phone, newest first. The cross forgets a title entirely (progress and studio). */
 @Composable
-private fun ContinueStrip(recent: List<WatchEntry>, listed: Map<Long, ListedTitle>, open: OpenAnime, onForget: (String) -> Unit) {
+private fun ContinueStrip(recent: List<WatchEntry>, listed: Map<Long, ListedTitle>, open: OpenAnime, onForget: (WatchEntry) -> Unit) {
     Column(Modifier.padding(top = 4.dp)) {
         Text("Продолжить просмотр", style = Type.Section, color = Nf.Text, modifier = Modifier.padding(top = 6.dp, bottom = 12.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(end = 4.dp)) {
@@ -732,7 +830,7 @@ private fun ContinueStrip(recent: List<WatchEntry>, listed: Map<Long, ListedTitl
                     }
                     Icon(
                         Icons.Rounded.Close, "Забыть тайтл", tint = Nf.TextMute,
-                        modifier = Modifier.padding(start = 4.dp).size(32.dp).clip(CircleShape).pressable(0.85f) { onForget(e.animeId) }.padding(8.dp),
+                        modifier = Modifier.padding(start = 4.dp).size(32.dp).clip(CircleShape).pressable(0.85f) { onForget(e) }.padding(8.dp),
                     )
                 }
             }

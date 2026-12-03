@@ -234,11 +234,25 @@ private fun AppRoot() {
                     }
                     composable("library") {
                         CompositionLocalProvider(LocalNavAnimScope provides this) {
-                            LibraryScreen(open, scrollTopSignal = listsTop, onDownloads = { nav.navigate("downloads") { launchSingleTop = true } })
+                            LibraryScreen(
+                                open,
+                                scrollTopSignal = listsTop,
+                                onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
+                                onOpenGenre = { gid ->
+                                    pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreId = gid)
+                                    nav.switchTab("catalog")
+                                },
+                            )
                         }
                     }
                     composable("settings") {
-                        SettingsScreen(onOpenSection = { s -> nav.navigate("settings/${s.route}") { launchSingleTop = true } })
+                        SettingsScreen(
+                            onOpenSection = { s -> nav.navigate("settings/${s.route}") { launchSingleTop = true } },
+                            onOpenGenre = { gid ->
+                                pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreId = gid)
+                                nav.switchTab("catalog")
+                            },
+                        )
                     }
                     composable(
                         "settings/{section}",

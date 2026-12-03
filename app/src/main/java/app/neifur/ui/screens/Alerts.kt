@@ -26,8 +26,6 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -158,13 +156,10 @@ fun AlertsSettings(signedIn: Boolean) {
                 )
             }
             Spacer(Modifier.width(10.dp))
-            Switch(
-                checked = active, enabled = signedIn, onCheckedChange = { denied = false; toggle(it) },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Nf.Ink, checkedTrackColor = Nf.Mint, checkedBorderColor = Nf.Mint,
-                    uncheckedThumbColor = Nf.TextMute, uncheckedTrackColor = Nf.Ink, uncheckedBorderColor = Nf.Line,
-                    disabledUncheckedTrackColor = Nf.Ink, disabledUncheckedBorderColor = Nf.Line, disabledUncheckedThumbColor = Nf.Line,
-                ),
+            NeifurSwitch(
+                checked = active,
+                enabled = signedIn,
+                onCheckedChange = { denied = false; toggle(it) },
             )
         }
 
@@ -207,39 +202,50 @@ fun AlertsSettings(signedIn: Boolean) {
                 }
 
                 Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(1.dp).background(Nf.Line.copy(alpha = 0.6f)))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .pressable(0.98f) { scope.launch { c.prefs.setAlertsPlanned(!planned) } }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f)) {
                         Text("Онгоинги из «Запланировано»", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Text)
                         Text("Сообщать и о том, что вы собираетесь смотреть", style = Type.Caption, color = Nf.TextMute, modifier = Modifier.padding(top = 2.dp))
                     }
                     Spacer(Modifier.width(10.dp))
-                    Switch(
-                        checked = planned, onCheckedChange = { v -> scope.launch { c.prefs.setAlertsPlanned(v) } },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Nf.Ink, checkedTrackColor = Nf.Violet, checkedBorderColor = Nf.Violet,
-                            uncheckedThumbColor = Nf.TextMute, uncheckedTrackColor = Nf.Ink, uncheckedBorderColor = Nf.Line,
-                        ),
+                    NeifurSwitch(
+                        checked = planned,
+                        onCheckedChange = { v -> scope.launch { c.prefs.setAlertsPlanned(v) } },
                     )
                 }
 
+                var checking by remember { mutableStateOf(false) }
+                LaunchedEffect(checking) { if (checking) { delay(2400L); checking = false } }
                 Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Проверяем примерно раз в час" + if (checked > 0) " · последний раз ${timeOf(checked)}" else "",
-                        style = Type.Caption, color = Nf.TextMute, modifier = Modifier.weight(1f),
+                        when {
+                            checking -> "Проверяем новые серии…"
+                            checked > 0 -> "Проверяем примерно раз в час · последний раз ${timeOf(checked)}"
+                            else -> "Проверяем примерно раз в час"
+                        },
+                        style = Type.Caption, color = if (checking) Nf.Mint else Nf.TextMute, modifier = Modifier.weight(1f),
                     )
+                    Spacer(Modifier.width(8.dp))
                     // Debug builds: a long press pretends the newest episodes are new, to see the notifications.
                     Row(
-                        Modifier.clip(CircleShape).background(Nf.Ink).border(1.dp, Nf.Line, CircleShape)
+                        Modifier.clip(CircleShape).background(Nf.Ink).border(1.dp, if (checking) Nf.Mint.copy(alpha = 0.5f) else Nf.Line, CircleShape)
                             .combinedClickable(
-                                onClick = { EpisodeAlerts.checkNow(ctx) },
-                                onLongClick = if (BuildConfig.DEBUG) ({ EpisodeAlerts.checkNow(ctx, demo = true) }) else null,
+                                onClick = { checking = true; EpisodeAlerts.checkNow(ctx) },
+                                onLongClick = if (BuildConfig.DEBUG) ({ checking = true; EpisodeAlerts.checkNow(ctx, demo = true) }) else null,
                             )
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.Refresh, null, tint = Nf.TextDim, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Refresh, null, tint = if (checking) Nf.Mint else Nf.TextDim, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Проверить", style = Type.Label.copy(fontSize = 12.5.sp), color = Nf.TextDim)
+                        Text(if (checking) "Проверяем" else "Проверить", style = Type.Label.copy(fontSize = 12.5.sp), color = if (checking) Nf.Mint else Nf.TextDim)
                     }
                 }
             }

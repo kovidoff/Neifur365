@@ -104,14 +104,15 @@ fun QuickAnimeSheet(
     if (openFullEditor && seriesId != null) {
         ListEditor(
             title = stub.title,
-            record = listed?.let { ListRecord(it.status, it.entry.watched, it.entry.score) } ?: ListRecord(null, 0, null),
+            record = listed?.let { ListRecord(it.status, it.entry.watched, it.entry.score, it.entry.comment) } ?: ListRecord(null, 0, null),
             total = total,
             aired = listed?.aired,
             isMovie = isMovie,
+            airing = (series ?: listed?.series)?.airing == true,
             onDismiss = { openFullEditor = false; onDismiss() },
-            onChange = { st, w, sc ->
+            onChange = { st, w, sc, cm ->
                 c.scope.launch {
-                    c.lists.set(seriesId, st, w, sc, series = series ?: listed?.series, title = stub.title)
+                    c.lists.set(seriesId, st, w, sc, series = series ?: listed?.series, title = stub.title, comment = cm)
                         .onFailure { onNotice(it.userMessage()) }
                 }
             },

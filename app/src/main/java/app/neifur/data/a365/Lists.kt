@@ -313,22 +313,33 @@ class Lists(
      * Puts a title in a list (or out of all of them with [status] null), with [watched] episodes and [score].
      * [series] fills the card when the title wasn't listed before.
      */
-    suspend fun set(seriesId: Long, status: ListStatus?, watched: Int, score: Int?, series: Series? = null, title: String = ""): Result<Unit> =
+    suspend fun set(
+        seriesId: Long,
+        status: ListStatus?,
+        watched: Int,
+        score: Int?,
+        series: Series? = null,
+        title: String = "",
+        comment: String? = null,
+    ): Result<Unit> =
         lockFor(seriesId).withLock {
             val before = _state.value.titles[seriesId]
+            val prevComment = before?.entry?.comment.orEmpty()
+            val nextComment = comment?.trim() ?: prevComment
+            val sendComment = if (comment != null && nextComment != prevComment) nextComment else null
             val gen = mutationGen.incrementAndGet()
             mutatedAtGen[seriesId] = gen
             _state.update { s ->
                 val titles = if (status == null) s.titles - seriesId else {
                     val prev = s.titles[seriesId]
                     val entry = (prev?.entry ?: ListEntry(seriesId, series?.title ?: title, 0, series?.numberOfEpisodes?.takeIf { it > 0 }, null))
-                        .copy(status = status, watched = watched, score = score)
+                        .copy(status = status, watched = watched, score = score, comment = nextComment)
                     s.titles + (seriesId to ListedTitle(entry, prev?.series ?: series, prev?.aired))
                 }
                 s.copy(titles = titles)
             }
             if (status != null && (before?.series == null || (series?.airing == true && before.aired == null))) fill(seriesId)
-            runCatching { api.setListRecord(seriesId, status, watched, score, existsHint = before != null) }
+            runCatching { api.setListRecord(seriesId, status, watched, score, comment = sendComment, existsHint = before != null) }
                 .onSuccess { saved ->
                     if (saved != null) {
                         _state.update { s ->
@@ -404,7 +415,7 @@ class Lists(
             val prev = s.titles[seriesId]
             val titles = if (r.status == null) s.titles - seriesId else {
                 val entry = (prev?.entry ?: ListEntry(seriesId, series?.title.orEmpty(), 0, series?.numberOfEpisodes?.takeIf { it > 0 }, null))
-                    .copy(status = r.status, watched = r.watched, score = r.score)
+                    .copy(status = r.status, watched = r.watched, score = r.score, comment = r.comment)
                 s.titles + (seriesId to ListedTitle(entry, prev?.series ?: series, prev?.aired))
             }
             s.copy(titles = titles)
@@ -418,7 +429,7 @@ class Lists(
     /** The title's record: from the loaded lists, or asked from the site when they aren't loaded yet. */
     suspend fun record(seriesId: Long): ListRecord? {
         val s = _state.value
-        if (s.loaded) return s.titles[seriesId]?.let { ListRecord(it.status, it.entry.watched, it.entry.score) } ?: ListRecord(null, 0, null)
+        if (s.loaded) return s.titles[seriesId]?.let { ListRecord(it.status, it.entry.watched, it.entry.score, it.entry.comment) } ?: ListRecord(null, 0, null)
         return runCatching { api.listRecord(seriesId) }.getOrNull()
     }
 }

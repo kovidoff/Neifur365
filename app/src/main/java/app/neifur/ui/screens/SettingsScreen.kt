@@ -78,6 +78,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -141,6 +142,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
 
     val account = c.account.state
     val lists = c.lists.state
+    fun refreshLists() = c.lists.refresh(countAiredNow = true)
     var mirrors by mutableStateOf<List<MirrorStatus>?>(null)
         private set
     var mirrorsBusy by mutableStateOf(false)
@@ -293,7 +295,10 @@ class SettingsVm(private val c: Container) : ViewModel() {
  * choices. Each row opens a focused subpage so adding new capabilities never turns Settings into an endless scroll.
  */
 @Composable
-fun SettingsScreen(onOpenSection: (SettingsSection) -> Unit) {
+fun SettingsScreen(
+    onOpenSection: (SettingsSection) -> Unit,
+    onOpenGenre: (Int) -> Unit = {},
+) {
     val vm = nfViewModel { SettingsVm(it) }
     val ctx = LocalContext.current
     val acc by vm.account.collectAsStateWithLifecycle()
@@ -334,7 +339,7 @@ fun SettingsScreen(onOpenSection: (SettingsSection) -> Unit) {
             Text("Настройки", style = Type.Display, color = Nf.Text, modifier = Modifier.padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 4.dp))
         }
 
-        item(key = "account") { Spacer(Modifier.height(10.dp)); AccountCard(vm) { confirmLogout = true } }
+        item(key = "account") { Spacer(Modifier.height(10.dp)); AccountCard(vm, onOpenGenre) { confirmLogout = true } }
 
         item(key = "group-watch") {
             SectionLabel("Просмотр")
@@ -967,7 +972,7 @@ private fun formatCount(n: Int): String {
 }
 
 @Composable
-private fun AccountCard(vm: SettingsVm, onLogout: () -> Unit) {
+private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onLogout: () -> Unit) {
     val state by vm.account.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
@@ -1061,7 +1066,13 @@ private fun AccountCard(vm: SettingsVm, onLogout: () -> Unit) {
                         }
                     }
                     if (statsOpen) {
-                        WatchStatsSheet(profile = s.profile, lists = lists, onDismiss = { statsOpen = false })
+                        WatchStatsSheet(
+                            profile = s.profile,
+                            lists = lists,
+                            onDismiss = { statsOpen = false },
+                            onRetry = vm::refreshLists,
+                            onOpenGenre = onOpenGenre,
+                        )
                     }
 
                     vm.base?.let { b ->
@@ -1428,7 +1439,12 @@ private fun RowScope.StepTile(sec: Int, icon: ImageVector, caption: String, sele
 
 /** Smooth custom switch aligned with Neifur's dark surface & mint accent. */
 @Composable
-private fun NeifurSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+internal fun NeifurSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
     val colorSpec = tween<Color>(240, easing = FastOutSlowInEasing)
     val trackBorderOff = remember { Nf.Line.compositeOver(Nf.Surface) }
     val trackBg by animateColorAsState(if (checked) Nf.Mint else Nf.Ink, colorSpec, label = "swTrack")
@@ -1441,12 +1457,14 @@ private fun NeifurSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, m
     )
     Box(
         modifier
+            .alpha(if (enabled) 1f else 0.45f)
             .size(width = 48.dp, height = 28.dp)
             .clip(CircleShape)
             .background(trackBg)
             .border(1.dp, trackBr, CircleShape)
             .toggleable(
                 value = checked,
+                enabled = enabled,
                 role = Role.Switch,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

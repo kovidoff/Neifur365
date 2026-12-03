@@ -162,6 +162,7 @@ class Anime365Test {
         assertNull(entry.score)
         assertEquals("2026-12-02 20:15:30", entry.updatedAt)
         assertEquals("https://cdn.example/frieren.jpg", entry.posterUrl)
+        assertEquals("Жду проду", entry.comment)
         assertEquals("Жду проду", onHold.toListRecord().comment)
 
         // Imported "rewatching" maps cleanly to Watching instead of getting dropped.

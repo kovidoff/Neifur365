@@ -97,6 +97,7 @@ class CatalogAndStatsTest {
         assertEquals(0, stats.scoreHistogram[7])
         // Planned genres are excluded when active genres exist; Фэнтези (2) and Драма (2) tie alphabetically -> Драма, Фэнтези
         assertEquals(listOf("Драма" to 2, "Фэнтези" to 2, "Романтика" to 1), stats.topGenres)
+        assertEquals(mapOf("Фэнтези" to 1, "Драма" to 2, "Романтика" to 3), stats.topGenreIds)
     }
 
     @Test
@@ -104,6 +105,36 @@ class CatalogAndStatsTest {
         assertEquals("0 ч" to "пока без серий", formatWatchTime(0))
         assertEquals("48 мин" to "меньше часа", formatWatchTime(48))
         assertEquals("15 ч" to "примерно по 24 мин", formatWatchTime(911))
-        assertEquals("48 ч" to "≈ 2.0 дн.", formatWatchTime(48 * 60))
+        assertEquals("48 ч" to "≈ 2,0 дн.", formatWatchTime(48 * 60))
+    }
+
+    @Test
+    fun libraryQuickFiltersFilterWatchingAndCompleted() {
+        val watchingOngoingWithNew = ListedTitle(
+            ListEntry(1, "Airing", watched = 4, total = 12, score = null, status = ListStatus.Watching),
+            Series(id = 1, isAiring = 1),
+            aired = 6,
+        )
+        val watchingFinishedCaughtUp = ListedTitle(
+            ListEntry(2, "Done", watched = 12, total = 12, score = null, status = ListStatus.Watching),
+            Series(id = 2, isAiring = 0),
+            aired = 12,
+        )
+        val completedRated = ListedTitle(
+            ListEntry(3, "Rated", watched = 12, total = 12, score = 9, status = ListStatus.Completed),
+            Series(id = 3),
+        )
+        val completedUnrated = ListedTitle(
+            ListEntry(4, "Unrated", watched = 12, total = 12, score = null, status = ListStatus.Completed),
+            Series(id = 4),
+        )
+
+        val watching = listOf(watchingOngoingWithNew, watchingFinishedCaughtUp)
+        assertEquals(listOf(watchingOngoingWithNew), app.neifur.ui.screens.applyListQuickFilter(watching, ListStatus.Watching, app.neifur.ui.screens.ListQuickFilter.Ongoing))
+        assertEquals(listOf(watchingOngoingWithNew), app.neifur.ui.screens.applyListQuickFilter(watching, ListStatus.Watching, app.neifur.ui.screens.ListQuickFilter.NewEpisodes))
+        assertEquals(watching, app.neifur.ui.screens.applyListQuickFilter(watching, ListStatus.Watching, app.neifur.ui.screens.ListQuickFilter.All))
+
+        val completed = listOf(completedRated, completedUnrated)
+        assertEquals(listOf(completedUnrated), app.neifur.ui.screens.applyListQuickFilter(completed, ListStatus.Completed, app.neifur.ui.screens.ListQuickFilter.Unrated))
     }
 }
