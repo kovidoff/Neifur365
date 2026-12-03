@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -46,6 +47,8 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -225,6 +228,7 @@ fun EpisodesSheet(
     onDownload: (Episode) -> Unit = {},
     onDownloadBatch: (List<Episode>) -> Unit = {},
     onCancelDownload: (Long) -> Unit = {},
+    onResumeDownload: (Long) -> Unit = {},
     onRetryDownload: (Long) -> Unit = {},
     onDeleteDownload: (Long) -> Unit = {},
     notice: String? = null,
@@ -233,6 +237,7 @@ fun EpisodesSheet(
     var page by remember { mutableStateOf(startPage) }
     // Which episode the picker is choosing for, when the title has no studio yet.
     var choosingFor by remember { mutableStateOf(startFor) }
+    var pendingDownloadEps by remember { mutableStateOf<List<Episode>?>(null) }
     var episodesAtTop by remember { mutableStateOf<() -> Boolean>({ true }) }
     var translationsAtTop by remember { mutableStateOf<() -> Boolean>({ true }) }
     var sheetHeightPx by remember { mutableFloatStateOf(0f) }
@@ -418,18 +423,52 @@ fun EpisodesSheet(
                                     if ((state as? PlayState.Ready)?.started == false) { choosingFor = i; page = SheetPage.Translations } else onPlay(i)
                                 },
                                 onRetry = onRetry, onRange = onRange,
-                                onDownload = onDownload, onDownloadBatch = onDownloadBatch, onCancelDownload = onCancelDownload,
+                                onDownload = { ep ->
+                                    val r = state as? PlayState.Ready
+                                    if (r != null && !r.started && r.all.size > 1) {
+                                        pendingDownloadEps = listOf(ep)
+                                        choosingFor = null
+                                        page = SheetPage.Translations
+                                    } else onDownload(ep)
+                                },
+                                onDownloadBatch = { eps ->
+                                    val r = state as? PlayState.Ready
+                                    if (r != null && !r.started && r.all.size > 1) {
+                                        pendingDownloadEps = eps
+                                        choosingFor = null
+                                        page = SheetPage.Translations
+                                    } else onDownloadBatch(eps)
+                                },
+                                onCancelDownload = onCancelDownload,
+                                onResumeDownload = onResumeDownload,
                                 onRetryDownload = onRetryDownload, onDeleteDownload = onDeleteDownload,
                                 onBindAtTop = { episodesAtTop = it },
-                            ) { choosingFor = null; page = SheetPage.Translations }
+                            ) { pendingDownloadEps = null; choosingFor = null; page = SheetPage.Translations }
                             SheetPage.Translations -> TranslationsPage(
                                 state as? PlayState.Ready, accent, choosingFor, preferred,
-                                showBack = !(openedOnPicker && choosingFor == startFor),
+                                showBack = !(openedOnPicker && choosingFor == startFor && pendingDownloadEps == null),
+                                downloadPrompt = pendingDownloadEps?.let { list ->
+                                    if (list.size == 1) "${list.first().label} · выберите озвучку для загрузки"
+                                    else "Выбрано серий: ${list.size} · выберите озвучку для загрузки"
+                                },
                                 onBindAtTop = { translationsAtTop = it },
-                                onBack = { choosingFor = null; page = SheetPage.Episodes },
+                                onBack = { pendingDownloadEps = null; choosingFor = null; page = SheetPage.Episodes },
                                 onPick = { s ->
+                                    val dl = pendingDownloadEps
                                     val i = choosingFor
-                                    if (i != null) onStart(s, i) else { onPick(s); page = SheetPage.Episodes }
+                                    when {
+                                        dl != null -> {
+                                            pendingDownloadEps = null
+                                            onPick(s)
+                                            page = SheetPage.Episodes
+                                            if (dl.size == 1) onDownload(dl.first()) else onDownloadBatch(dl)
+                                        }
+                                        i != null -> onStart(s, i)
+                                        else -> {
+                                            onPick(s)
+                                            page = SheetPage.Episodes
+                                        }
+                                    }
                                 },
                             )
                         }
@@ -460,7 +499,7 @@ private fun EpisodesPage(
     state: PlayState, history: List<WatchEntry>, isMovie: Boolean, accent: Color, downloads: DownloadsState,
     onPlay: (Int) -> Unit, onRetry: () -> Unit, onRange: (List<Episode>) -> Unit,
     onDownload: (Episode) -> Unit, onDownloadBatch: (List<Episode>) -> Unit, onCancelDownload: (Long) -> Unit,
-    onRetryDownload: (Long) -> Unit, onDeleteDownload: (Long) -> Unit,
+    onResumeDownload: (Long) -> Unit, onRetryDownload: (Long) -> Unit, onDeleteDownload: (Long) -> Unit,
     onBindAtTop: (() -> Boolean) -> Unit,
     onTranslations: () -> Unit,
 ) {
@@ -468,19 +507,62 @@ private fun EpisodesPage(
         Row(Modifier.padding(horizontal = 22.dp).padding(top = 4.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (isMovie) "Просмотр" else "Серии", style = Type.Display, color = Nf.Text, modifier = Modifier.weight(1f))
             (state as? PlayState.Ready)?.let { ready ->
-                val batch = remember(ready.episodes, ready.target, downloads) {
+                val remaining = remember(ready.episodes, ready.target, downloads) {
                     if (isMovie || ready.episodes.size <= 1) emptyList()
-                    else nextBatchToDownload(ready.episodes, ready.target, downloads, count = 3)
+                    else nextBatchToDownload(ready.episodes, ready.target, downloads, count = ready.episodes.size)
                 }
-                if (batch.isNotEmpty()) {
-                    Row(
-                        Modifier.clip(CircleShape).background(Nf.SurfaceHi).border(1.dp, Nf.Line, CircleShape)
-                            .pressable(0.93f) { onDownloadBatch(batch) }.padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.Download, null, tint = accent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("+${batch.size} ${plural(batch.size, "серия", "серии", "серий")}", style = Type.Label, color = Nf.Text)
+                if (remaining.isNotEmpty()) {
+                    var batchMenu by remember { mutableStateOf(false) }
+                    val quick3 = remaining.take(3)
+                    Box {
+                        Row(
+                            Modifier.clip(CircleShape).background(Nf.SurfaceHi).border(1.dp, Nf.Line, CircleShape)
+                                .pressable(0.93f) {
+                                    if (remaining.size <= 3) onDownloadBatch(remaining) else batchMenu = true
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Download, null, tint = accent, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                if (remaining.size <= 3) "+${remaining.size} ${plural(remaining.size, "серия", "серии", "серий")}"
+                                else "Скачать",
+                                style = Type.Label, color = Nf.Text,
+                            )
+                            if (remaining.size > 3) {
+                                Spacer(Modifier.width(2.dp))
+                                Icon(Icons.Rounded.KeyboardArrowDown, null, tint = Nf.TextMute, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = batchMenu,
+                            onDismissRequest = { batchMenu = false },
+                            containerColor = Nf.SurfaceHi,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("+${quick3.size} ${plural(quick3.size, "серия", "серии", "серий")}", style = Type.Label, color = Nf.Text) },
+                                onClick = { batchMenu = false; onDownloadBatch(quick3) },
+                            )
+                            if (remaining.size >= 5) {
+                                val quick5 = remaining.take(5)
+                                DropdownMenuItem(
+                                    text = { Text("+5 серий", style = Type.Label, color = Nf.Text) },
+                                    onClick = { batchMenu = false; onDownloadBatch(quick5) },
+                                )
+                            }
+                            if (remaining.size > 3 && remaining.size != 5) {
+                                DropdownMenuItem(
+                                    text = { Text("Все оставшиеся (${remaining.size})", style = Type.Label, color = Nf.Mint) },
+                                    onClick = { batchMenu = false; onDownloadBatch(remaining) },
+                                )
+                            } else if (remaining.size == 5) {
+                                DropdownMenuItem(
+                                    text = { Text("Весь сезон (5)", style = Type.Label, color = Nf.Mint) },
+                                    onClick = { batchMenu = false; onDownloadBatch(remaining) },
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.width(10.dp))
                 }
@@ -505,7 +587,7 @@ private fun EpisodesPage(
                     EmptyState("Серий пока нет", "На Anime 365 ещё не загрузили ни одной серии этого тайтла")
                 } else Episodes(
                     state, history, isMovie, accent, downloads,
-                    onPlay, onRange, onTranslations, onDownload, onCancelDownload, onRetryDownload, onDeleteDownload,
+                    onPlay, onRange, onTranslations, onDownload, onCancelDownload, onResumeDownload, onRetryDownload, onDeleteDownload,
                     onBindAtTop,
                 )
         }
@@ -516,7 +598,7 @@ private fun EpisodesPage(
 private fun Episodes(
     state: PlayState.Ready, history: List<WatchEntry>, isMovie: Boolean, accent: Color, downloads: DownloadsState,
     onPlay: (Int) -> Unit, onRange: (List<Episode>) -> Unit, onTranslations: () -> Unit,
-    onDownload: (Episode) -> Unit, onCancelDownload: (Long) -> Unit, onRetryDownload: (Long) -> Unit, onDeleteDownload: (Long) -> Unit,
+    onDownload: (Episode) -> Unit, onCancelDownload: (Long) -> Unit, onResumeDownload: (Long) -> Unit, onRetryDownload: (Long) -> Unit, onDeleteDownload: (Long) -> Unit,
     onBindAtTop: (() -> Boolean) -> Unit,
 ) {
     val eps = state.episodes
@@ -570,6 +652,7 @@ private fun Episodes(
                     downloadStatus = downloads.active[ep.id],
                     onDownload = { onDownload(ep) },
                     onCancelDownload = { onCancelDownload(ep.id) },
+                    onResumeDownload = { onResumeDownload(ep.id) },
                     onRetryDownload = { onRetryDownload(ep.id) },
                     onDeleteDownload = { downloads.find(ep.id)?.let { confirmDelete = it } },
                 ) { onPlay(i) }
@@ -658,7 +741,7 @@ fun StudioSummary(state: PlayState.Ready, accent: Color, modifier: Modifier = Mo
 private fun EpisodeRow(
     ep: Episode, isMovie: Boolean, entry: WatchEntry?, siteWatched: Boolean, accent: Color, current: Boolean,
     missingNote: String?, downloaded: DownloadedEpisode?, downloadStatus: DownloadStatus?,
-    onDownload: () -> Unit, onCancelDownload: () -> Unit, onRetryDownload: () -> Unit, onDeleteDownload: () -> Unit,
+    onDownload: () -> Unit, onCancelDownload: () -> Unit, onResumeDownload: () -> Unit, onRetryDownload: () -> Unit, onDeleteDownload: () -> Unit,
     onClick: () -> Unit,
 ) {
     val watched = entry?.finished == true || (siteWatched && entry == null)
@@ -692,6 +775,10 @@ private fun EpisodeRow(
                     }
                     downloadStatus is DownloadStatus.Queued -> "В очереди на загрузку" to Nf.Violet
                     downloadStatus is DownloadStatus.WaitingWifi -> "Ожидание Wi-Fi" to Nf.Amber
+                    downloadStatus is DownloadStatus.Paused -> {
+                        val pct = (downloadStatus.progress * 100).toInt().coerceIn(0, 100)
+                        (if (downloadStatus.totalBytes > 0L) "На паузе · $pct%" else "На паузе") to Nf.TextDim
+                    }
                     downloadStatus is DownloadStatus.Failed -> "Ошибка загрузки" to Nf.Red
                     downloaded != null -> ("Офлайн · ${formatBytes(downloaded.sizeBytes)}") to Nf.Mint
                     missingNote != null -> missingNote to Nf.Amber.copy(alpha = 0.85f)
@@ -702,7 +789,7 @@ private fun EpisodeRow(
                 if (sub != null) Text(sub, style = Type.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis, color = subColor)
             }
             Spacer(Modifier.width(8.dp))
-            EpisodeDownloadButton(downloaded, downloadStatus, onDownload, onCancelDownload, onRetryDownload, onDeleteDownload)
+            EpisodeDownloadButton(downloaded, downloadStatus, onDownload, onCancelDownload, onResumeDownload, onRetryDownload, onDeleteDownload)
             Spacer(Modifier.width(8.dp))
             Box(
                 Modifier.size(34.dp).clip(CircleShape)
@@ -725,6 +812,7 @@ private fun EpisodeDownloadButton(
     status: DownloadStatus?,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
+    onResume: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -751,6 +839,12 @@ private fun EpisodeDownloadButton(
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Rounded.Wifi, "Ожидание Wi-Fi (нажмите для отмены)", tint = Nf.Amber, modifier = Modifier.size(17.dp))
+        }
+        status is DownloadStatus.Paused -> Box(
+            Modifier.size(34.dp).clip(CircleShape).background(Nf.SurfaceHi).border(1.dp, Nf.Line, CircleShape).pressable(0.88f, onClick = onResume),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.PlayArrow, "Продолжить загрузку", tint = Nf.Mint, modifier = Modifier.size(18.dp))
         }
         status is DownloadStatus.Failed -> Box(
             Modifier.size(34.dp).clip(CircleShape).background(Nf.Red.copy(alpha = 0.14f)).pressable(0.88f, onClick = onRetry),
@@ -798,6 +892,7 @@ private fun uploaded(s: String?): String? = runCatching {
 @Composable
 private fun TranslationsPage(
     state: PlayState.Ready?, accent: Color, startFor: Int?, preferred: TranslationKind, showBack: Boolean,
+    downloadPrompt: String? = null,
     onBindAtTop: (() -> Boolean) -> Unit,
     onBack: () -> Unit, onPick: (Studio) -> Unit,
 ) {
@@ -818,9 +913,17 @@ private fun TranslationsPage(
                 Spacer(Modifier.width(6.dp))
             }
             Column {
-                Text(if (ep != null) "В чём смотреть?" else "Перевод", style = Type.Display, color = Nf.Text)
                 Text(
                     when {
+                        downloadPrompt != null -> "Озвучка для загрузки"
+                        ep != null -> "В чём смотреть?"
+                        else -> "Перевод"
+                    },
+                    style = Type.Display, color = Nf.Text,
+                )
+                Text(
+                    when {
+                        downloadPrompt != null -> downloadPrompt
                         ep != null && (state?.episodes?.size ?: 0) > 1 -> "${ep.label} · выбор запомнится для следующих серий"
                         ep != null -> "Выбор запомнится для этого тайтла"
                         state != null && state.episodes.size > scope.size -> "Серии посчитаны для ${Studios.ranges(scope)} · выбор запомнится для тайтла"

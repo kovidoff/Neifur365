@@ -190,6 +190,8 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
         private set
     var franchise by mutableStateOf<List<RelatedRef>>(emptyList())
         private set
+    var similar by mutableStateOf<List<Anime>>(emptyList())
+        private set
     /** The viewer's Anime 365 list record for this title (signed in only). */
     var record by mutableStateOf<ListRecord?>(null)
         private set
@@ -273,6 +275,11 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
     private suspend fun localStarted(id: String): Boolean =
         c.prefs.history.first().any { it.animeId == id }
 
+    fun retryPlay() {
+        val s = series
+        if (s != null) viewModelScope.launch { setupEpisodes(s) } else load()
+    }
+
     fun load() {
         error = null
         offlineFallback = false
@@ -302,6 +309,7 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
                         extrasPending = false
                     }
                     launch { cast = runCatching { c.shikimori.cast(s.myAnimeListId.toString()) }.getOrNull() }
+                    launch { similar = runCatching { c.shikimori.similar(s.myAnimeListId) }.getOrDefault(emptyList()) }
                 }
                 pickKey = c.prefs.pick(s.id.toString())
                 loadRecord()
@@ -521,6 +529,10 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
 
     fun cancelDownload(episodeId: Long) = c.downloads.cancel(episodeId)
 
+    fun pauseDownload(episodeId: Long) = c.downloads.pause(episodeId)
+
+    fun resumeDownload(episodeId: Long) = c.downloads.resume(episodeId)
+
     fun retryDownload(episodeId: Long) = c.downloads.retry(episodeId)
 
     fun deleteDownload(episodeId: Long) {
@@ -615,6 +627,7 @@ fun DetailScreen(
     var startFor by remember { mutableStateOf<Int?>(null) }
     val preferred by vm.preferredKind.collectAsStateWithLifecycle("VoiceRu")
     var listSheet by remember { mutableStateOf(false) }
+    var quickStub by remember { mutableStateOf<AnimeStub?>(null) }
     val play = vm.play
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val targetEpId = (play as? PlayState.Ready)?.let { it.episodes.getOrNull(it.target)?.id }
@@ -699,7 +712,15 @@ fun DetailScreen(
                                 verticalAlignment = Alignment.Top,
                             ) {
                                 Column(Modifier.weight(1.18f)) {
-                                    StudioCard(play, vm.startedHint, vm.record?.status, accent) { startFor = null; sheet = SheetPage.Translations }
+                                    vm.record?.takeIf { signedIn && it.status != null }?.let { rec ->
+                                        ListSummaryPill(
+                                            record = rec,
+                                            total = vm.series?.numberOfEpisodes?.takeIf { it > 0 },
+                                            isMovie = isMovie,
+                                            onClick = { listSheet = true },
+                                        )
+                                    }
+                                    StudioCard(play, vm.startedHint, vm.record?.status, accent, onRetry = vm::retryPlay) { startFor = null; sheet = SheetPage.Translations }
                                     if ((account as? AccountState.SignedIn)?.profile?.subscribed == false) NoSubscriptionHint()
                                     if (desc.isNotBlank()) Description(desc, Modifier.reveal(2), padH = 0.dp, topPad = 18.dp)
                                     if (genres.isNotEmpty()) FlowRow(
@@ -723,6 +744,7 @@ fun DetailScreen(
                         detailMediaItems(
                             vm, anime, id, accent, listedByMal, open, ctx,
                             onOpenShot = { shotViewerIndex = it },
+                            onQuickAnime = { quickStub = it },
                             padH = padH, shotHeight = 148.dp, relatedWidth = 136.dp,
                         )
                     }
@@ -757,6 +779,7 @@ fun DetailScreen(
                             onOpenGenre = onOpenGenre,
                             onOpenStudio = onOpenStudio,
                             onOpenShot = { shotViewerIndex = it },
+                            onQuickAnime = { quickStub = it },
                             includeMeta = false,
                         )
                     }
@@ -814,6 +837,7 @@ fun DetailScreen(
                 onDownload = vm::download,
                 onDownloadBatch = vm::downloadBatch,
                 onCancelDownload = vm::cancelDownload,
+                onResumeDownload = vm::resumeDownload,
                 onRetryDownload = vm::retryDownload,
                 onDeleteDownload = vm::deleteDownload,
             )
@@ -835,6 +859,14 @@ fun DetailScreen(
             }
         }
         if (vm.askSignIn) SignInSheet(onDismiss = { vm.askSignIn = false }, onDone = { vm.askSignIn = false })
+        quickStub?.let { qs ->
+            QuickAnimeSheet(
+                stub = qs,
+                onDismiss = { quickStub = null },
+                onOpen = { open(qs, "similar-$id") },
+                onNotice = { vm.notice = it },
+            )
+        }
     }
 }
 
@@ -858,7 +890,7 @@ private fun DetailActionsBlock(
 ) {
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            WatchButton(play, history, anime, isMovie, accent, signedIn, isTargetDownloaded, Modifier.weight(1f), { vm.askSignIn = true }, onPlay)
+            WatchButton(play, history, anime, isMovie, accent, signedIn, isTargetDownloaded, Modifier.weight(1f), { vm.askSignIn = true }, vm::retryPlay, onPlay)
             // An announcement has nothing to list yet: the button would open an empty sheet.
             if (!isMovie && (play as? PlayState.Ready)?.episodes?.isEmpty() != true) {
                 Spacer(Modifier.width(10.dp))
@@ -882,7 +914,7 @@ private fun DetailActionsBlock(
                 onClick = onList,
             )
         }
-        StudioCard(play, vm.startedHint, vm.record?.status, accent, onClick = onStudio)
+        StudioCard(play, vm.startedHint, vm.record?.status, accent, onRetry = vm::retryPlay, onClick = onStudio)
         // Known up front: the player would only say the same after a tap.
         if ((account as? AccountState.SignedIn)?.profile?.subscribed == false) NoSubscriptionHint()
     }
@@ -894,6 +926,7 @@ private fun LazyListScope.detailInfoItems(
     onOpenGenre: (Int) -> Unit,
     onOpenStudio: (AnimeStudio) -> Unit,
     onOpenShot: (Int) -> Unit,
+    onQuickAnime: (AnimeStub) -> Unit = {},
     includeMeta: Boolean = true,
 ) {
     if (includeMeta) item(key = "meta") { MetaChips(anime, vm.extrasPending, Modifier.reveal(1)) }
@@ -933,7 +966,7 @@ private fun LazyListScope.detailInfoItems(
 
         if (anime.scoresStats.sumOf { it.count } > 20) item(key = "scores") { Scores(anime, accent, Modifier.animateItem()) }
 
-        detailMediaItems(vm, anime, id, accent, listedByMal, open, ctx, onOpenShot = onOpenShot)
+        detailMediaItems(vm, anime, id, accent, listedByMal, open, ctx, onOpenShot = onOpenShot, onQuickAnime = onQuickAnime)
     }
 }
 
@@ -941,6 +974,7 @@ private fun LazyListScope.detailMediaItems(
     vm: DetailVm, anime: Anime, id: String, accent: Color,
     listedByMal: Map<Long, ListedTitle>, open: OpenAnime, ctx: Context,
     onOpenShot: (Int) -> Unit,
+    onQuickAnime: (AnimeStub) -> Unit = {},
     padH: androidx.compose.ui.unit.Dp = 20.dp,
     shotHeight: androidx.compose.ui.unit.Dp = 124.dp,
     relatedWidth: androidx.compose.ui.unit.Dp = 118.dp,
@@ -993,11 +1027,37 @@ private fun LazyListScope.detailMediaItems(
             LazyRow(contentPadding = PaddingValues(horizontal = padH), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(related, key = { it.anime!!.id }) { r ->
                     val ra = r.anime!!
-                    val s = AnimeStub("mal:${ra.id}", ra.russian?.takeIf { it.isNotBlank() } ?: ra.name, ra.poster?.card, ra.kind, ra.airedOn?.year, ra.score)
+                    val s = AnimeStub("mal:${ra.id}", ra.russian?.takeIf { it.isNotBlank() } ?: ra.name, ra.poster?.card, ra.kind, ra.airedOn?.year, ra.score, ra.id.toLongOrNull() ?: 0L)
                     Column(Modifier.width(relatedWidth)) {
-                        PosterCard(s, "rel-$id", { open(s, "rel-$id") }, width = relatedWidth)
+                        PosterCard(
+                            s,
+                            "rel-$id",
+                            { open(s, "rel-$id") },
+                            width = relatedWidth,
+                            listStatus = ra.id.toLongOrNull()?.let { listedByMal[it]?.status },
+                            onLongClick = { onQuickAnime(s) },
+                        )
                         r.relationText?.let { Text(it, style = Type.Caption, color = accent, maxLines = 1, modifier = Modifier.padding(top = 3.dp)) }
                     }
+                }
+            }
+        }
+    }
+
+    if (vm.similar.isNotEmpty()) item(key = "similar") {
+        Column(Modifier.animateItem()) {
+            SectionTitle("Похожие аниме", Modifier.padding(top = 30.dp, bottom = 14.dp), horizontalPadding = padH)
+            LazyRow(contentPadding = PaddingValues(horizontal = padH), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                items(vm.similar, key = { it.id }) { sa ->
+                    val s = AnimeStub("mal:${sa.id}", sa.title, sa.poster?.card, sa.kind, sa.airedOn?.year, sa.score, sa.id.toLongOrNull() ?: 0L)
+                    PosterCard(
+                        s,
+                        "sim-$id",
+                        { open(s, "sim-$id") },
+                        width = relatedWidth,
+                        listStatus = sa.id.toLongOrNull()?.let { listedByMal[it]?.status },
+                        onLongClick = { onQuickAnime(s) },
+                    )
                 }
             }
         }
@@ -1042,7 +1102,7 @@ private fun TabletHero(
                     Modifier.widthIn(max = 460.dp).fillMaxWidth().reveal(1),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    WatchButton(play, history, anime, isMovie, accent, signedIn, isTargetDownloaded, Modifier.weight(1f), { vm.askSignIn = true }, onPlay)
+                    WatchButton(play, history, anime, isMovie, accent, signedIn, isTargetDownloaded, Modifier.weight(1f), { vm.askSignIn = true }, vm::retryPlay, onPlay)
                     if (!isMovie && (play as? PlayState.Ready)?.episodes?.isEmpty() != true) {
                         Spacer(Modifier.width(10.dp))
                         SquareAction(Icons.AutoMirrored.Rounded.FormatListBulleted, "Серии", onClick = onEpisodes)
@@ -1241,7 +1301,7 @@ private fun SquareAction(icon: ImageVector, label: String, tint: Color = Nf.Text
 @Composable
 private fun WatchButton(
     state: PlayState, history: List<WatchEntry>, anime: Anime?, isMovie: Boolean, accent: Color, signedIn: Boolean,
-    isTargetDownloaded: Boolean, modifier: Modifier, onSignIn: () -> Unit, onPlay: (Int) -> Unit,
+    isTargetDownloaded: Boolean, modifier: Modifier, onSignIn: () -> Unit, onRetry: () -> Unit = {}, onPlay: (Int) -> Unit,
 ) {
     val ready = state as? PlayState.Ready
     val eps = ready?.episodes.orEmpty()
@@ -1250,10 +1310,11 @@ private fun WatchButton(
     val last = history.maxByOrNull { it.updatedAt }
     val resuming = last != null && !last.finished && target != null && target.number == last.episode
     val loading = state is PlayState.Loading || (anime == null && !isTargetDownloaded && state !is PlayState.Ready && state !is PlayState.Error)
+    val isError = state is PlayState.Error
     val needSignIn = !signedIn && !isTargetDownloaded
     val label = when {
         loading -> "Загрузка…"
-        state is PlayState.Error -> "Не удалось загрузить"
+        isError -> "Ошибка · Повторить"
         target == null -> if (anime?.status == "anons") "Ещё не вышло" else "Серий пока нет"
         needSignIn -> "Войти и смотреть"
         ready?.started == false -> if (isMovie || eps.size == 1) "Смотреть" else "Начать просмотр"
@@ -1263,16 +1324,25 @@ private fun WatchButton(
     }
     val progress = if (resuming) last!!.progress else 0f
     val active = target != null
+    val clickable = active || isError
     val bg by animateColorAsState(if (active) accent else Nf.Surface, tween(400), label = "btn")
     Box(modifier.height(54.dp).clip(RoundedCornerShape(18.dp)).background(bg)
-        .pressable(0.97f, enabled = active) { if (needSignIn) onSignIn() else onPlay(targetIdx) }
+        .pressable(0.97f, enabled = clickable) {
+            when {
+                isError -> onRetry()
+                needSignIn -> onSignIn()
+                else -> onPlay(targetIdx)
+            }
+        }
     ) {
         // A resume button shows how far into the episode you are.
         if (progress > 0.01f) Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(Color.White.copy(alpha = 0.18f)))
         Row(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            AnimatedContent(Triple(loading, active, !needSignIn), label = "wbi") { (l, act, canPlay) ->
+            AnimatedContent(Triple(loading, active, Pair(!needSignIn, isError)), label = "wbi") { (l, act, flags) ->
+                val (canPlay, err) = flags
                 when {
                     l -> CircularProgressIndicator(Modifier.size(18.dp), color = Nf.TextDim, strokeWidth = 2.dp)
+                    err -> Icon(Icons.Rounded.Refresh, null, tint = Nf.TextDim, modifier = Modifier.size(20.dp))
                     act -> Icon(if (canPlay) Icons.Rounded.PlayArrow else Icons.AutoMirrored.Rounded.Login, null, tint = Nf.Ink, modifier = Modifier.size(24.dp))
                     else -> Spacer(Modifier.size(0.dp))
                 }
@@ -1290,9 +1360,27 @@ private fun WatchButton(
  * Nothing is chosen here; tapping opens the picker to look around.
  */
 @Composable
-private fun Available(r: PlayState.Ready, accent: Color, onClick: () -> Unit) {
+private fun Available(r: PlayState.Ready, accent: Color, onRetry: () -> Unit = {}, onClick: () -> Unit) {
     if (r.kinds.isEmpty()) {
-        Text(r.trError ?: "Переводов пока нет", style = Type.Label, color = Nf.TextMute, modifier = Modifier.padding(start = 4.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(r.trError ?: "Переводов пока нет", style = Type.Label, color = Nf.TextMute, modifier = Modifier.weight(1f))
+            if (r.trError != null) {
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(Nf.SurfaceHi)
+                        .border(1.dp, Nf.Line, CircleShape)
+                        .pressable(0.94f, onClick = onRetry)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Refresh, null, tint = Nf.TextDim, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Повторить", style = Type.Caption, color = Nf.Text)
+                }
+            }
+        }
         return
     }
     Row(
@@ -1390,7 +1478,7 @@ private fun ListSummaryPill(
 }
 
 @Composable
-private fun StudioCard(state: PlayState, startedHint: Boolean?, status: ListStatus?, accent: Color, onClick: () -> Unit) {
+private fun StudioCard(state: PlayState, startedHint: Boolean?, status: ListStatus?, accent: Color, onRetry: () -> Unit = {}, onClick: () -> Unit) {
     val r = state as? PlayState.Ready
     // While loading, the placeholder has the shape of what will come: the studio card for a title under way,
     // the slim "what's here" line for a new one. Not known yet (a moment at most): an empty gap of that line's size.
@@ -1403,7 +1491,7 @@ private fun StudioCard(state: PlayState, startedHint: Boolean?, status: ListStat
                 Modifier.padding(vertical = 8.dp, horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) { listOf(96.dp, 110.dp, 50.dp).forEach { w -> Box(Modifier.width(w).height(14.dp).clip(CircleShape).shimmer()) } }
             loading -> Spacer(Modifier.height(30.dp))
-            r != null && r.episodes.isNotEmpty() && r.studios != null && !r.started -> Available(r, accent, onClick)
+            r != null && r.episodes.isNotEmpty() && r.studios != null && !r.started -> Available(r, accent, onRetry = onRetry, onClick = onClick)
             r != null && r.episodes.isNotEmpty() -> {
                 StudioSummary(r, accent, onClick = onClick)
                 val target = r.episodes.getOrNull(r.target)
@@ -1600,10 +1688,7 @@ private fun FranchiseSection(
                 val listStatus = listed?.status
                 val nodeColor = when {
                     isCurrent -> accent
-                    listStatus == ListStatus.Completed -> Nf.Mint
-                    listStatus == ListStatus.Watching -> Nf.Violet
-                    listStatus == ListStatus.Planned -> Nf.Amber
-                    listStatus == ListStatus.Dropped -> Nf.Red
+                    listStatus != null -> statusColor(listStatus)
                     else -> Nf.Line
                 }
                 val title = entry.russian?.takeIf { it.isNotBlank() } ?: entry.name
@@ -1705,11 +1790,7 @@ private fun FranchiseSection(
                             }
                             val badge: Pair<String, Color>? = when {
                                 isCurrent -> "Сейчас открыто" to accent
-                                listStatus == ListStatus.Completed -> "Просмотрено" to Nf.Mint
-                                listStatus == ListStatus.Watching -> "Смотрю" to Nf.Violet
-                                listStatus == ListStatus.Planned -> "В планах" to Nf.Amber
-                                listStatus == ListStatus.OnHold -> "Отложено" to Nf.TextDim
-                                listStatus == ListStatus.Dropped -> "Брошено" to Nf.Red
+                                listStatus != null -> listStatus.title to statusColor(listStatus)
                                 entry.status == "anons" -> "Анонс" to Nf.Amber
                                 entry.status == "ongoing" -> "Онгоинг" to Nf.Mint
                                 else -> null

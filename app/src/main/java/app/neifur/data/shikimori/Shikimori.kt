@@ -172,6 +172,40 @@ internal fun sortFranchiseEntries(raw: List<RelatedRef>): List<RelatedRef> = raw
         )
     )
 
+private fun shikimoriAbsoluteUrl(raw: String?): String? =
+    raw?.trim()?.takeIf { it.isNotEmpty() }?.let { if (it.startsWith("/")) "https://shikimori.io$it" else it }
+
+private fun JsonObject.str(key: String): String? =
+    (get(key) as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
+
+/** Parses Shikimori REST `/api/animes/{id}/similar` JSON into [Anime] cards, skipping music/CM/PV items. */
+internal fun parseShikimoriSimilar(body: String, limit: Int = 12): List<Anime> {
+    if (limit <= 0 || body.isBlank()) return emptyList()
+    val arr = runCatching { AppJson.parseToJsonElement(body).jsonArray }.getOrNull() ?: return emptyList()
+    return arr.mapNotNull { el ->
+        val obj = el as? JsonObject ?: return@mapNotNull null
+        val id = obj.str("id")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val kind = obj.str("kind")
+        if (kind in FRANCHISE_SKIP_KINDS) return@mapNotNull null
+        val img = obj["image"] as? JsonObject
+        val orig = shikimoriAbsoluteUrl(img?.str("original"))
+        val prev = shikimoriAbsoluteUrl(img?.str("preview"))
+        val airedYear = obj.str("aired_on")?.take(4)?.toIntOrNull()?.takeIf { it > 1900 }
+        Anime(
+            id = id,
+            name = obj.str("name").orEmpty(),
+            russian = obj.str("russian"),
+            kind = kind,
+            score = obj.str("score")?.toDoubleOrNull()?.takeIf { it > 0.0 },
+            status = obj.str("status"),
+            episodes = obj.str("episodes")?.toIntOrNull() ?: 0,
+            episodesAired = obj.str("episodes_aired")?.toIntOrNull() ?: 0,
+            airedOn = airedYear?.let { IncDate(year = it) },
+            poster = if (orig != null || prev != null) Poster(originalUrl = orig, mainUrl = prev, main2xUrl = orig) else null,
+        )
+    }.distinctBy { it.id }.take(limit)
+}
+
 class ShikimoriApi(
     private val http: OkHttpClient,
     private val offlineCache: app.neifur.data.OfflineCache? = null,
@@ -182,6 +216,7 @@ class ShikimoriApi(
     private val castCache = ConcurrentHashMap<String, Pair<Long, AnimeCast>>()
     private val franchiseCache = ConcurrentHashMap<String, Pair<Long, List<RelatedRef>>>()
     private val studioCache = ConcurrentHashMap<String, Pair<Long, List<Anime>>>()
+    private val similarCache = ConcurrentHashMap<String, Pair<Long, List<Anime>>>()
     @Volatile private var scheduleCache: Triple<Long, Set<Long>, List<Anime>>? = null
 
     // Shikimori allows 5 rps / 90 rpm. A small gate keeps bursts (home + detail + franchise) polite.
@@ -353,6 +388,26 @@ class ShikimoriApi(
             if (err is kotlinx.coroutines.CancellationException) throw err
             // Fall back to the last offline snapshot so Schedule & Home keep working without a network.
             offlineCache?.readSchedule()?.animes?.takeIf { it.isNotEmpty() } ?: throw err
+        }
+    }
+
+    /** Similar anime from Shikimori REST `/api/animes/{id}/similar` (no auth required), cached for 15 minutes. */
+    suspend fun similar(malId: Long, limit: Int = 12): List<Anime> {
+        if (malId <= 0L || limit <= 0) return emptyList()
+        val key = "$malId:$limit"
+        val now = System.currentTimeMillis()
+        similarCache[key]?.takeIf { now - it.first < 15 * 60_000L }?.let { return it.second }
+        val text = withContext(Dispatchers.IO) {
+            gate.withLock {
+                val wait = 230 - (System.currentTimeMillis() - lastCall)
+                if (wait > 0) delay(wait)
+                lastCall = System.currentTimeMillis()
+            }
+            http.newCall(Request.Builder().url("https://shikimori.io/api/animes/$malId/similar").build()).awaitText()
+        }
+        return parseShikimoriSimilar(text, limit).also {
+            trimCache(similarCache)
+            similarCache[key] = System.currentTimeMillis() to it
         }
     }
 }

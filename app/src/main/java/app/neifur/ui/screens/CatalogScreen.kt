@@ -25,11 +25,14 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -49,6 +52,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -92,8 +96,9 @@ data class CatalogQuery(
     val search: String = "",
     val kind: String? = null,
     val airing: Boolean = false,
-    val genreId: Int? = null,
+    val genreIds: Set<Int> = emptySet(),
     val year: Int? = null,
+    val season: String? = null,
     val studioId: String? = null,
     val studioName: String? = null,
 )
@@ -110,6 +115,8 @@ class CatalogVm(private val c: Container) : ViewModel() {
     var items by mutableStateOf<List<Series>>(emptyList())
         private set
     var loading by mutableStateOf(true)
+        private set
+    var refreshing by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
         private set
@@ -141,6 +148,9 @@ class CatalogVm(private val c: Container) : ViewModel() {
 
     init { reload(0) }
 
+    private fun listedMalIds(): Set<Long> =
+        lists.value.titles.values.mapNotNullTo(HashSet()) { it.series?.myAnimeListId?.takeIf { id -> id > 0L } }
+
     private suspend fun fetch(offset: Int, q: CatalogQuery = query): List<Series> {
         val sid = q.studioId
         if (!sid.isNullOrBlank()) {
@@ -169,7 +179,7 @@ class CatalogVm(private val c: Container) : ViewModel() {
         }
         return c.a365.catalog(
             query = q.search, offset = offset, limit = PAGE, type = q.kind, airing = q.airing,
-            year = q.year, genre = q.genreId,
+            year = q.year, genreIds = q.genreIds, season = q.season,
         )
     }
 
@@ -194,6 +204,7 @@ class CatalogVm(private val c: Container) : ViewModel() {
     fun clearRecentSearches() = viewModelScope.launch { c.prefs.clearRecentSearches() }
 
     fun retry() = reload(0)
+    fun refresh() = reload(0, pull = true)
 
     private fun resetRandomPool() {
         randomJob?.cancel()
@@ -216,7 +227,10 @@ class CatalogVm(private val c: Container) : ViewModel() {
         if (randomHideListed == hide) return
         randomHideListed = hide
         val current = randomPick
-        if (hide && current != null && current.id in lists.value.titles) rollRandom()
+        val malIds = listedMalIds()
+        if (hide && current != null && (current.id in lists.value.titles || (current.myAnimeListId > 0L && current.myAnimeListId in malIds))) {
+            rollRandom()
+        }
     }
 
     /** Picks a random title matching the active catalog filters, fetching extra random pages when available. */
@@ -238,8 +252,9 @@ class CatalogVm(private val c: Container) : ViewModel() {
                 }
             }
             val listedIds = lists.value.titles.keys
+            val malIds = listedMalIds()
             val hasFreshInPool = pickRandomSeries(
-                randomPool, randomSeen, listedIds, randomHideListed, strictHideListed = randomHideListed,
+                randomPool, randomSeen, listedIds, randomHideListed, strictHideListed = randomHideListed, listedMalIds = malIds,
             ) != null
             val wideCatalog = snap == CatalogQuery() || (items.size >= PAGE && !end)
             val shouldFetchExtra = randomPool.isEmpty() || !hasFreshInPool || (wideCatalog && randomPool.size <= PAGE)
@@ -276,14 +291,14 @@ class CatalogVm(private val c: Container) : ViewModel() {
                 randomError = "По выбранным фильтрам ничего не нашлось"
                 return@launch
             }
-            var chosen = pickRandomSeries(randomPool, randomSeen, listedIds, randomHideListed)
+            var chosen = pickRandomSeries(randomPool, randomSeen, listedIds, randomHideListed, listedMalIds = malIds)
             if (chosen == null) {
                 // Exhausted unseen titles in the pool: start a fresh cycle, keeping only the current one out.
                 val keepOut = randomPick?.id?.let { setOf(it) } ?: emptySet()
                 randomSeen.clear()
                 randomSeen.addAll(keepOut)
-                chosen = pickRandomSeries(randomPool, randomSeen, listedIds, randomHideListed)
-                    ?: pickRandomSeries(randomPool, emptySet(), listedIds, randomHideListed)
+                chosen = pickRandomSeries(randomPool, randomSeen, listedIds, randomHideListed, listedMalIds = malIds)
+                    ?: pickRandomSeries(randomPool, emptySet(), listedIds, randomHideListed, listedMalIds = malIds)
             }
             if (chosen != null) {
                 randomSeen.add(chosen.id)
@@ -299,18 +314,25 @@ class CatalogVm(private val c: Container) : ViewModel() {
         batch.forEach { if (known.add(it.id)) randomPool.add(it) }
     }
 
-    private fun reload(debounce: Long) {
+    private fun reload(debounce: Long, pull: Boolean = false) {
         job?.cancel()
-        end = false; nextOffset = 0; loading = true; error = null; moreError = null
+        val isPull = pull && items.isNotEmpty()
+        end = false; nextOffset = 0
+        if (isPull) refreshing = true else loading = true
+        error = null; moreError = null
         job = viewModelScope.launch {
             if (debounce > 0) delay(debounce)
             runCatching { fetch(0) }
                 .onSuccess { items = it; nextOffset = it.size; end = it.size < PAGE }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
-                    error = it.userMessage(); items = emptyList()
+                    if (!isPull) {
+                        error = it.userMessage()
+                        items = emptyList()
+                    }
                 }
             loading = false
+            refreshing = false
         }
     }
 
@@ -337,7 +359,7 @@ class CatalogVm(private val c: Container) : ViewModel() {
 
 /**
  * Picks a random title from [pool], avoiding [excludeIds] and (when [hideListed] is on) titles already in
- * [listedIds]. Falls back to listed titles unless [strictHideListed] is true (used to decide whether to fetch a fresh page).
+ * [listedIds] or [listedMalIds]. Falls back to listed titles unless [strictHideListed] is true.
  */
 internal fun pickRandomSeries(
     pool: List<Series>,
@@ -346,11 +368,14 @@ internal fun pickRandomSeries(
     hideListed: Boolean,
     random: Random = Random.Default,
     strictHideListed: Boolean = false,
+    listedMalIds: Set<Long> = emptySet(),
 ): Series? {
     if (pool.isEmpty()) return null
     val unseen = pool.filterNot { it.id in excludeIds }
     if (unseen.isEmpty()) return null
-    val primary = if (hideListed) unseen.filterNot { it.id in listedIds } else unseen
+    val primary = if (hideListed) unseen.filterNot { s ->
+        s.id in listedIds || (s.myAnimeListId > 0L && s.myAnimeListId in listedMalIds)
+    } else unseen
     val source = if (hideListed && strictHideListed) primary else primary.ifEmpty { unseen }
     if (source.isEmpty()) return null
     return source[random.nextInt(source.size)]
@@ -363,14 +388,43 @@ internal fun catalogFilterSummary(q: CatalogQuery): String {
         q.studioName?.takeIf { it.isNotBlank() }?.let { add(it) }
         q.kind?.let { k -> kinds.firstOrNull { it.first == k }?.second?.let(::add) }
         if (q.airing) add("Онгоинг")
-        q.genreId?.let { g -> A365Genres.firstOrNull { it.first == g }?.second?.let(::add) }
-        q.year?.let { add(it.toString()) }
+        if (q.genreIds.isNotEmpty()) {
+            val names = q.genreIds.sorted().mapNotNull { g -> A365Genres.firstOrNull { it.first == g }?.second }
+            if (names.isNotEmpty()) add(names.joinToString(", "))
+        }
+        q.season?.let(::add) ?: q.year?.let { add(it.toString()) }
     }
     return if (parts.isEmpty()) "По всему каталогу" else parts.joinToString(" · ")
 }
 
+private fun genrePillLabel(ids: Set<Int>): String = when {
+    ids.isEmpty() -> "Жанр"
+    ids.size == 1 -> A365Genres.firstOrNull { it.first == ids.first() }?.second ?: "1 жанр"
+    else -> "Жанры (${ids.size})"
+}
+
 private val kinds = listOf(null to "Любой тип", "tv" to "TV сериал", "movie" to "Фильм", "ova" to "OVA", "ona" to "ONA", "special" to "Спешл")
 private val statuses = listOf(false to "Любой статус", true to "Онгоинг")
+private val seasons: List<Pair<String?, String>> = buildList {
+    add(null to "Любой сезон")
+    val now = java.time.LocalDate.now()
+    val curYear = now.year
+    val curMonth = now.monthValue
+    val seasonNames = listOf("Зима", "Весна", "Лето", "Осень")
+    val maxIdx = when {
+        curMonth >= 10 -> 3
+        curMonth >= 7 -> 2
+        curMonth >= 4 -> 1
+        else -> 0
+    }
+    for (y in curYear downTo (curYear - 3)) {
+        for (i in seasonNames.indices.reversed()) {
+            if (y == curYear && i > maxIdx) continue
+            val label = "${seasonNames[i]} $y"
+            add(label to label)
+        }
+    }
+}
 private val years: List<Pair<Int?, String>> = listOf<Pair<Int?, String>>(null to "Любой год") +
     // Next year too: announcements are listed under it well before it starts.
     (java.time.LocalDate.now().year + 1 downTo 1980).map { it to it.toString() }
@@ -393,7 +447,7 @@ fun CatalogScreen(
         lists.titles.values.mapNotNull { t -> t.series?.myAnimeListId?.takeIf { it > 0L }?.let { it to t } }.toMap()
     }
     val q = vm.query
-    val hasFilters = q.kind != null || q.airing || q.genreId != null || q.year != null || q.studioId != null
+    val hasFilters = q.kind != null || q.airing || q.genreIds.isNotEmpty() || q.year != null || q.season != null || q.studioId != null
     var sheet by remember { mutableStateOf<String?>(null) }
     var quick by remember { mutableStateOf<Series?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -509,7 +563,8 @@ fun CatalogScreen(
                     }
                     item { FilterPill(kinds.first { it.first == q.kind }.second, q.kind != null) { sheet = "kind" } }
                     item { FilterPill(statuses.first { it.first == q.airing }.second, q.airing) { sheet = "status" } }
-                    if (q.studioId == null) item { FilterPill(A365Genres.firstOrNull { it.first == q.genreId }?.second ?: "Жанр", q.genreId != null) { sheet = "genre" } }
+                    if (q.studioId == null) item { FilterPill(genrePillLabel(q.genreIds), q.genreIds.isNotEmpty()) { sheet = "genre" } }
+                    if (q.studioId == null) item { FilterPill(q.season ?: "Сезон", q.season != null) { sheet = "season" } }
                     item { FilterPill(q.year?.toString() ?: "Год", q.year != null) { sheet = "year" } }
                 }
             }
@@ -557,67 +612,74 @@ fun CatalogScreen(
                 }
                 item { FilterPill(kinds.first { it.first == q.kind }.second, q.kind != null) { sheet = "kind" } }
                 item { FilterPill(statuses.first { it.first == q.airing }.second, q.airing) { sheet = "status" } }
-                if (q.studioId == null) item { FilterPill(A365Genres.firstOrNull { it.first == q.genreId }?.second ?: "Жанр", q.genreId != null) { sheet = "genre" } }
+                if (q.studioId == null) item { FilterPill(genrePillLabel(q.genreIds), q.genreIds.isNotEmpty()) { sheet = "genre" } }
+                if (q.studioId == null) item { FilterPill(q.season ?: "Сезон", q.season != null) { sheet = "season" } }
                 item { FilterPill(q.year?.toString() ?: "Год", q.year != null) { sheet = "year" } }
             }
         }
 
         Box(Modifier.fillMaxSize().imePadding()) {
-            when {
-                vm.error != null -> EmptyState("Не получилось загрузить", vm.error, Icons.Rounded.WifiOff, Modifier.padding(top = 40.dp), "Повторить", vm::retry)
-                !vm.loading && vm.items.isEmpty() -> EmptyState(
-                    "Ничего не нашлось",
-                    "Попробуйте другое название или уберите фильтры",
-                    Icons.Rounded.SearchOff,
-                    Modifier.padding(top = 40.dp),
-                    action = if (hasFilters || q.search.isNotBlank()) "Сбросить фильтры" else null,
-                    onAction = if (hasFilters || q.search.isNotBlank()) ({ vm.clearFilters(clearSearch = true) }) else null,
-                )
-                else -> LazyVerticalGrid(
-                    GridCells.Fixed(cols), state = grid,
-                    contentPadding = PaddingValues(start = padH, end = padH, top = 4.dp, bottom = 120.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (layout.isTablet) 14.dp else 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    if (vm.items.isEmpty()) items(cols * 4) { PosterCardSkeleton(width = null) }
-                    else {
-                        items(vm.items, key = { it.id }, contentType = { "card" }) { a ->
-                            val listedMatch = if (a.id > 0L) null else marksByMal[a.myAnimeListId]
-                            PosterCard(
-                                a.stub(), "catalog",
-                                onClick = {
-                                    if (q.search.isNotBlank()) vm.rememberSearch()
-                                    focus.clearFocus()
-                                    open(a.stub(), "catalog")
-                                },
-                                modifier = Modifier.animateItem(), width = null,
-                                listStatus = marks[a.id] ?: listedMatch?.status,
-                                onLongClick = if (a.id > 0L || listedMatch != null) ({
-                                    if (q.search.isNotBlank()) vm.rememberSearch()
-                                    focus.clearFocus()
-                                    quick = if (a.id > 0L) a else a.copy(id = listedMatch!!.entry.seriesId)
-                                }) else null,
-                            )
-                        }
-                        if (vm.loading) item(span = { GridItemSpan(cols) }) {
-                            Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(Modifier.size(24.dp), color = Nf.Violet, strokeWidth = 2.5.dp)
-                            }
-                        } else if (vm.moreError != null) item(span = { GridItemSpan(cols) }) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(18.dp))
-                                    .background(Nf.Surface).border(1.dp, Nf.Line, RoundedCornerShape(18.dp))
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Rounded.WifiOff, null, tint = Nf.TextMute, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(10.dp))
-                                Text(vm.moreError.orEmpty(), style = Type.Caption, color = Nf.TextDim, modifier = Modifier.weight(1f), maxLines = 2)
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    "Повторить", style = Type.Label, color = Nf.Text,
-                                    modifier = Modifier.clip(CircleShape).background(Nf.SurfaceHi).pressable(0.94f) { vm.loadMore() }.padding(horizontal = 12.dp, vertical = 7.dp),
+            PullToRefreshBox(
+                isRefreshing = vm.refreshing,
+                onRefresh = vm::refresh,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                when {
+                    vm.error != null -> EmptyState("Не получилось загрузить", vm.error, Icons.Rounded.WifiOff, Modifier.padding(top = 40.dp), "Повторить", vm::retry)
+                    !vm.loading && vm.items.isEmpty() -> EmptyState(
+                        "Ничего не нашлось",
+                        "Попробуйте другое название или уберите фильтры",
+                        Icons.Rounded.SearchOff,
+                        Modifier.padding(top = 40.dp),
+                        action = if (hasFilters || q.search.isNotBlank()) "Сбросить фильтры" else null,
+                        onAction = if (hasFilters || q.search.isNotBlank()) ({ vm.clearFilters(clearSearch = true) }) else null,
+                    )
+                    else -> LazyVerticalGrid(
+                        GridCells.Fixed(cols), state = grid,
+                        contentPadding = PaddingValues(start = padH, end = padH, top = 4.dp, bottom = 120.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (layout.isTablet) 14.dp else 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        if (vm.items.isEmpty()) items(cols * 4) { PosterCardSkeleton(width = null) }
+                        else {
+                            items(vm.items, key = { it.id }, contentType = { "card" }) { a ->
+                                val listedMatch = if (a.id > 0L) null else marksByMal[a.myAnimeListId]
+                                PosterCard(
+                                    a.stub(), "catalog",
+                                    onClick = {
+                                        if (q.search.isNotBlank()) vm.rememberSearch()
+                                        focus.clearFocus()
+                                        open(a.stub(), "catalog")
+                                    },
+                                    modifier = Modifier.animateItem(), width = null,
+                                    listStatus = marks[a.id] ?: listedMatch?.status,
+                                    onLongClick = {
+                                        if (q.search.isNotBlank()) vm.rememberSearch()
+                                        focus.clearFocus()
+                                        quick = if (a.id > 0L) a else if (listedMatch != null) a.copy(id = listedMatch.entry.seriesId) else a
+                                    },
                                 )
+                            }
+                            if (vm.loading) item(span = { GridItemSpan(cols) }) {
+                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(Modifier.size(24.dp), color = Nf.Violet, strokeWidth = 2.5.dp)
+                                }
+                            } else if (vm.moreError != null) item(span = { GridItemSpan(cols) }) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(18.dp))
+                                        .background(Nf.Surface).border(1.dp, Nf.Line, RoundedCornerShape(18.dp))
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.WifiOff, null, tint = Nf.TextMute, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(vm.moreError.orEmpty(), style = Type.Caption, color = Nf.TextDim, modifier = Modifier.weight(1f), maxLines = 2)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        "Повторить", style = Type.Label, color = Nf.Text,
+                                        modifier = Modifier.clip(CircleShape).background(Nf.SurfaceHi).pressable(0.94f) { vm.loadMore() }.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -644,7 +706,7 @@ fun CatalogScreen(
     quick?.let { a ->
         QuickAnimeSheet(
             stub = a.stub(),
-            series = a,
+            series = a.takeIf { it.id > 0L },
             onDismiss = { quick = null },
             onOpen = { open(a.stub(), "catalog") },
             onNotice = { notice = it },
@@ -660,7 +722,7 @@ fun CatalogScreen(
             spinCount = vm.randomSpinCount,
             hasLists = lists.titles.isNotEmpty(),
             hideListed = vm.randomHideListed,
-            listStatus = vm.randomPick?.let { marks[it.id] },
+            listStatus = vm.randomPick?.let { marks[it.id] ?: marksByMal[it.myAnimeListId]?.status },
             onToggleHideListed = vm::toggleRandomHideListed,
             onRollAgain = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -677,8 +739,17 @@ fun CatalogScreen(
     when (sheet) {
         "kind" -> OptionSheet("Тип", kinds.map { it.first to it.second }, q.kind, { sheet = null }) { vm.update(q.copy(kind = it)) }
         "status" -> OptionSheet("Статус", statuses, q.airing, { sheet = null }) { vm.update(q.copy(airing = it)) }
-        "year" -> OptionSheet("Год", years, q.year, { sheet = null }) { vm.update(q.copy(year = it)) }
-        "genre" -> OptionSheet("Жанр", listOf<Pair<Int?, String>>(null to "Любой жанр") + A365Genres.map { it.first to it.second }, q.genreId, { sheet = null }) { vm.update(q.copy(genreId = it)) }
+        "season" -> OptionSheet("Сезон", seasons, q.season, { sheet = null }) { s ->
+            vm.update(q.copy(season = s, year = if (s != null) null else q.year))
+        }
+        "year" -> OptionSheet("Год", years, q.year, { sheet = null }) { y ->
+            vm.update(q.copy(year = y, season = if (y != null) null else q.season))
+        }
+        "genre" -> MultiGenreSheet(
+            selected = q.genreIds,
+            onDismiss = { sheet = null },
+            onApply = { ids -> vm.update(q.copy(genreIds = ids)) },
+        )
     }
 }
 
@@ -1035,9 +1106,14 @@ private fun FilterPill(text: String, active: Boolean, onClick: () -> Unit) {
 
 @Composable
 fun <T> OptionSheet(title: String, options: List<Pair<T, String>>, selected: T, onDismiss: () -> Unit, onPick: (T) -> Unit) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(options, selected) {
+        val idx = options.indexOfFirst { it.first == selected }
+        if (idx > 2) listState.scrollToItem((idx - 2).coerceAtLeast(0))
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Nf.Surface, contentColor = Nf.Text) {
         Text(title, style = Type.Section, color = Nf.Text, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
-        LazyColumn(contentPadding = PaddingValues(bottom = 28.dp, top = 6.dp)) {
+        LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 28.dp, top = 6.dp)) {
             items(options) { (value, label) ->
                 val on = value == selected
                 Row(
@@ -1046,6 +1122,82 @@ fun <T> OptionSheet(title: String, options: List<Pair<T, String>>, selected: T, 
                 ) {
                     Text(label, style = Type.Title, color = if (on) Nf.Violet else Nf.Text, modifier = Modifier.weight(1f))
                     if (on) Icon(Icons.Rounded.Check, null, tint = Nf.Violet, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MultiGenreSheet(
+    selected: Set<Int>,
+    onDismiss: () -> Unit,
+    onApply: (Set<Int>) -> Unit,
+) {
+    var draft by remember(selected) { mutableStateOf(selected) }
+    val dismiss = {
+        if (draft != selected) onApply(draft)
+        onDismiss()
+    }
+    ModalBottomSheet(onDismissRequest = dismiss, containerColor = Nf.Surface, contentColor = Nf.Text) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Жанры", style = Type.Section, color = Nf.Text, modifier = Modifier.weight(1f))
+                if (draft.isNotEmpty()) {
+                    Text(
+                        "Сбросить",
+                        style = Type.Label,
+                        color = Nf.TextDim,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { draft = emptySet(); onApply(emptySet()); onDismiss() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    if (draft.isEmpty()) "Готово" else "Готово (${draft.size})",
+                    style = Type.Label,
+                    color = Nf.Ink,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Nf.Mint)
+                        .pressable(0.94f, onClick = dismiss)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+            }
+            FlowRow(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 10.dp, bottom = 28.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                A365Genres.forEach { (id, name) ->
+                    val on = id in draft
+                    val bg by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.22f) else Nf.Ink, label = "mgbg")
+                    val br by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.65f) else Nf.Line, label = "mgbr")
+                    Row(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(bg)
+                            .border(1.dp, br, CircleShape)
+                            .pressable(0.94f) { draft = if (on) draft - id else draft + id }
+                            .padding(horizontal = 13.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (on) {
+                            Icon(Icons.Rounded.Check, null, tint = Nf.Violet, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                        }
+                        Text(name, style = Type.Label, color = if (on) Nf.Text else Nf.TextDim)
+                    }
                 }
             }
         }

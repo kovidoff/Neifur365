@@ -16,6 +16,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Wifi
@@ -85,7 +86,8 @@ fun DownloadsScreen(onBack: () -> Unit) {
                 is DownloadStatus.Running -> 0
                 is DownloadStatus.Queued -> 1
                 is DownloadStatus.WaitingWifi -> 2
-                is DownloadStatus.Failed -> 3
+                is DownloadStatus.Paused -> 3
+                is DownloadStatus.Failed -> 4
             }
         }
     }
@@ -132,15 +134,42 @@ fun DownloadsScreen(onBack: () -> Unit) {
 
         if (activeList.isNotEmpty()) {
             item(key = "h-active") {
-                Text(
-                    "СКАЧИВАЮТСЯ", style = Type.Overline, color = Nf.TextMute,
-                    modifier = Modifier.padding(start = 26.dp, top = 4.dp, bottom = 10.dp),
-                )
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 26.dp, end = 20.dp, top = 4.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("СКАЧИВАЮТСЯ", style = Type.Overline, color = Nf.TextMute, modifier = Modifier.weight(1f))
+                    when {
+                        state.hasPausable -> Text(
+                            "Пауза",
+                            style = Type.Caption,
+                            color = Nf.TextDim,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Nf.Surface)
+                                .border(1.dp, Nf.Line, CircleShape)
+                                .pressable(0.93f) { c.downloads.pauseAll() }
+                                .padding(horizontal = 11.dp, vertical = 4.dp),
+                        )
+                        state.pausedCount > 0 -> Text(
+                            "Продолжить",
+                            style = Type.Caption,
+                            color = Nf.Ink,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Nf.Mint)
+                                .pressable(0.93f) { c.downloads.resumeAll() }
+                                .padding(horizontal = 11.dp, vertical = 4.dp),
+                        )
+                    }
+                }
             }
             items(activeList, key = { "act-${it.episodeId}" }) { st ->
                 ActiveDownloadCard(
                     status = st,
                     modifier = Modifier.animateItem(),
+                    onPause = { c.downloads.pause(st.episodeId) },
+                    onResume = { c.downloads.resume(st.episodeId) },
                     onRetry = { c.downloads.retry(st.episodeId) },
                     onCancel = { c.downloads.cancel(st.episodeId) },
                 )
@@ -221,6 +250,8 @@ fun DownloadsScreen(onBack: () -> Unit) {
 private fun ActiveDownloadCard(
     status: DownloadStatus,
     modifier: Modifier,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
     onRetry: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -258,6 +289,22 @@ private fun ActiveDownloadCard(
                     Spacer(Modifier.width(5.dp))
                     Text("${status.episodeLabel} · ждёт Wi-Fi", style = Type.Caption, color = Nf.Amber, maxLines = 1)
                 }
+                is DownloadStatus.Paused -> {
+                    val pct = (status.progress * 100).toInt().coerceIn(0, 100)
+                    val pctText = if (status.totalBytes > 0L) " · $pct%" else ""
+                    Text(
+                        "${status.episodeLabel} · на паузе$pctText",
+                        style = Type.Caption,
+                        color = Nf.TextDim,
+                        maxLines = 1,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    if (status.totalBytes > 0L) {
+                        Box(Modifier.padding(top = 8.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(Nf.Line)) {
+                            Box(Modifier.fillMaxWidth(status.progress.coerceIn(0.02f, 1f)).fillMaxHeight().clip(CircleShape).background(Nf.TextMute.copy(alpha = 0.65f)))
+                        }
+                    }
+                }
                 is DownloadStatus.Failed -> Text(
                     "${status.episodeLabel} · ${status.message}", style = Type.Caption, color = Nf.Red, maxLines = 2,
                     modifier = Modifier.padding(top = 2.dp),
@@ -265,12 +312,28 @@ private fun ActiveDownloadCard(
             }
         }
         Spacer(Modifier.width(8.dp))
-        if (status is DownloadStatus.Failed) {
-            Box(
-                Modifier.size(34.dp).clip(CircleShape).background(Nf.Violet.copy(alpha = 0.16f)).pressable(0.88f, onClick = onRetry),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Rounded.Refresh, "Повторить", tint = Nf.Violet, modifier = Modifier.size(18.dp)) }
-            Spacer(Modifier.width(6.dp))
+        when (status) {
+            is DownloadStatus.Running, is DownloadStatus.Queued, is DownloadStatus.WaitingWifi -> {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(Nf.SurfaceHi).pressable(0.88f, onClick = onPause),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Rounded.Pause, "Пауза", tint = Nf.TextDim, modifier = Modifier.size(17.dp)) }
+                Spacer(Modifier.width(6.dp))
+            }
+            is DownloadStatus.Paused -> {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(Nf.Mint.copy(alpha = 0.16f)).pressable(0.88f, onClick = onResume),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Rounded.PlayArrow, "Продолжить", tint = Nf.Mint, modifier = Modifier.size(18.dp)) }
+                Spacer(Modifier.width(6.dp))
+            }
+            is DownloadStatus.Failed -> {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(Nf.Violet.copy(alpha = 0.16f)).pressable(0.88f, onClick = onRetry),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Rounded.Refresh, "Повторить", tint = Nf.Violet, modifier = Modifier.size(18.dp)) }
+                Spacer(Modifier.width(6.dp))
+            }
         }
         Box(
             Modifier.size(34.dp).clip(CircleShape).background(Nf.Ink).pressable(0.88f, onClick = onCancel),

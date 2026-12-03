@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.HistoryToggleOff
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.neifur.AnimeStub
 import app.neifur.container
+import app.neifur.stub
 import app.neifur.core.userMessage
 import app.neifur.data.a365.AccountState
 import app.neifur.data.a365.ListRecord
@@ -90,29 +92,48 @@ fun QuickAnimeSheet(
     val lists by c.lists.state.collectAsStateWithLifecycle()
     val favorites by c.prefs.favorites.collectAsStateWithLifecycle(emptyList())
     val signedIn = account is AccountState.SignedIn
-    val seriesId = stub.id.toLongOrNull()
+    val directSeriesId = stub.id.toLongOrNull()?.takeIf { it > 0L }
+    val resolvedMalId = remember(stub.id, stub.malId, series) {
+        series?.myAnimeListId?.takeIf { it > 0L }
+            ?: stub.malId.takeIf { it > 0L }
+            ?: if (stub.id.startsWith("mal:")) stub.id.removePrefix("mal:").toLongOrNull()
+            else stub.id.toLongOrNull()?.takeIf { it < 0L }?.let { -it }
+    }
+    var resolvedSeries by remember(stub.id, series) { mutableStateOf(series?.takeIf { it.id > 0L }) }
+    var resolving by remember(stub.id, series) { mutableStateOf(false) }
+    LaunchedEffect(stub.id, directSeriesId, resolvedMalId) {
+        if (directSeriesId == null && resolvedSeries == null && resolvedMalId != null && resolvedMalId > 0L) {
+            resolving = true
+            resolvedSeries = runCatching { c.a365.byMyAnimeList(resolvedMalId) }.getOrNull()
+            resolving = false
+        }
+    }
+    val activeSeries = resolvedSeries ?: series?.takeIf { it.id > 0L }
+    val seriesId = directSeriesId ?: activeSeries?.id?.takeIf { it > 0L }
     val listed = seriesId?.let { lists.titles[it] }
+        ?: resolvedMalId?.let { mid -> lists.titles.values.firstOrNull { it.series?.myAnimeListId == mid } }
     val currentStatus = listed?.status
     val currentWatched = listed?.entry?.watched ?: 0
     val currentScore = listed?.entry?.score
-    val total = listed?.total ?: series?.numberOfEpisodes?.takeIf { it > 0 }
-    val isMovie = series?.isMovie == true || listed?.series?.isMovie == true || stub.kind.equals("movie", true)
-    val isFav = remember(favorites, stub.id) { favorites.any { it.id == stub.id } }
+    val total = listed?.total ?: activeSeries?.numberOfEpisodes?.takeIf { it > 0 }
+    val isMovie = activeSeries?.isMovie == true || listed?.series?.isMovie == true || stub.kind.equals("movie", true)
+    val activeStub = remember(stub, activeSeries) { activeSeries?.stub() ?: stub }
+    val isFav = remember(favorites, activeStub.id, stub.id) { favorites.any { it.id == activeStub.id || it.id == stub.id } }
 
     var openFullEditor by remember { mutableStateOf(false) }
 
     if (openFullEditor && seriesId != null) {
         ListEditor(
-            title = stub.title,
+            title = activeStub.title,
             record = listed?.let { ListRecord(it.status, it.entry.watched, it.entry.score, it.entry.comment) } ?: ListRecord(null, 0, null),
             total = total,
             aired = listed?.aired,
             isMovie = isMovie,
-            airing = (series ?: listed?.series)?.airing == true,
+            airing = (activeSeries ?: listed?.series)?.airing == true,
             onDismiss = { openFullEditor = false; onDismiss() },
             onChange = { st, w, sc, cm ->
                 c.scope.launch {
-                    c.lists.set(seriesId, st, w, sc, series = series ?: listed?.series, title = stub.title, comment = cm)
+                    c.lists.set(seriesId, st, w, sc, series = activeSeries ?: listed?.series, title = activeStub.title, comment = cm)
                         .onFailure { onNotice(it.userMessage()) }
                 }
             },
@@ -163,7 +184,22 @@ fun QuickAnimeSheet(
             }
 
             // One-tap list status picker (for signed-in Anime 365 titles)
-            if (signedIn && seriesId != null) {
+            if (signedIn && resolving) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Nf.Ink)
+                        .border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Nf.Violet)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Ищем тайтл на Anime 365…", style = Type.Label, color = Nf.TextDim)
+                }
+            } else if (signedIn && seriesId != null) {
                 Column(Modifier.padding(horizontal = 16.dp).padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ListOrder.chunked(2).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -181,9 +217,9 @@ fun QuickAnimeSheet(
                                             } else {
                                                 val w = quickWatchedFor(st, currentWatched, total, listed?.aired, isMovie)
                                                 onDismiss()
-                                                onNotice("В «${st.title}» · ${stub.title}")
+                                                onNotice("В «${st.title}» · ${activeStub.title}")
                                                 c.scope.launch {
-                                                    c.lists.set(seriesId, st, w, currentScore, series = series ?: listed?.series, title = stub.title)
+                                                    c.lists.set(seriesId, st, w, currentScore, series = activeSeries ?: listed?.series, title = activeStub.title)
                                                         .onFailure { onNotice(it.userMessage()) }
                                                 }
                                             }
@@ -217,7 +253,7 @@ fun QuickAnimeSheet(
                                     .border(1.dp, Nf.Red.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
                                     .pressable(0.96f) {
                                         onDismiss()
-                                        onNotice("Убрано из списка · ${stub.title}")
+                                        onNotice("Убрано из списка · ${activeStub.title}")
                                         c.scope.launch {
                                             c.lists.set(seriesId, null, 0, null)
                                                 .onFailure { onNotice(it.userMessage()) }
@@ -232,6 +268,13 @@ fun QuickAnimeSheet(
                         }
                     }
                 }
+            } else if (signedIn && resolvedMalId != null) {
+                Text(
+                    "Нет в каталоге Anime 365",
+                    style = Type.Caption,
+                    color = Nf.TextMute,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                )
             } else if (!signedIn) {
                 Box(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp)) {
                     QuickActionRow(
@@ -241,7 +284,7 @@ fun QuickAnimeSheet(
                     ) {
                         onDismiss()
                         onNotice(if (isFav) "Убрано из избранного" else "Добавлено в избранное")
-                        c.scope.launch { c.prefs.toggleFavorite(stub.saved()) }
+                        c.scope.launch { c.prefs.toggleFavorite(activeStub.saved()) }
                     }
                 }
             }
@@ -260,7 +303,7 @@ fun QuickAnimeSheet(
                         onDismiss()
                         c.scope.launch {
                             val base = runCatching { c.a365.baseUrl() }.getOrDefault("https://smotret-anime.org")
-                            shareTitle(ctx, stub.title, "$base/catalog/$seriesId")
+                            shareTitle(ctx, activeStub.title, "$base/catalog/$seriesId")
                         }
                     }
                 }

@@ -239,7 +239,7 @@ private fun AppRoot() {
                                 scrollTopSignal = listsTop,
                                 onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
                                 onOpenGenre = { gid ->
-                                    pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreId = gid)
+                                    pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreIds = setOf(gid))
                                     nav.switchTab("catalog")
                                 },
                             )
@@ -249,7 +249,7 @@ private fun AppRoot() {
                         SettingsScreen(
                             onOpenSection = { s -> nav.navigate("settings/${s.route}") { launchSingleTop = true } },
                             onOpenGenre = { gid ->
-                                pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreId = gid)
+                                pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreIds = setOf(gid))
                                 nav.switchTab("catalog")
                             },
                         )
@@ -310,7 +310,7 @@ private fun AppRoot() {
                                 origin = e.arguments?.getString("origin").orEmpty(),
                                 open = open,
                                 onOpenGenre = { genreId ->
-                                    pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreId = genreId)
+                                    pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreIds = setOf(genreId))
                                     nav.switchTab("catalog")
                                 },
                                 onOpenStudio = { st ->

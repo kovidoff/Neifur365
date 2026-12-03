@@ -7,6 +7,10 @@ import app.neifur.data.a365.ListsState
 import app.neifur.data.a365.Series
 import app.neifur.data.a365.SeriesGenre
 import app.neifur.data.pushRecentSearch
+import app.neifur.data.shikimori.parseShikimoriSimilar
+import app.neifur.downloads.QueuedDownloadDto
+import app.neifur.downloads.decodeDownloadQueue
+import app.neifur.downloads.encodeDownloadQueue
 import app.neifur.ui.screens.CatalogQuery
 import app.neifur.ui.screens.catalogFilterSummary
 import app.neifur.ui.screens.computeWatchStats
@@ -136,5 +140,68 @@ class CatalogAndStatsTest {
 
         val completed = listOf(completedRated, completedUnrated)
         assertEquals(listOf(completedUnrated), app.neifur.ui.screens.applyListQuickFilter(completed, ListStatus.Completed, app.neifur.ui.screens.ListQuickFilter.Unrated))
+    }
+
+    @Test
+    fun catalogSummaryIncludesSeasonAndMultipleGenresAndRandomChecksMalIds() {
+        val summary = catalogFilterSummary(
+            CatalogQuery(kind = "tv", genreIds = setOf(2, 8), season = "Весна 2026")
+        )
+        assertEquals("TV сериал · Приключения, Драма · Весна 2026", summary)
+
+        // Studio mode creates negative synthetic series ids with real myAnimeListId; hideListed checks listedMalIds too.
+        val studioItems = listOf(
+            Series(id = -101, myAnimeListId = 101),
+            Series(id = -202, myAnimeListId = 202),
+        )
+        val picked = pickRandomSeries(
+            pool = studioItems,
+            excludeIds = emptySet(),
+            listedIds = setOf(999L),
+            hideListed = true,
+            random = Random(0),
+            listedMalIds = setOf(101L),
+        )
+        assertEquals(-202L, picked?.id)
+    }
+
+    @Test
+    fun parseShikimoriSimilarResolvesRelativePostersAndSkipsMusic() {
+        val raw = """
+            [
+              {"id":52991,"name":"Sousou no Frieren","russian":"Провожающая в последний путь Фрирен","kind":"tv","score":"9.30","status":"released","episodes":28,"aired_on":"2023-09-29","image":{"original":"/system/animes/original/52991.jpg?1","preview":"/system/animes/preview/52991.jpg?1"}},
+              {"id":99999,"name":"OP Video","kind":"music","score":"7.0","episodes":1,"image":{"original":"https://cdn.example/op.jpg"}}
+            ]
+        """.trimIndent()
+        val parsed = parseShikimoriSimilar(raw)
+        assertEquals(1, parsed.size)
+        val a = parsed.first()
+        assertEquals("52991", a.id)
+        assertEquals("Провожающая в последний путь Фрирен", a.title)
+        assertEquals(2023, a.airedOn?.year)
+        assertEquals(28, a.episodes)
+        assertEquals("https://shikimori.io/system/animes/original/52991.jpg?1", a.poster?.full)
+        assertEquals("https://shikimori.io/system/animes/preview/52991.jpg?1", a.poster?.mainUrl)
+    }
+
+    @Test
+    fun downloadQueueJsonRoundTrips() {
+        val items = listOf(
+            QueuedDownloadDto(
+                episodeId = 1001L,
+                animeId = "30414",
+                animeTitle = "Фрирен",
+                animePoster = "https://cdn.example/p.jpg",
+                episodeNumber = 5,
+                episodeLabel = "Серия 5",
+                pickKey = "voice|AniLibria",
+                pickName = "AniLibria",
+                bytes = 12_345_678L,
+                totalBytes = 100_000_000L,
+            )
+        )
+        val encoded = encodeDownloadQueue(items)
+        val decoded = decodeDownloadQueue(encoded)
+        assertEquals(items, decoded)
     }
 }

@@ -429,6 +429,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
     suspend fun catalog(
         query: String = "", offset: Int = 0, limit: Int = 30, type: String? = null,
         airing: Boolean = false, year: Int? = null, genre: Int? = null,
+        genreIds: Set<Int> = emptySet(), season: String? = null,
     ): List<Series> {
         val q = buildList {
             add("fields=$CARD_FIELDS"); add("limit=$limit"); add("offset=$offset")
@@ -436,7 +437,12 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
             type?.let { add("type=$it") }
             if (airing) add("isAiring=1")
             year?.let { add("year=$it") }
-            genre?.let { add("chips=" + java.net.URLEncoder.encode("genre=$it", "UTF-8")) }
+            season?.takeIf { it.isNotBlank() }?.let { add("season=" + java.net.URLEncoder.encode(it.trim(), "UTF-8")) }
+            val genres = genreIds.filter { it > 0 }.sorted().ifEmpty { listOfNotNull(genre?.takeIf { it > 0 }) }
+            when {
+                genres.size == 1 -> add("chips=" + java.net.URLEncoder.encode("genre=${genres.first()}", "UTF-8"))
+                genres.size > 1 -> add("chips=" + java.net.URLEncoder.encode("genre@=${genres.joinToString(",")};genre_op=and", "UTF-8"))
+            }
         }.joinToString("&")
         return api("/series?$q", seriesList)
     }
