@@ -5,7 +5,9 @@ import app.neifur.data.a365.AnimeListEntry
 import app.neifur.data.a365.ApiUser
 import app.neifur.data.a365.ChannelSpeed
 import app.neifur.data.a365.Episode
+import app.neifur.data.a365.ListEntry
 import app.neifur.data.a365.ListStatus
+import app.neifur.data.a365.ListedTitle
 import app.neifur.data.a365.Picker
 import app.neifur.data.a365.Series
 import app.neifur.data.a365.SitePages
@@ -204,6 +206,14 @@ class Anime365Test {
         assertEquals(listOf(30414L, 9001L), home.map { it.series.id })
         assertEquals("Серия 5", home[0].episode.label)
         assertEquals("вышла 02.12.26", home[0].displayDate.text)
+
+        // Optimistic update: marking 30414 Completed or removing 9001 removes both right away when lists are loaded.
+        val listed = mapOf(
+            30414L to ListedTitle(ListEntry(30414L, "Фрирен", 28, 28, null, ListStatus.Completed), null),
+            8245L to ListedTitle(ListEntry(8245L, "В планах", 0, 12, null, ListStatus.Watching), null),
+        )
+        val optimistic = filterWatchNextForHome(items, listed = listed, listsLoaded = true)
+        assertEquals(listOf(8245L), optimistic.map { it.series.id })
     }
 
     @Test fun airedEpisodeCountExcludesNonMainExtrasAndRecaps() {

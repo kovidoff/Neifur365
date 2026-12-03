@@ -258,6 +258,18 @@ class Prefs(private val context: Context) {
     val preferredKind: Flow<String> = context.store.data.map { it[KEY_KIND] ?: "VoiceRu" }.distinctUntilChanged()
     suspend fun setPreferredKind(kind: String) = context.store.edit { it[KEY_KIND] = kind }
 
+    /** Remembers per-title translation pick keys so Home Quick-Play knows which titles can launch straight away. */
+    val picks: Flow<Map<String, String>> = context.store.data.map { p ->
+        buildMap {
+            p[KEY_PICKS]?.lineSequence()?.forEach { line ->
+                val tab = line.indexOf('\t')
+                if (tab > 0 && tab < line.lastIndex) {
+                    put(line.substring(0, tab), line.substring(tab + 1))
+                }
+            }
+        }
+    }
+
     /** The translation picked for a title (its pick key), so the next visit and the next episode keep it. */
     suspend fun pick(animeId: String): String? =
         context.store.data.first()[KEY_PICKS]?.lineSequence()?.firstOrNull { it.startsWith("$animeId\t") }?.substringAfter('\t')
@@ -333,6 +345,19 @@ class Prefs(private val context: Context) {
         val cur = p[KEY_HISTORY]?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList()
         p[KEY_HISTORY] = AppJson.encodeToString(historySer, cur.filterNot { it.animeId == animeId })
         p[KEY_PICKS]?.let { picks -> p[KEY_PICKS] = picks.lines().filterNot { it.startsWith("$animeId\t") }.joinToString("\n") }
+    }
+
+    /** Restores a recently removed history entry (and its studio pick if one was present) on Undo. */
+    suspend fun restoreHistoryEntry(entry: WatchEntry, pickKey: String? = null) = context.store.edit { p ->
+        val cur = p[KEY_HISTORY]?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList()
+        val restored = (listOf(entry) + cur.filterNot { it.animeId == entry.animeId })
+            .sortedByDescending { it.updatedAt }
+            .take(50)
+        p[KEY_HISTORY] = AppJson.encodeToString(historySer, restored)
+        if (!pickKey.isNullOrBlank()) {
+            val rest = p[KEY_PICKS]?.lines()?.filter { it.isNotBlank() && !it.startsWith("${entry.animeId}\t") } ?: emptyList()
+            p[KEY_PICKS] = (listOf("${entry.animeId}\t$pickKey") + rest).joinToString("\n")
+        }
     }
 
     suspend fun toggleFavorite(a: SavedAnime) = context.store.edit { p ->
