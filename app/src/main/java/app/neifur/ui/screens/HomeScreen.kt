@@ -87,6 +87,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
@@ -117,6 +120,7 @@ class HomeVm(private val c: Container) : ViewModel() {
     var quickPlayBusyId by mutableStateOf<String?>(null)
         private set
     private var quickPlayJob: Job? = null
+    private var scheduleJob: Job? = null
 
     init {
         load()
@@ -124,11 +128,19 @@ class HomeVm(private val c: Container) : ViewModel() {
         // The catalog failed for lack of a network: try again by itself once it's back.
         viewModelScope.launch { c.online.collect { if (it && feed.value is Load.Error) { load(); loadSchedule(force = false) } } }
         viewModelScope.launch {
-            c.lists.state.collect { st ->
-                if (st.loaded && st.titles.values.any { it.airing && it.status == ListStatus.Watching }) {
-                    loadSchedule(force = false)
+            c.lists.state
+                .filter { it.loaded }
+                .map { st ->
+                    st.titles.values
+                        .filter { it.airing && (it.status == ListStatus.Watching || it.status == ListStatus.Planned) }
+                        .mapNotNull { it.series?.myAnimeListId?.takeIf { id -> id > 0L } }
+                        .distinct()
+                        .sorted()
                 }
-            }
+                .distinctUntilChanged()
+                .collect { malIds ->
+                    if (malIds.isNotEmpty()) loadSchedule(force = false)
+                }
         }
     }
 
@@ -190,14 +202,15 @@ class HomeVm(private val c: Container) : ViewModel() {
     }
 
     fun loadSchedule(force: Boolean = false) {
-        viewModelScope.launch {
+        scheduleJob?.cancel()
+        scheduleJob = viewModelScope.launch {
             if (!force && schedule.value.isEmpty()) {
                 c.shikimori.cachedSchedule()?.takeIf { it.isNotEmpty() }?.let { schedule.value = it }
             }
             val extra = c.lists.state.value.titles.values
                 .filter { it.airing && (it.status == ListStatus.Watching || it.status == ListStatus.Planned) }
                 .mapNotNull { it.series?.myAnimeListId?.takeIf { id -> id > 0L } }
-            runCatching { c.shikimori.ongoingSchedule(extra, forceRefresh = force) }
+            app.neifur.core.runCatchingCancellable { c.shikimori.ongoingSchedule(extra, forceRefresh = force) }
                 .onSuccess { schedule.value = it }
         }
     }
@@ -615,7 +628,7 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
                 if (layout.isTablet) {
                     // Wide screens: ambient blurred backdrop + crisp full vertical poster on the right, so characters are never brutally cropped.
                     PosterImage(
-                        a.posterUrl, cacheKey = a.posterUrl,
+                        a.posterUrl,
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
                             translationX = offset * size.width * 0.24f
@@ -658,7 +671,7 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
                                 },
                         )
                         PosterImage(
-                            a.posterUrl, cacheKey = a.posterUrl,
+                            a.posterUrl,
                             modifier = Modifier
                                 .graphicsLayer {
                                     val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
@@ -673,7 +686,7 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
                     }
                 } else {
                     PosterImage(
-                        a.posterUrl, cacheKey = a.posterUrl,
+                        a.posterUrl,
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
                             // Parallax: subtle offset during swipe while staying sharp at 1.0x scale when at rest.

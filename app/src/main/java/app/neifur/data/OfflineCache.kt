@@ -3,6 +3,7 @@ package app.neifur.data
 import android.content.Context
 import app.neifur.core.AppJson
 import app.neifur.data.a365.ListedTitle
+import app.neifur.data.a365.Series
 import app.neifur.data.a365.WatchNextItem
 import app.neifur.data.shikimori.Anime
 import kotlinx.coroutines.Dispatchers
@@ -21,17 +22,28 @@ data class CachedWatchNext(val updatedAt: Long, val items: List<WatchNextItem>)
 @Serializable
 data class CachedSchedule(val updatedAt: Long, val animes: List<Anime>)
 
+@Serializable
+data class CachedHomeFeed(
+    val updatedAt: Long,
+    val ongoing: List<Series>,
+    val popular: List<Series>,
+    val thisYear: List<Series>,
+    val movies: List<Series>,
+)
+
 /**
- * Lightweight atomic JSON snapshots for offline browsing (user's lists per account and weekly schedule).
+ * Lightweight atomic JSON snapshots for offline browsing (user's lists per account, home feed and weekly schedule).
  * Kept outside DataStore Preferences so large lists don't bloat every preference edit.
  */
 class OfflineCache(context: Context) {
-    private val dir = File(context.filesDir, "offline_cache").apply { mkdirs() }
+    private val appContext = context.applicationContext
     private val writeLock = Mutex()
+    private val dir: File by lazy { File(appContext.filesDir, "offline_cache").apply { mkdirs() } }
 
     private fun listsFile(userId: Long) = File(dir, "lists_$userId.json")
     private fun watchNextFile(userId: Long) = File(dir, "watch_next_$userId.json")
     private fun scheduleFile() = File(dir, "schedule.json")
+    private fun homeFeedFile() = File(dir, "home_feed.json")
 
     suspend fun readLists(userId: Long): CachedLists? = withContext(Dispatchers.IO) {
         val f = listsFile(userId)
@@ -73,6 +85,19 @@ class OfflineCache(context: Context) {
         runCatching {
             val payload = AppJson.encodeToString(CachedSchedule.serializer(), CachedSchedule(updatedAt, animes))
             atomicWrite(scheduleFile(), payload)
+        }
+    }
+
+    suspend fun readHomeFeed(): CachedHomeFeed? = withContext(Dispatchers.IO) {
+        val f = homeFeedFile()
+        if (!f.exists()) return@withContext null
+        runCatching { AppJson.decodeFromString(CachedHomeFeed.serializer(), f.readText()) }.getOrNull()
+    }
+
+    suspend fun writeHomeFeed(feed: CachedHomeFeed) = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = AppJson.encodeToString(CachedHomeFeed.serializer(), feed)
+            atomicWrite(homeFeedFile(), payload)
         }
     }
 

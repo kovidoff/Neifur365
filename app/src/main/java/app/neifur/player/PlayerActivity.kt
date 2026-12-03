@@ -933,6 +933,17 @@ class PlayerActivity : ComponentActivity() {
         if (::media.isInitialized) { media.activate(); syncMedia() }
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (::player.isInitialized) {
+            saveProgress()
+            if (isFinishing) {
+                player.pause(true)
+                flushWatchedDeletes()
+            }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         backgrounded = true
@@ -940,7 +951,10 @@ class PlayerActivity : ComponentActivity() {
             openJob?.cancel()
             openFallbackJob?.cancel()
         }
-        if (::player.isInitialized) { saveProgress(); player.pause(true) }
+        if (::player.isInitialized) {
+            if (!isFinishing) saveProgress()
+            player.pause(true)
+        }
         if (::media.isInitialized) media.deactivate()
         // onStop while in PiP with screen still on means the user dismissed the floating window;
         // turning off the screen with the power button should pause without killing the player.
@@ -949,12 +963,15 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /**
-     * Leaving the player: bring the system bars back here, while still in landscape, and tell the screen below to
-     * re-seat them. HyperOS otherwise keeps the gesture line where it was in landscape (mid-screen in portrait).
+     * Leaving the player: on HyperOS/MIUI devices bring the system bars back here before returning to portrait
+     * and trigger a single portrait re-seat so the gesture line isn't left mid-screen.
      */
     override fun finish() {
-        WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
-        container.reseatBars = !inPip
+        val xiaomi = app.neifur.core.isXiaomiDevice()
+        if (xiaomi && !inPip) {
+            WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+        }
+        container.reseatBars = !inPip && xiaomi
         super.finish()
         if (Build.VERSION.SDK_INT < 34) {
             @Suppress("DEPRECATION")

@@ -2,7 +2,9 @@ package app.neifur.data.shikimori
 
 import app.neifur.core.ApiError
 import app.neifur.core.AppJson
+import app.neifur.core.CoalescedCache
 import app.neifur.core.awaitText
+import app.neifur.core.runCatchingCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -145,15 +147,21 @@ fun statusLabel(status: String?): String = when (status) {
     "ongoing" -> "Онгоинг"; "released" -> "Вышло"; "anons" -> "Анонс"; else -> ""
 }
 
+private val DESC_LINK_REGEX = Regex("""\[\[(.*?)]]""")
+private val DESC_SPOILER_REGEX = Regex("""\[spoiler[^]]*].*?\[/spoiler]""", RegexOption.DOT_MATCHES_ALL)
+private val DESC_TAG_REGEX = Regex("""\[/?[a-zA-Z_*]+(?:=[^]]*)?]""")
+private val DESC_CRLF_REGEX = Regex("""\r\n?""")
+private val DESC_NL_REGEX = Regex("""\n{3,}""")
+
 /** Shikimori descriptions use a BBCode dialect: `[character=1]Name[/character]`, `[[link]]`, `[i]`. */
 fun cleanDescription(raw: String?): String {
     if (raw.isNullOrBlank()) return ""
     return raw
-        .replace(Regex("""\[\[(.*?)]]"""), "$1")
-        .replace(Regex("""\[spoiler[^]]*].*?\[/spoiler]""", RegexOption.DOT_MATCHES_ALL), "")
-        .replace(Regex("""\[/?[a-zA-Z_*]+(?:=[^]]*)?]"""), "")
-        .replace(Regex("""\r\n?"""), "\n")
-        .replace(Regex("""\n{3,}"""), "\n\n")
+        .replace(DESC_LINK_REGEX, "$1")
+        .replace(DESC_SPOILER_REGEX, "")
+        .replace(DESC_TAG_REGEX, "")
+        .replace(DESC_CRLF_REGEX, "\n")
+        .replace(DESC_NL_REGEX, "\n\n")
         .trim()
 }
 
@@ -212,16 +220,34 @@ class ShikimoriApi(
 ) {
     private val endpoint = "https://shikimori.io/api/graphql"
     private val media = "application/json".toMediaType()
-    private val detailCache = ConcurrentHashMap<String, Pair<Long, Anime>>()
-    private val castCache = ConcurrentHashMap<String, Pair<Long, AnimeCast>>()
-    private val franchiseCache = ConcurrentHashMap<String, Pair<Long, List<RelatedRef>>>()
-    private val studioCache = ConcurrentHashMap<String, Pair<Long, List<Anime>>>()
-    private val similarCache = ConcurrentHashMap<String, Pair<Long, List<Anime>>>()
+    private val detailCache = CoalescedCache<String, Anime>(64, 5 * 60_000L)
+    private val castCache = CoalescedCache<String, AnimeCast>(64, 5 * 60_000L)
+    private val franchiseCache = CoalescedCache<String, List<RelatedRef>>(64, 10 * 60_000L)
+    private val studioCache = CoalescedCache<String, List<Anime>>(64, 10 * 60_000L)
+    private val similarCache = CoalescedCache<String, List<Anime>>(64, 15 * 60_000L)
     @Volatile private var scheduleCache: Triple<Long, Set<Long>, List<Anime>>? = null
+    private val scheduleLock = Mutex()
 
     // Shikimori allows 5 rps / 90 rpm. A small gate keeps bursts (home + detail + franchise) polite.
     private val gate = Mutex()
     private var lastCall = 0L
+    @Volatile private var rateLimitUntilMs = 0L
+
+    private suspend fun paceGate() {
+        gate.withLock {
+            val now = System.currentTimeMillis()
+            val until = maxOf(lastCall + 230L, rateLimitUntilMs)
+            val wait = until - now
+            if (wait > 0L) delay(wait)
+            lastCall = System.currentTimeMillis()
+        }
+    }
+
+    private fun noteRateLimit(attempt: Int): Long {
+        val backoff = 900L * attempt
+        rateLimitUntilMs = maxOf(rateLimitUntilMs, System.currentTimeMillis() + backoff)
+        return backoff
+    }
 
     private suspend fun query(q: String, vars: JsonObject? = null): JsonObject = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
@@ -230,11 +256,7 @@ class ShikimoriApi(
         }.toString()
         var attempt = 0
         while (true) {
-            gate.withLock {
-                val wait = 230 - (System.currentTimeMillis() - lastCall)
-                if (wait > 0) delay(wait)
-                lastCall = System.currentTimeMillis()
-            }
+            paceGate()
             try {
                 val text = http.newCall(
                     Request.Builder().url(endpoint).post(payload.toRequestBody(media)).build()
@@ -247,7 +269,7 @@ class ShikimoriApi(
                 }
                 return@withContext (root["data"] as? JsonObject) ?: throw ApiError("Shikimori вернул пустой ответ")
             } catch (e: app.neifur.core.HttpError) {
-                if (e.code == 429 && attempt++ < 3) delay(900L * attempt) else throw e
+                if (e.code == 429 && attempt++ < 3) delay(noteRateLimit(attempt)) else throw e
             }
         }
         @Suppress("UNREACHABLE_CODE") error("unreachable")
@@ -259,15 +281,14 @@ class ShikimoriApi(
         return runCatching { AppJson.decodeFromJsonElement<List<T>>(el) }.getOrDefault(emptyList())
     }
 
-    private fun <V> trimCache(cache: ConcurrentHashMap<String, Pair<Long, V>>) {
-        if (cache.size <= 64) return
-        val oldest = cache.entries.minByOrNull { it.value.first }?.key ?: return
-        cache.remove(oldest)
-    }
+    fun peekDetail(id: String): Anime? = detailCache.peek(id)
+    fun peekCast(id: String): AnimeCast? = castCache.peek(id)
+    fun peekFranchise(name: String): List<RelatedRef>? =
+        name.trim().replace("\"", "").takeIf { it.isNotEmpty() }?.let { franchiseCache.peek(it) }
+    fun peekSimilar(malId: Long, limit: Int = 12): List<Anime>? =
+        if (malId <= 0L || limit <= 0) emptyList() else similarCache.peek("$malId:$limit")
 
-    suspend fun detail(id: String): Anime {
-        val now = System.currentTimeMillis()
-        detailCache[id]?.takeIf { now - it.first < 5 * 60_000L }?.let { return it.second }
+    suspend fun detail(id: String): Anime = detailCache.getOrFetch(id) {
         val d = query(
             """
             { animes(ids: "$id", limit: 1, censored: false) {
@@ -283,15 +304,10 @@ class ShikimoriApi(
             } }
             """.trimIndent()
         )
-        return d["animes"].decodeList<Anime>().firstOrNull()?.also {
-            trimCache(detailCache)
-            detailCache[id] = System.currentTimeMillis() to it
-        } ?: throw ApiError("Тайтл не найден")
+        d["animes"].decodeList<Anime>().firstOrNull() ?: throw ApiError("Тайтл не найден")
     }
 
-    suspend fun cast(id: String): AnimeCast {
-        val now = System.currentTimeMillis()
-        castCache[id]?.takeIf { now - it.first < 5 * 60_000L }?.let { return it.second }
+    suspend fun cast(id: String): AnimeCast = castCache.getOrFetch(id) {
         val d = query(
             """
             { animes(ids: "$id", limit: 1, censored: false) {
@@ -301,33 +317,27 @@ class ShikimoriApi(
             """.trimIndent()
         )
         val a = (d["animes"] as? JsonArray)?.firstOrNull() as? JsonObject
-            ?: return AnimeCast(emptyList(), emptyList())
+            ?: return@getOrFetch AnimeCast(emptyList(), emptyList())
         val chars = a["characterRoles"].decodeList<CharacterRole>().filter { it.character != null }
             .sortedByDescending { it.isMain }.take(24)
         val staff = a["personRoles"].decodeList<PersonRole>().filter { it.person != null }
-        return AnimeCast(chars, staff).also {
-            trimCache(castCache)
-            castCache[id] = System.currentTimeMillis() to it
-        }
+        AnimeCast(chars, staff)
     }
 
     /** Chronological list of anime entries belonging to a Shikimori franchise slug (excluding music/CM/PV). */
     suspend fun franchise(name: String): List<RelatedRef> {
         val clean = name.trim().replace("\"", "")
         if (clean.isEmpty()) return emptyList()
-        val now = System.currentTimeMillis()
-        franchiseCache[clean]?.takeIf { now - it.first < 10 * 60_000L }?.let { return it.second }
-        val d = query(
-            """
-            { animes(franchise: "$clean", limit: 30, censored: false) {
-                id name russian kind score status episodes episodesAired
-                airedOn { year month day } poster { originalUrl mainUrl main2xUrl }
-            } }
-            """.trimIndent()
-        )
-        return sortFranchiseEntries(d["animes"].decodeList<RelatedRef>()).also {
-            trimCache(franchiseCache)
-            franchiseCache[clean] = System.currentTimeMillis() to it
+        return franchiseCache.getOrFetch(clean) {
+            val d = query(
+                """
+                { animes(franchise: "$clean", limit: 30, censored: false) {
+                    id name russian kind score status episodes episodesAired
+                    airedOn { year month day } poster { originalUrl mainUrl main2xUrl }
+                } }
+                """.trimIndent()
+            )
+            sortFranchiseEntries(d["animes"].decodeList<RelatedRef>())
         }
     }
 
@@ -335,23 +345,19 @@ class ShikimoriApi(
     suspend fun byStudio(studioId: String, limit: Int = 40): List<Anime> {
         val clean = studioId.trim().replace("\"", "")
         if (clean.isEmpty()) return emptyList()
-        val now = System.currentTimeMillis()
-        studioCache[clean]?.takeIf { now - it.first < 10 * 60_000L }?.let { return it.second }
-        val d = query(
-            """
-            { animes(studio: "$clean", order: popularity, limit: $limit, censored: false) {
-                id name russian kind score status episodes episodesAired
-                airedOn { year } poster { originalUrl mainUrl main2xUrl }
-            } }
-            """.trimIndent()
-        )
-        return d["animes"].decodeList<Anime>()
-            .filterNot { it.kind in FRANCHISE_SKIP_KINDS }
-            .distinctBy { it.id }
-            .also {
-                trimCache(studioCache)
-                studioCache[clean] = System.currentTimeMillis() to it
-            }
+        return studioCache.getOrFetch("$clean:$limit") {
+            val d = query(
+                """
+                { animes(studio: "$clean", order: popularity, limit: $limit, censored: false) {
+                    id name russian kind score status episodes episodesAired
+                    airedOn { year } poster { originalUrl mainUrl main2xUrl }
+                } }
+                """.trimIndent()
+            )
+            d["animes"].decodeList<Anime>()
+                .filterNot { it.kind in FRANCHISE_SKIP_KINDS }
+                .distinctBy { it.id }
+        }
     }
 
     suspend fun cachedSchedule(): List<Anime>? =
@@ -360,54 +366,61 @@ class ShikimoriApi(
     /** Currently airing anime with their next episode timestamps; merges any extra MAL IDs from the user's lists. */
     suspend fun ongoingSchedule(extraMalIds: List<Long> = emptyList(), forceRefresh: Boolean = false): List<Anime> {
         val wanted = extraMalIds.filter { it > 0L }.toSet()
-        val now = System.currentTimeMillis()
         if (!forceRefresh) {
+            val now = System.currentTimeMillis()
             scheduleCache?.takeIf { now - it.first < 15 * 60_000L && wanted.all { id -> id in it.second } }
                 ?.let { return it.third }
         }
-        val fields = """
-            id name russian kind score status episodes episodesAired nextEpisodeAt
-            airedOn { year } poster { originalUrl mainUrl main2xUrl }
-        """.trimIndent()
-        return runCatching {
-            val popular = query("""{ animes(status: "ongoing", order: popularity, limit: 50, censored: false) { $fields } }""")["animes"]
-                .decodeList<Anime>()
-            val have = popular.mapTo(HashSet()) { it.id }
-            val missing = extraMalIds.filter { it > 0L && it.toString() !in have }.distinct().take(50)
-            val extra = if (missing.isEmpty()) emptyList() else runCatching {
-                val ids = missing.joinToString(",")
-                query("""{ animes(ids: "$ids", limit: ${missing.size}, censored: false) { $fields } }""")["animes"]
-                    .decodeList<Anime>()
-            }.getOrDefault(emptyList())
-            (popular + extra).distinctBy { it.id }.also { merged ->
-                val ts = System.currentTimeMillis()
-                scheduleCache = Triple(ts, wanted, merged)
-                offlineCache?.writeSchedule(merged, ts)
+        return scheduleLock.withLock {
+            if (!forceRefresh) {
+                val now = System.currentTimeMillis()
+                scheduleCache?.takeIf { now - it.first < 15 * 60_000L && wanted.all { id -> id in it.second } }
+                    ?.let { return@withLock it.third }
             }
-        }.getOrElse { err ->
-            if (err is kotlinx.coroutines.CancellationException) throw err
-            // Fall back to the last offline snapshot so Schedule & Home keep working without a network.
-            offlineCache?.readSchedule()?.animes?.takeIf { it.isNotEmpty() } ?: throw err
+            val fields = """
+                id name russian kind score status episodes episodesAired nextEpisodeAt
+                airedOn { year } poster { originalUrl mainUrl main2xUrl }
+            """.trimIndent()
+            runCatchingCancellable {
+                val popular = query("""{ animes(status: "ongoing", order: popularity, limit: 50, censored: false) { $fields } }""")["animes"]
+                    .decodeList<Anime>()
+                val have = popular.mapTo(HashSet()) { it.id }
+                val missing = extraMalIds.filter { it > 0L && it.toString() !in have }.distinct().take(50)
+                val extra = if (missing.isEmpty()) emptyList() else runCatchingCancellable {
+                    val ids = missing.joinToString(",")
+                    query("""{ animes(ids: "$ids", limit: ${missing.size}, censored: false) { $fields } }""")["animes"]
+                        .decodeList<Anime>()
+                }.getOrDefault(emptyList())
+                (popular + extra).distinctBy { it.id }.also { merged ->
+                    val ts = System.currentTimeMillis()
+                    scheduleCache = Triple(ts, wanted, merged)
+                    offlineCache?.writeSchedule(merged, ts)
+                }
+            }.getOrElse { err ->
+                offlineCache?.readSchedule()?.animes?.takeIf { it.isNotEmpty() } ?: throw err
+            }
         }
     }
 
     /** Similar anime from Shikimori REST `/api/animes/{id}/similar` (no auth required), cached for 15 minutes. */
     suspend fun similar(malId: Long, limit: Int = 12): List<Anime> {
         if (malId <= 0L || limit <= 0) return emptyList()
-        val key = "$malId:$limit"
-        val now = System.currentTimeMillis()
-        similarCache[key]?.takeIf { now - it.first < 15 * 60_000L }?.let { return it.second }
-        val text = withContext(Dispatchers.IO) {
-            gate.withLock {
-                val wait = 230 - (System.currentTimeMillis() - lastCall)
-                if (wait > 0) delay(wait)
-                lastCall = System.currentTimeMillis()
+        return similarCache.getOrFetch("$malId:$limit") {
+            val text = withContext(Dispatchers.IO) {
+                var attempt = 0
+                while (true) {
+                    paceGate()
+                    try {
+                        return@withContext http.newCall(
+                            Request.Builder().url("https://shikimori.io/api/animes/$malId/similar").build()
+                        ).awaitText()
+                    } catch (e: app.neifur.core.HttpError) {
+                        if (e.code == 429 && attempt++ < 3) delay(noteRateLimit(attempt)) else throw e
+                    }
+                }
+                @Suppress("UNREACHABLE_CODE") ""
             }
-            http.newCall(Request.Builder().url("https://shikimori.io/api/animes/$malId/similar").build()).awaitText()
-        }
-        return parseShikimoriSimilar(text, limit).also {
-            trimCache(similarCache)
-            similarCache[key] = System.currentTimeMillis() to it
+            parseShikimoriSimilar(text, limit)
         }
     }
 }

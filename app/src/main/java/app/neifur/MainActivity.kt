@@ -65,12 +65,24 @@ import app.neifur.ui.screens.WelcomeScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
+    private val reseatRunnable = Runnable {
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            hide(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+            show(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(AColor.TRANSPARENT), SystemBarStyle.dark(AColor.TRANSPARENT))
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+        }
         super.onCreate(savedInstanceState)
         // Phones stay in portrait; tablets and unfolded screens rotate freely.
-        if (resources.configuration.smallestScreenWidthDp < 600) {
-            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        requestedOrientation = if (resources.configuration.smallestScreenWidthDp < 600) {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         if (savedInstanceState == null) takeOpenRequest(intent)
         setContent { NeifurTheme { AppRoot() } }
@@ -84,15 +96,17 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || !container.reseatBars) return
         container.reseatBars = false
+        if (!app.neifur.core.isXiaomiDevice()) return
         // Only phones switch back from landscape player to portrait; tablets stay in their current orientation.
         if (resources.configuration.smallestScreenWidthDp >= 600) return
         // Once the rotation back to portrait has settled (the focus arrives a little before it does).
-        window.decorView.postDelayed({
-            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
-                hide(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
-                show(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
-            }
-        }, 450)
+        window.decorView.removeCallbacks(reseatRunnable)
+        window.decorView.postDelayed(reseatRunnable, 450)
+    }
+
+    override fun onDestroy() {
+        window.decorView.removeCallbacks(reseatRunnable)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

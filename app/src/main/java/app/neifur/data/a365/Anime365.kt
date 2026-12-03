@@ -3,13 +3,17 @@ package app.neifur.data.a365
 import android.content.Context
 import app.neifur.core.ApiError
 import app.neifur.core.AppJson
+import app.neifur.core.CoalescedCache
 import app.neifur.core.HttpError
 import app.neifur.core.await
+import app.neifur.core.runCatchingCancellable
 import app.neifur.data.Prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -120,7 +124,11 @@ class SessionCookies(context: Context, private val isOurs: (String) -> Boolean) 
 
     fun clear() { jar.clear(); persist() }
 
-    private fun persist() { store.edit().clear().apply { jar.forEach { (k, v) -> putString(k, v) } }.apply() }
+    @Synchronized
+    private fun persist() {
+        val snap = jar.toMap()
+        store.edit().clear().apply { snap.forEach { (k, v) -> putString(k, v) } }.apply()
+    }
 }
 
 class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
@@ -202,6 +210,11 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
     // --- mirrors ---------------------------------------------------------------------------------------
     private val resolveLock = Mutex()
     @Volatile private var lastProbe: List<MirrorStatus> = emptyList()
+    @Volatile private var sessionFailoverHost: String? = null
+
+    fun clearFailoverHost() {
+        sessionFailoverHost = null
+    }
 
     suspend fun mirrorList(): List<Pair<String, MirrorOrigin>> {
         val custom = prefs.customMirrors.first().filterNot { it in BUILTIN }
@@ -211,7 +224,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
 
     suspend fun probe(host: String, origin: MirrorOrigin = MirrorOrigin.Builtin): MirrorStatus = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
-        runCatching {
+        runCatchingCancellable {
             probeHttp.newCall(Request.Builder().url("https://$host/api/series?limit=1&fields=id").build()).await().use { r ->
                 val body = r.body?.string().orEmpty()
                 val ms = System.currentTimeMillis() - t0
@@ -229,17 +242,23 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         mirrorList().map { (h, o) -> async { probe(h, o) } }.awaitAll().also { lastProbe = it }
     }
 
-    /** The address requests go to: the saved one, or (first launch, or it stopped working) the fastest live one. */
+    /** The address requests go to: the saved one, an active session failover, or the fastest live one. */
     suspend fun host(): String {
-        prefs.mirror.first()?.let {
-            if (it !in known) known = known + it
-            return it
+        val failover = sessionFailoverHost
+        val saved = prefs.mirror.first()
+        val chosen = failover ?: saved
+        if (chosen != null) {
+            if (chosen !in known) known = known + chosen
+            return chosen
         }
         return resolveMirror()
     }
 
     suspend fun resolveMirror(exclude: String? = null, forceReprobe: Boolean = false): String = resolveLock.withLock {
-        if (!forceReprobe) prefs.mirror.first()?.takeIf { it != exclude }?.let { return it }
+        if (!forceReprobe) {
+            val existing = sessionFailoverHost?.takeIf { it != exclude } ?: prefs.mirror.first()?.takeIf { it != exclude }
+            if (existing != null) return existing
+        }
         val live = probeAll().filter { it.ok && it.host != exclude }
         val manual = !prefs.mirrorAuto.first()
         val cur = prefs.mirror.first()
@@ -248,9 +267,13 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
             ?: live.minByOrNull { it.millis }
             ?: throw ApiError("Не удалось связаться с Anime 365. Проверьте интернет или VPN")
         if (!manual && exclude != null) {
-            // Auto mode: save new working mirror; manual mode keeps user's pick unless cur == null.
-            prefs.setMirror(pick.host)
+            // Keep user's manual preference in Prefs, but reuse the working mirror for this session.
+            sessionFailoverHost = pick.host
         } else if (cur == null || (manual && exclude == null)) {
+            sessionFailoverHost = null
+            prefs.setMirror(pick.host)
+        } else if (exclude != null) {
+            sessionFailoverHost = null
             prefs.setMirror(pick.host)
         }
         pick.host
@@ -261,26 +284,30 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         val auto = prefs.mirrorAuto.first()
         val cur = prefs.mirror.first()
         if (!auto) {
-            if (cur == null) runCatching { resolveMirror() }
+            sessionFailoverHost = null
+            if (cur == null) runCatchingCancellable { resolveMirror() }
             return
         }
+        sessionFailoverHost = null
         if (cur == null) {
-            runCatching { resolveMirror() }
+            runCatchingCancellable { resolveMirror() }
             return
         }
         val st = probe(cur)
         if (st.health == MirrorHealth.Ok) return
-        runCatching { resolveMirror(exclude = if (!st.ok) cur else null, forceReprobe = true) }
+        runCatchingCancellable { resolveMirror(exclude = if (!st.ok) cur else null, forceReprobe = true) }
     }
 
     suspend fun pick(host: String) {
         if (host !in known) known = known + host
+        sessionFailoverHost = null
         prefs.setMirrorAuto(false)
         prefs.setMirror(host)
     }
 
     suspend fun removeCustom(host: String) {
         prefs.setCustomMirrors(prefs.customMirrors.first() - host)
+        if (sessionFailoverHost == host) sessionFailoverHost = null
         if (prefs.mirror.first() == host) prefs.setMirror(null)
     }
 
@@ -349,7 +376,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
             val token = when {
                 requireToken -> ensureAccessToken()
                 optionalToken -> accessToken?.takeIf { it.isNotBlank() }
-                    ?: if (cookies.header().isNotEmpty()) runCatching { ensureAccessToken() }.getOrNull() else null
+                    ?: if (cookies.header().isNotEmpty()) runCatchingCancellable { ensureAccessToken() }.getOrNull() else null
                 else -> null
             }
             try {
@@ -447,23 +474,32 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         return api("/series?$q", seriesList)
     }
 
-    private val seriesCache = ConcurrentHashMap<Long, Pair<Long, Series>>()
+    private val seriesCache = CoalescedCache<Long, Series>(maxSize = 64, ttlMs = 5 * 60_000L)
+    private val malToSeriesCache = CoalescedCache<Long, Series?>(maxSize = 128, ttlMs = 15 * 60_000L)
+    private val translationsCache = CoalescedCache<Long, List<Translation>>(maxSize = 32, ttlMs = 5 * 60_000L)
+    private val airedCountCache = CoalescedCache<Long, Int>(maxSize = 128, ttlMs = 5 * 60_000L)
+
+    fun peekSeries(id: Long): Series? = seriesCache.peek(id)
+    fun peekByMal(malId: Long): Series? = malToSeriesCache.peek(malId)
+    fun peekTranslations(seriesId: Long): List<Translation>? = translationsCache.peek(seriesId)
 
     /** Full title with its episode list. Cached briefly: going back and forth between pages stays instant. */
-    suspend fun series(id: Long, force: Boolean = false): Series {
-        seriesCache[id]?.takeIf { !force && System.currentTimeMillis() - it.first < 5 * 60_000 }?.let { return it.second }
-        return api("/series/$id", Series.serializer()).also { seriesCache[id] = System.currentTimeMillis() to it }
+    suspend fun series(id: Long, force: Boolean = false): Series = seriesCache.getOrFetch(id, force) {
+        api("/series/$id", Series.serializer()).also { s ->
+            if (s.myAnimeListId > 0L) malToSeriesCache.put(s.myAnimeListId, s)
+        }
     }
 
-    suspend fun byMyAnimeList(malId: Long): Series? =
+    suspend fun byMyAnimeList(malId: Long): Series? = malToSeriesCache.getOrFetch(malId) {
         api("/series?myAnimeListId=$malId&fields=$CARD_FIELDS&limit=1", seriesList).firstOrNull()
+    }
 
     /** Cards for many titles in one request (lists from the site carry only ids and names). */
     suspend fun cards(ids: List<Long>): List<Series> = coroutineScope {
         ids.distinct().chunked(40).map { chunk ->
             async {
                 translationGate.withPermit {
-                    runCatching {
+                    runCatchingCancellable {
                         api("/series?fields=$CARD_FIELDS&limit=${chunk.size}&" + chunk.joinToString("&") { "id[]=$it" }, seriesList)
                     }.getOrDefault(emptyList())
                 }
@@ -479,37 +515,42 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
     private val translationFields = "id,episodeId,type,typeKind,typeLang,authorsSummary,height,priority,isActive,qualityType"
 
     /**
-     * Every active translation of a whole series in 1 request (or paged via `afterId` above 1000 rows).
+     * Every active translation of a whole series in 1 request (or paged via `afterId` above 1000 rows),
+     * cached briefly with request coalescing so reopening a title doesn't flicker studios.
      */
-    suspend fun translationsBySeries(seriesId: Long): List<Translation> {
-        val out = ArrayList<Translation>()
-        var afterId = 0L
-        while (true) {
-            val afterParam = if (afterId > 0L) "&afterId=$afterId" else ""
-            val page = api(
-                "/translations?seriesId=$seriesId&isActive=1&limit=1000&fields=$translationFields$afterParam",
-                translationList,
-            )
-            out += page
-            val lastId = page.maxOfOrNull { it.id } ?: break
-            if (page.size < 1000 || lastId <= afterId) break
-            afterId = lastId
+    suspend fun translationsBySeries(seriesId: Long, force: Boolean = false): List<Translation> =
+        translationsCache.getOrFetch(seriesId, force) {
+            val out = ArrayList<Translation>()
+            var afterId = 0L
+            while (true) {
+                val afterParam = if (afterId > 0L) "&afterId=$afterId" else ""
+                val page = api(
+                    "/translations?seriesId=$seriesId&isActive=1&limit=1000&fields=$translationFields$afterParam",
+                    translationList,
+                )
+                out += page
+                val lastId = page.maxOfOrNull { it.id } ?: break
+                if (page.size < 1000 || lastId <= afterId) break
+                afterId = lastId
+            }
+            out
         }
-        return out
-    }
 
     /** Lightweight aired episode count for Library "+N серий" badges, excluding OP/ED/preview/bonuses. */
     suspend fun airedEpisodeCount(seriesId: Long): Int {
-        val fields = "id,episodeType,episodeInt,isActive"
-        val out = ArrayList<Episode>()
-        var offset = 0
-        while (offset < 5000) {
-            val page = api("/episodes?seriesId=$seriesId&isActive=1&limit=1000&offset=$offset&fields=$fields", episodeList)
-            out += page
-            if (page.size < 1000) break
-            offset += page.size
+        peekSeries(seriesId)?.episodes?.let { return countAiredEpisodes(it) }
+        return airedCountCache.getOrFetch(seriesId) {
+            val fields = "id,episodeType,episodeInt,isActive"
+            val out = ArrayList<Episode>()
+            var offset = 0
+            while (offset < 5000) {
+                val page = api("/episodes?seriesId=$seriesId&isActive=1&limit=1000&offset=$offset&fields=$fields", episodeList)
+                out += page
+                if (page.size < 1000) break
+                offset += page.size
+            }
+            countAiredEpisodes(out)
         }
-        return countAiredEpisodes(out)
     }
 
     /**
@@ -546,7 +587,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         val rawUrl = SitePages.resolve(base, url).toHttpUrl()
         val token = if (isSiteHost(rawUrl.host) && rawUrl.queryParameter("access_token").isNullOrBlank()) {
             accessToken?.takeIf { it.isNotBlank() }
-                ?: if (cookies.header().isNotEmpty()) runCatching { ensureAccessToken() }.getOrNull() else null
+                ?: if (cookies.header().isNotEmpty()) runCatchingCancellable { ensureAccessToken() }.getOrNull() else null
         } else null
         val reqUrl = if (!token.isNullOrBlank()) {
             rawUrl.newBuilder().addQueryParameter("access_token", token).build()
@@ -577,7 +618,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         cookies.clear()
         saveToken(token)
         // Best-effort site login so /diagnostic video channel switching also has web cookies.
-        runCatching {
+        runCatchingCancellable {
             post(
                 "/users/login",
                 mapOf("LoginForm[username]" to cleanEmail, "LoginForm[password]" to password, "dynpage" to "1", "yt0" to ""),
@@ -590,7 +631,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
     suspend fun profile(cachedAvatarFor: ((Long) -> String?)? = null): Profile? {
         if (!hasSession()) return null
         if (accessToken.isNullOrBlank() && cookies.header().isNotEmpty()) {
-            runCatching { ensureAccessToken() }
+            runCatchingCancellable { ensureAccessToken() }
         }
         var u = try {
             apiRequest("/me", ApiUser.serializer(), optionalToken = true)
@@ -600,7 +641,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         // If a saved token was revoked (e.g. password reset) while site cookies remain valid, refresh the token once.
         if (!u.isLogined && !accessToken.isNullOrBlank() && cookies.header().isNotEmpty()) {
             saveToken(null)
-            runCatching { ensureAccessToken(forceRefresh = true) }
+            runCatchingCancellable { ensureAccessToken(forceRefresh = true) }
             u = try {
                 apiRequest("/me", ApiUser.serializer(), optionalToken = true)
             } catch (_: SignInRequired) {
@@ -615,7 +656,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         val avatar = apiAvatar
             ?: cachedAvatarFor?.invoke(u.id)
             ?: if (cookies.header().isNotEmpty()) {
-                runCatching {
+                runCatchingCancellable {
                     mirrored { base -> SitePages.profile(text(Request.Builder().url("$base/users/profile?dynpage=1").build()), base)?.avatarUrl }
                 }.getOrNull()
             } else null
@@ -818,13 +859,14 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
             var got = 0L
             var code = 0
             val bust = url + (if ('?' in url) "&" else "?") + "_=" + System.nanoTime().toString(36)
-            val err = runCatching {
+            val err = runCatchingCancellable {
                 channelHttp.newCall(Request.Builder().url(bust).header("Range", "bytes=0-${maxBytes - 1}").build()).await().use { r ->
                     code = r.code
                     if (!r.isSuccessful) return@use
                     val src = r.body?.source() ?: return@use
                     val buf = okio.Buffer()
                     while (got < maxBytes) {
+                        currentCoroutineContext().ensureActive()
                         val n = src.read(buf, 64 * 1024)
                         if (n < 0) break
                         if (first == 0L) first = System.nanoTime()

@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.neifur.AnimeStub
+import app.neifur.core.normalizePosterDiskKey
 import app.neifur.data.a365.ListStatus
 import app.neifur.ui.screens.statusColor
 import app.neifur.ui.screens.statusIcon
@@ -149,13 +150,20 @@ fun Modifier.shimmer(): Modifier = composed {
 }
 
 @Composable
-fun PosterImage(url: String?, modifier: Modifier = Modifier, cacheKey: String? = url, contentScale: ContentScale = ContentScale.Crop) {
+fun PosterImage(url: String?, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
     val ctx = LocalContext.current
     AsyncImage(
-        model = remember(url) {
-            ImageRequest.Builder(ctx).data(url).memoryCacheKey(cacheKey).placeholderMemoryCacheKey(cacheKey).crossfade(240).build()
+        model = remember(url, ctx) {
+            ImageRequest.Builder(ctx)
+                .data(url)
+                .apply {
+                    url?.takeIf { it.isNotBlank() }?.let { diskCacheKey(normalizePosterDiskKey(it)) }
+                }
+                .crossfade(180)
+                .build()
         },
-        contentDescription = null, contentScale = contentScale,
+        contentDescription = null,
+        contentScale = contentScale,
         modifier = modifier.background(Nf.Surface),
     )
 }

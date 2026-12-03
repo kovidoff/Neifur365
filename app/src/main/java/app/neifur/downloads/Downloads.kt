@@ -172,6 +172,7 @@ sealed interface DownloadStatus {
 data class DownloadsState(
     val items: List<DownloadedEpisode> = emptyList(),
     val active: Map<Long, DownloadStatus> = emptyMap(),
+    val loaded: Boolean = false,
 ) {
     val totalBytes: Long get() = items.sumOf { it.sizeBytes }
     val runningCount: Int get() = active.values.count { it is DownloadStatus.Queued || it is DownloadStatus.Running }
@@ -248,12 +249,14 @@ class DownloadManager(
     private val scope: CoroutineScope,
     private val networkKey: StateFlow<String> = MutableStateFlow(""),
 ) {
-    private val dir: File = (app.getExternalFilesDir("downloads") ?: File(app.filesDir, "downloads")).apply {
-        mkdirs()
-        runCatching { File(this, ".nomedia").createNewFile() }
+    private val dir: File by lazy {
+        (app.getExternalFilesDir("downloads") ?: File(app.filesDir, "downloads")).apply {
+            mkdirs()
+            runCatching { File(this, ".nomedia").createNewFile() }
+        }
     }
-    private val indexFile = File(dir, "index.json")
-    private val queueFile = File(dir, "queue.json")
+    private val indexFile: File by lazy { File(dir, "index.json") }
+    private val queueFile: File by lazy { File(dir, "queue.json") }
     private val listSer = ListSerializer(DownloadedEpisode.serializer())
     private val indexMutex = Mutex()
     private val queueWriteMutex = Mutex()
@@ -373,7 +376,7 @@ class DownloadManager(
                 }
                 val existing = _state.value.items
                 val merged = if (existing.isEmpty()) loaded else (existing + loaded).distinctBy { it.episodeId }
-                _state.update { it.copy(items = merged, active = restoredActive + it.active) }
+                _state.update { it.copy(items = merged, active = restoredActive + it.active, loaded = true) }
             }
         }
         // Automatically pause active/queued downloads on cellular when Wi-Fi-only is on, and resume on Wi-Fi.
@@ -661,6 +664,10 @@ class DownloadManager(
             if (pauseForWifiId != ep.id) return false
             pauseForWifiId = null
             if (activeTokens[ep.id] != req.token) return false
+            val cur = _state.value.active[ep.id]
+            val (b, t) = (cur as? DownloadStatus.Running)?.let { it.bytes to it.totalBytes }
+                ?: pausedBytes[ep.id] ?: (0L to 0L)
+            synchronized(queue) { pausedBytes[ep.id] = b to t }
             if (!wifiOnlyCached || isOnWifi()) {
                 synchronized(queue) {
                     queue.removeAll { it.episode.id == ep.id }
@@ -669,6 +676,7 @@ class DownloadManager(
                 _state.update { st ->
                     if (ep.id !in st.active) st else st.copy(active = st.active + (ep.id to queuedStatus(req)))
                 }
+                persistQueueAsync()
                 pump()
                 return true
             }
@@ -676,6 +684,7 @@ class DownloadManager(
             _state.update { st ->
                 if (ep.id !in st.active) st else st.copy(active = st.active + (ep.id to waitingStatus(req)))
             }
+            persistQueueAsync()
             return true
         }
 
@@ -689,7 +698,13 @@ class DownloadManager(
                 }
                 return
             }
-            setRunning(0f, 0L, 0L)
+            val prevPaused = synchronized(queue) { pausedBytes[ep.id] }
+            if (prevPaused != null && prevPaused.first > 0L) {
+                val p = if (prevPaused.second > 0L) (prevPaused.first.toFloat() / prevPaused.second).coerceIn(0f, 1f) else 0f
+                setRunning(p, prevPaused.first, prevPaused.second)
+            } else {
+                setRunning(0f, 0L, 0L)
+            }
             val dlQuality = prefs.downloadQuality.first().takeIf { it > 0 } ?: prefs.quality.first()
             val list = a365.episode(ep.id).translations.orEmpty()
             val kind = runCatching { TranslationKind.valueOf(prefs.preferredKind.first()) }.getOrDefault(TranslationKind.VoiceRu)
@@ -748,29 +763,7 @@ class DownloadManager(
                     if (existing > 0L) reqBuilder.header("Range", "bytes=$existing-")
                     val call = http.newCall(reqBuilder.build())
                     activeCall = call
-                    fun handleWifiPause(): Boolean {
-            if (pauseForWifiId != ep.id) return false
-            pauseForWifiId = null
-            if (activeTokens[ep.id] != req.token) return false
-            if (!wifiOnlyCached || isOnWifi()) {
-                synchronized(queue) {
-                    queue.removeAll { it.episode.id == ep.id }
-                    queue.addLast(req)
-                }
-                _state.update { st ->
-                    if (ep.id !in st.active) st else st.copy(active = st.active + (ep.id to queuedStatus(req)))
-                }
-                pump()
-                return true
-            }
-            synchronized(queue) { waitingWifi[ep.id] = req }
-            _state.update { st ->
-                if (ep.id !in st.active) st else st.copy(active = st.active + (ep.id to waitingStatus(req)))
-            }
-            return true
-        }
-
-        try {
+                    try {
                         call.execute().use { resp ->
                             if (resp.code == 416 && existing > 0L) {
                                 runCatching { scopedVideoPart.delete() }

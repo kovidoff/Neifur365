@@ -26,6 +26,7 @@ import app.neifur.Container
 import app.neifur.MainActivity
 import app.neifur.R
 import app.neifur.container
+import app.neifur.core.runCatchingCancellable
 import app.neifur.data.a365.ListEntry
 import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.Picker
@@ -142,16 +143,16 @@ object EpisodeAlerts {
             entries.filter { demo || shouldCheckSeries(it, cards[it.seriesId], seen[it.seriesId]) }.map { e ->
                 async {
                     gate.withPermit {
-                        runCatching {
+                        runCatchingCancellable {
                             val s = c.a365.series(e.seriesId, force = true)
                             val eps = s.playable.filter { it.number > 0 }
-                            val newest = eps.maxByOrNull { it.number } ?: return@runCatching null
+                            val newest = eps.maxByOrNull { it.number } ?: return@runCatchingCancellable null
                             val known = if (demo) newest.number - 1 else seen[e.seriesId]
-                            if (known == null) { seen[e.seriesId] = newest.number; return@runCatching null }
+                            if (known == null) { seen[e.seriesId] = newest.number; return@runCatchingCancellable null }
                             val freshEps = eps.filter { it.number > known && it.number > e.watched }.sortedBy { it.number }
                             if (freshEps.isEmpty()) {
                                 seen[e.seriesId] = maxOf(known, newest.number)
-                                return@runCatching null
+                                return@runCatchingCancellable null
                             }
 
                             val pick = c.prefs.pick(e.seriesId.toString())
@@ -161,7 +162,7 @@ object EpisodeAlerts {
                                 val latestReady = candidates.asReversed().firstNotNullOfOrNull { ep ->
                                     val trs = allTrs[ep.id].orEmpty()
                                     if (trs.isEmpty()) null else ep to trs
-                                } ?: return@runCatching null
+                                } ?: return@runCatchingCancellable null
                                 val (epReady, trs) = latestReady
                                 val mine = pick?.let { k -> Picker.best(trs.filter { it.pickKey == k }, 1080) }
                                 seen[e.seriesId] = maxOf(known, epReady.number)
@@ -182,7 +183,7 @@ object EpisodeAlerts {
                                     chosen?.let { ep to it }
                                 }
                                 // Not out the way the viewer watches yet: ask again next time, without moving the mark.
-                                if (readyPairs.isEmpty()) return@runCatching null
+                                if (readyPairs.isEmpty()) return@runCatchingCancellable null
                                 val readyMax = readyPairs.maxOf { it.first.number }
                                 seen[e.seriesId] = maxOf(known, readyMax)
                                 val nums = readyPairs.map { it.first.number }.distinct().sorted()
@@ -284,7 +285,7 @@ class NewEpisodesWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val c = applicationContext.container
         val demo = inputData.getBoolean("demo", false)
         if (!c.prefs.alerts.first() && !demo) return Result.success()
-        return runCatching { EpisodeAlerts.show(applicationContext, EpisodeAlerts.check(c, demo)) }
+        return runCatchingCancellable { EpisodeAlerts.show(applicationContext, EpisodeAlerts.check(c, demo)) }
             .fold({ Result.success() }, { if (runAttemptCount < 2) Result.retry() else Result.success() })
     }
 }

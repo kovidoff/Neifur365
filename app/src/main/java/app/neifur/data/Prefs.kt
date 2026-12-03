@@ -8,9 +8,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.neifur.core.AppJson
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -144,7 +146,10 @@ class Prefs(private val context: Context) {
     suspend fun setMirror(host: String?) = context.store.edit { if (host == null) it.remove(KEY_MIRROR) else it[KEY_MIRROR] = host }
 
     val customMirrors: Flow<List<String>> = context.store.data
-        .map { it[KEY_CUSTOM_MIRRORS]?.split('\n')?.filter(String::isNotBlank) ?: emptyList() }.distinctUntilChanged()
+        .map { it[KEY_CUSTOM_MIRRORS] }
+        .distinctUntilChanged()
+        .map { it?.split('\n')?.filter(String::isNotBlank) ?: emptyList() }
+        .flowOn(Dispatchers.Default)
     suspend fun setCustomMirrors(hosts: List<String>) = context.store.edit { it[KEY_CUSTOM_MIRRORS] = hosts.joinToString("\n") }
 
     /** Auto: the app picks the fastest working address itself. Manual: stick to the one the viewer chose while it works. */
@@ -259,16 +264,20 @@ class Prefs(private val context: Context) {
     suspend fun setPreferredKind(kind: String) = context.store.edit { it[KEY_KIND] = kind }
 
     /** Remembers per-title translation pick keys so Home Quick-Play knows which titles can launch straight away. */
-    val picks: Flow<Map<String, String>> = context.store.data.map { p ->
-        buildMap {
-            p[KEY_PICKS]?.lineSequence()?.forEach { line ->
-                val tab = line.indexOf('\t')
-                if (tab > 0 && tab < line.lastIndex) {
-                    put(line.substring(0, tab), line.substring(tab + 1))
+    val picks: Flow<Map<String, String>> = context.store.data
+        .map { it[KEY_PICKS] }
+        .distinctUntilChanged()
+        .map { raw ->
+            buildMap {
+                raw?.lineSequence()?.forEach { line ->
+                    val tab = line.indexOf('\t')
+                    if (tab > 0 && tab < line.lastIndex) {
+                        put(line.substring(0, tab), line.substring(tab + 1))
+                    }
                 }
             }
         }
-    }
+        .flowOn(Dispatchers.Default)
 
     /** The translation picked for a title (its pick key), so the next visit and the next episode keep it. */
     suspend fun pick(animeId: String): String? =
@@ -296,6 +305,7 @@ class Prefs(private val context: Context) {
                 key to (l.substringAfter('\t', "").ifBlank { key.substringAfter('|').replaceFirstChar { it.uppercase() } })
             }
         }
+        .flowOn(Dispatchers.Default)
 
     /** Stars or unstars a studio ([name] is how it's shown in Settings). */
     suspend fun toggleFavouriteStudio(key: String, name: String) = context.store.edit { p ->
@@ -311,7 +321,12 @@ class Prefs(private val context: Context) {
     }
 
     /** How many titles have a translation chosen by hand. */
-    val pickCount: Flow<Int> = context.store.data.map { p -> p[KEY_PICKS]?.lines()?.count { it.isNotBlank() } ?: 0 }.distinctUntilChanged()
+    val pickCount: Flow<Int> = context.store.data
+        .map { it[KEY_PICKS] }
+        .distinctUntilChanged()
+        .map { raw -> raw?.lineSequence()?.count { it.isNotBlank() } ?: 0 }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
 
     /** Forgets the studio chosen per title. Favourite studios stay: they were starred on purpose. */
     suspend fun clearPicks() = context.store.edit { it.remove(KEY_PICKS); it.remove(KEY_FAVOURITE_AUTHORS) }
@@ -321,11 +336,13 @@ class Prefs(private val context: Context) {
         .map { it[KEY_HISTORY] }
         .distinctUntilChanged()
         .map { raw -> raw?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList() }
+        .flowOn(Dispatchers.Default)
 
     val favorites: Flow<List<SavedAnime>> = context.store.data
         .map { it[KEY_FAVORITES] }
         .distinctUntilChanged()
         .map { raw -> raw?.let { runCatching { AppJson.decodeFromString(favSer, it) }.getOrNull() } ?: emptyList() }
+        .flowOn(Dispatchers.Default)
 
     suspend fun saveProgress(e: WatchEntry) = context.store.edit { p ->
         val cur = p[KEY_HISTORY]?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList()
@@ -348,15 +365,24 @@ class Prefs(private val context: Context) {
     }
 
     /** Restores a recently removed history entry (and its studio pick if one was present) on Undo. */
-    suspend fun restoreHistoryEntry(entry: WatchEntry, pickKey: String? = null) = context.store.edit { p ->
-        val cur = p[KEY_HISTORY]?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList()
-        val restored = (listOf(entry) + cur.filterNot { it.animeId == entry.animeId })
-            .sortedByDescending { it.updatedAt }
-            .take(50)
-        p[KEY_HISTORY] = AppJson.encodeToString(historySer, restored)
-        if (!pickKey.isNullOrBlank()) {
-            val rest = p[KEY_PICKS]?.lines()?.filter { it.isNotBlank() && !it.startsWith("${entry.animeId}\t") } ?: emptyList()
-            p[KEY_PICKS] = (listOf("${entry.animeId}\t$pickKey") + rest).joinToString("\n")
+    suspend fun restoreHistoryEntry(entry: WatchEntry, pickKey: String? = null) =
+        restoreHistoryEntries(listOf(entry), pickKey)
+
+    /** Restores all recently removed history entries for a title (and its studio pick) on Undo. */
+    suspend fun restoreHistoryEntries(entries: List<WatchEntry>, pickKey: String? = null) {
+        if (entries.isEmpty()) return
+        val animeId = entries.first().animeId
+        context.store.edit { p ->
+            val cur = p[KEY_HISTORY]?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList()
+            val restored = (entries + cur.filterNot { it.animeId == animeId })
+                .distinctBy { it.animeId to it.episode }
+                .sortedByDescending { it.updatedAt }
+                .take(600)
+            p[KEY_HISTORY] = AppJson.encodeToString(historySer, restored)
+            if (!pickKey.isNullOrBlank()) {
+                val rest = p[KEY_PICKS]?.lines()?.filter { it.isNotBlank() && !it.startsWith("$animeId\t") } ?: emptyList()
+                p[KEY_PICKS] = (listOf("$animeId\t$pickKey") + rest).take(400).joinToString("\n")
+            }
         }
     }
 
@@ -419,6 +445,7 @@ class Prefs(private val context: Context) {
         .map { it[KEY_PENDING_WATCHED] }
         .distinctUntilChanged()
         .map { raw -> raw?.let { runCatching { AppJson.decodeFromString(pendingWatchSer, it) }.getOrNull() } ?: emptyList() }
+        .flowOn(Dispatchers.Default)
 
     suspend fun enqueuePendingWatched(translationId: Long, animeId: Long) = context.store.edit { p ->
         val cur = p[KEY_PENDING_WATCHED]?.let { runCatching { AppJson.decodeFromString(pendingWatchSer, it) }.getOrNull() } ?: emptyList()
@@ -531,8 +558,11 @@ class Prefs(private val context: Context) {
 
     // --- catalog recent searches ---------------------------------------------------------------------
     val recentSearches: Flow<List<String>> = context.store.data
-        .map { p -> p[KEY_RECENT_SEARCHES]?.lines()?.filter(String::isNotBlank) ?: emptyList() }
+        .map { it[KEY_RECENT_SEARCHES] }
         .distinctUntilChanged()
+        .map { raw -> raw?.lines()?.filter(String::isNotBlank) ?: emptyList() }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
 
     suspend fun addRecentSearch(raw: String) = context.store.edit { p ->
         val cur = p[KEY_RECENT_SEARCHES]?.lines()?.filter(String::isNotBlank) ?: emptyList()

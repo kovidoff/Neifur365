@@ -76,6 +76,9 @@ internal fun countAiredEpisodes(episodes: List<Episode>): Int {
     return if (regular.isNotEmpty()) regular.size else active.count { it.episodeType != "preview" }
 }
 
+private val AUTHOR_NOTES_REGEX = Regex("""\s*[\[(][^\])]*[\])]""")
+private val DETAILS_BRACKETS_REGEX = Regex("""[\[(]([^\])]*)[\])]""")
+
 /**
  * One way to watch an episode: a voice-over, a subtitle track, or the raw original.
  * Anime 365 lists every studio separately, often with TV and BD variants of the same one.
@@ -102,7 +105,7 @@ data class Translation(
 
     /** Studio name without release notes: "Freedub Studio [ТВ] (BD)" → "Freedub Studio". */
     val author: String
-        get() = authorsSummary.replace(Regex("""\s*[\[(][^\])]*[\])]"""), "")
+        get() = authorsSummary.replace(AUTHOR_NOTES_REGEX, "")
             .trim().trimStart('-', '–', '—', '·', ' ').trim()
             .ifBlank { authorsSummary.trim() }.ifBlank { "Без названия" }
 
@@ -112,7 +115,7 @@ data class Translation(
      * authors and the site chose to show; the separate authors list flattens it (and turns "(BD)" into a name).
      */
     val details: String
-        get() = Regex("""[\[(]([^\])]*)[\])]""").findAll(authorsSummary)
+        get() = DETAILS_BRACKETS_REGEX.findAll(authorsSummary)
             .map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" · ")
 
     /** Identifies "the same translation" across episodes, so a pick made once follows the viewer. */

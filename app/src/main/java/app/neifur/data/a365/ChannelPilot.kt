@@ -184,7 +184,7 @@ class ChannelPilot(
 
     private suspend fun switchTo(ch: VideoChannel, byApp: Boolean, why: String?) {
         _state.update { it.copy(switching = ch.id) }
-        runCatching { api.setChannel(ch.id) }
+        app.neifur.core.runCatchingCancellable { api.setChannel(ch.id) }
             .onSuccess {
                 _state.update { s ->
                     s.copy(

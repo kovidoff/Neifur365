@@ -131,10 +131,12 @@ class Account(
         refreshJob?.cancel()
         refreshJob = null
         api.logout()
-        runCatching { android.webkit.CookieManager.getInstance().apply { removeAllCookies(null); flush() } }
         _expired.value = false
         unconfirmed = false
         _state.value = AccountState.SignedOut
-        scope.launch { runCatching { prefs.saveProfile(null) } }
+        scope.launch {
+            runCatching { prefs.saveProfile(null) }
+            runCatching { android.webkit.CookieManager.getInstance().apply { removeAllCookies(null); flush() } }
+        }
     }
 }

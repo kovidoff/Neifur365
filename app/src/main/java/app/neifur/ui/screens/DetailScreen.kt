@@ -229,7 +229,7 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
                 val sid = seriesId?.toLongOrNull() ?: return@collect
                 if (!s.loaded) return@collect
                 val t = s.titles[sid]
-                val r = ListRecord(t?.status, t?.entry?.watched ?: 0, t?.entry?.score)
+                val r = ListRecord(t?.status, t?.entry?.watched ?: 0, t?.entry?.score, t?.entry?.comment.orEmpty())
                 if (r != record) {
                     record = r
                     (play as? PlayState.Ready)?.let { p ->
@@ -246,12 +246,24 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
         // Also re-read the studio choice: forgetting the title (the cross in "Продолжить просмотр") drops it, and a
         // page kept alive in another tab's back stack must turn back into a new title instead of keeping the studio.
         viewModelScope.launch {
-            c.prefs.history.drop(1).collect {
+            c.historyState.drop(1).collect {
                 val id = seriesId ?: return@collect
-                pickKey = c.prefs.pick(id)
+                pickKey = c.picksState.value[id]
                 startedHint = localStarted(id)
                 retarget()
                 if ((play as? PlayState.Ready)?.studios != null) applyStudios(keepChoice = pickKey != null)
+            }
+        }
+        viewModelScope.launch {
+            c.picksState.drop(1).collect { picks ->
+                val id = seriesId ?: return@collect
+                val nextPick = picks[id]
+                if (nextPick != pickKey) {
+                    pickKey = nextPick
+                    if ((play as? PlayState.Ready)?.studios != null) {
+                        applyStudios(keepChoice = false)
+                    }
+                }
             }
         }
     }
@@ -547,7 +559,7 @@ fun rememberPosterAccent(url: String?): Color {
     val ctx = LocalContext.current
     // Cached per poster for the whole process: a rotation (which recreates the screen) must not replay the
     // fade from the default violet while the colour is extracted again.
-    val cached = url?.let { AccentCache[it] }
+    val cached = url?.let { synchronized(AccentCache) { AccentCache.get(it) } }
     var picked by remember(url) { mutableStateOf(cached) }
     LaunchedEffect(url) {
         if (url == null || picked != null) return@LaunchedEffect
@@ -560,7 +572,7 @@ fun rememberPosterAccent(url: String?): Color {
                 hsl[1] = hsl[1].coerceIn(0.5f, 0.92f); hsl[2] = hsl[2].coerceIn(0.66f, 0.76f)
                 Color(ColorUtils.HSLToColor(hsl))
             }.getOrNull()
-        }?.also { AccentCache[url] = it }
+        }?.also { synchronized(AccentCache) { AccentCache.put(url, it) } }
     }
     // Already known → start on it; only a freshly extracted colour animates in.
     val anim = remember(url) { Animatable(cached ?: Nf.Violet) }
@@ -568,7 +580,7 @@ fun rememberPosterAccent(url: String?): Color {
     return anim.value
 }
 
-private val AccentCache = java.util.concurrent.ConcurrentHashMap<String, Color>()
+private val AccentCache = android.util.LruCache<String, Color>(128)
 
 // ===================================================================================================
 // Title page

@@ -22,10 +22,12 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.core.app.NotificationManagerCompat
 import app.neifur.core.buildHttpClient
+import app.neifur.core.runCatchingCancellable
 import app.neifur.player.PlayerActivity
 import app.neifur.data.OfflineCache
 import app.neifur.data.Prefs
 import app.neifur.data.SavedAnime
+import app.neifur.data.WatchEntry
 import app.neifur.data.aniskip.AniSkipApi
 import app.neifur.data.a365.Account
 import app.neifur.data.a365.AccountState
@@ -93,34 +95,66 @@ class Container(app: Application) {
     }
     val lists = Lists(a365, account, scope, offlineCache)
 
+    private val connectivityManager: ConnectivityManager? by lazy {
+        app.getSystemService(ConnectivityManager::class.java)
+    }
+
+    private fun readNetworkKey(): String = runCatching {
+        val cm = connectivityManager ?: return@runCatching ""
+        val net = cm.activeNetwork ?: return@runCatching ""
+        val caps = cm.getNetworkCapabilities(net) ?: return@runCatching net.toString()
+        val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        val cell = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        val vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        "$net|wifi=$wifi|cell=$cell|vpn=$vpn"
+    }.getOrDefault("")
+
+    private val initialNetworkKey: String = readNetworkKey()
+
     /**
      * Fingerprint of the active network (e.g. Wi-Fi vs LTE vs VPN or network handoff). Empty when offline.
      * Re-evaluates the best Anime 365 mirror and video channel automatically whenever the user moves to another network.
      */
     val networkKey: StateFlow<String> = callbackFlow {
-        val cm = app.getSystemService(ConnectivityManager::class.java)
-        fun currentKey(): String {
-            val net = cm.activeNetwork ?: return ""
-            val caps = cm.getNetworkCapabilities(net) ?: return net.toString()
-            val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-            val cell = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-            val vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-            return "$net|wifi=$wifi|cell=$cell|vpn=$vpn"
+        val cm = connectivityManager
+        if (cm == null) {
+            trySend("")
+            awaitClose { }
+            return@callbackFlow
         }
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { trySend(currentKey()) }
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) { trySend(currentKey()) }
-            override fun onLost(network: Network) { trySend(currentKey()) }
+            override fun onAvailable(network: Network) { trySend(readNetworkKey()) }
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) { trySend(readNetworkKey()) }
+            override fun onLost(network: Network) { trySend(readNetworkKey()) }
         }
-        trySend(currentKey())
-        cm.registerDefaultNetworkCallback(cb)
-        awaitClose { cm.unregisterNetworkCallback(cb) }
-    }.stateIn(scope, SharingStarted.Eagerly, "")
+        trySend(readNetworkKey())
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+        awaitClose { runCatching { cm.unregisterNetworkCallback(cb) } }
+    }.stateIn(scope, SharingStarted.Eagerly, initialNetworkKey)
 
     /** Whether the phone has a network right now. Coming back online, what failed for lack of it is retried. */
     val online: StateFlow<Boolean> = networkKey
         .map { it.isNotEmpty() }
+        .stateIn(scope, SharingStarted.Eagerly, initialNetworkKey.isNotEmpty())
+
+    /** Shared hot DataStore streams so screens render cached values on Frame 0 without cold-Flow pops. */
+    val onboardedState: StateFlow<Boolean?> = prefs.onboarded
+        .map<Boolean, Boolean?> { it }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+    val historyState: StateFlow<List<WatchEntry>> = prefs.history
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val picksState: StateFlow<Map<String, String>> = prefs.picks
+        .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+    val favoritesState: StateFlow<List<SavedAnime>> = prefs.favorites
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val recentSearchesState: StateFlow<List<String>> = prefs.recentSearches
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val alertsState: StateFlow<Boolean> = prefs.alerts
+        .stateIn(scope, SharingStarted.Eagerly, false)
+    val alertsAskedState: StateFlow<Boolean> = prefs.alertsAsked
         .stateIn(scope, SharingStarted.Eagerly, true)
+    val preferredKindState: StateFlow<String> = prefs.preferredKind
+        .stateIn(scope, SharingStarted.Eagerly, "VoiceRu")
 
     val downloads = DownloadManager(app, a365, prefs, http, scope, networkKey)
     val channels = ChannelPilot(a365, prefs, account, scope) {
@@ -180,13 +214,19 @@ class Container(app: Application) {
                 if (key.isEmpty() || key == lastKey) return@collectLatest
                 lastKey = key
                 delay(1500)
-                launch { runCatching { a365.ensureMirrorWorking() } }
+                a365.clearFailoverHost()
+                launch { runCatchingCancellable { a365.ensureMirrorWorking() } }
                 channels.onNetworkChanged()
             }
         }
     }
 
-    val stubs = HashMap<String, AnimeStub>()
+    val stubs: MutableMap<String, AnimeStub> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, AnimeStub>(200, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AnimeStub>?): Boolean = size > 200
+        }
+    )
+    fun getStub(id: String): AnimeStub? = stubs[id]
     fun remember(stub: AnimeStub) { stubs[stub.id] = stub }
 
     @Volatile var session: PlaySession? = null
@@ -217,7 +257,7 @@ class NeifurApp : Application(), SingletonImageLoader.Factory {
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { container.http })) }
             .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.25).build() }
             .diskCache { DiskCache.Builder().directory(cacheDir.resolve("posters")).maxSizeBytes(256L shl 20).build() }
-            .crossfade(220)
+            .crossfade(180)
             .build()
 }
 
