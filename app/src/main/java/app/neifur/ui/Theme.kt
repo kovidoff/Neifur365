@@ -1,5 +1,11 @@
 package app.neifur.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -31,6 +37,11 @@ object Nf {
     val Mint = Color(0xFF5CF2B0)
     val Amber = Color(0xFFFFC56B)
     val Red = Color(0xFFFF6B6B)
+    val Glass = Color(0xF2151520)
+    val GlassBorder = Color(0x14FFFFFF)
+    val BorderLight = Color(0x1FFFFFFF)
+    val ScrimBadge = Color(0xB8090910)
+    val ScrimChip = Color(0xD9090910)
 }
 
 /** The accent of the current screen; a title page tints it with the poster's colour. */
@@ -74,7 +85,18 @@ private val NeifurTypography = Typography().let { base ->
 
 @Composable
 fun NeifurTheme(content: @Composable () -> Unit) {
+    val shimmerTransition = rememberInfiniteTransition(label = "global-shimmer")
+    val shimmerPhase = shimmerTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1250, easing = LinearEasing), RepeatMode.Restart),
+        label = "shimmer-phase",
+    )
     MaterialTheme(colorScheme = NeifurColorScheme, typography = NeifurTypography) {
-        CompositionLocalProvider(LocalAccent provides Nf.Violet, content = content)
+        CompositionLocalProvider(
+            LocalAccent provides Nf.Violet,
+            LocalShimmerPhase provides shimmerPhase,
+            content = content,
+        )
     }
 }

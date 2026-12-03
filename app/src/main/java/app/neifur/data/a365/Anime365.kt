@@ -266,13 +266,10 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
             ?: live.filter { it.health == MirrorHealth.Ok }.minByOrNull { it.millis }
             ?: live.minByOrNull { it.millis }
             ?: throw ApiError("Не удалось связаться с Anime 365. Проверьте интернет или VPN")
-        if (!manual && exclude != null) {
+        if (manual && exclude != null) {
             // Keep user's manual preference in Prefs, but reuse the working mirror for this session.
             sessionFailoverHost = pick.host
-        } else if (cur == null || (manual && exclude == null)) {
-            sessionFailoverHost = null
-            prefs.setMirror(pick.host)
-        } else if (exclude != null) {
+        } else {
             sessionFailoverHost = null
             prefs.setMirror(pick.host)
         }

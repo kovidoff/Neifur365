@@ -234,7 +234,7 @@ fun LibraryScreen(
     val gridState = rememberLazyGridState()
     LaunchedEffect(scrollTopSignal) { if (scrollTopSignal > 0) gridState.animateScrollToItem(0) }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().background(Nf.Ink)) {
         PullToRefreshBox(
             isRefreshing = signedIn && lists.loading && lists.loaded, onRefresh = { if (signedIn) vm.refresh() },
             modifier = Modifier.fillMaxSize(),

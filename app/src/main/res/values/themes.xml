@@ -3,11 +3,14 @@
     <color name="ink">#08080C</color>
     <style name="Theme.Neifur" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/ink</item>
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
         <!-- Android 8.1+; older versions ignore it. -->
         <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="27">shortEdges</item>
+    </style>
+    <style name="Theme.Neifur.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/ink</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.Neifur</item>
     </style>
     <style name="Theme.Neifur.Player" parent="Theme.Neifur">
         <item name="android:windowBackground">@android:color/black</item>

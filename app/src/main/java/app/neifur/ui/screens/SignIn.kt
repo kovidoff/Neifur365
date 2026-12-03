@@ -30,16 +30,17 @@ import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,11 +67,13 @@ import app.neifur.data.a365.Profile
 import app.neifur.nfViewModel
 import app.neifur.ui.LocalAccent
 import app.neifur.ui.Nf
+import app.neifur.ui.NfBottomSheet
 import app.neifur.ui.PosterImage
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class SignInVm(private val c: Container) : ViewModel() {
     var email by mutableStateOf("")
@@ -129,11 +132,14 @@ class SignInVm(private val c: Container) : ViewModel() {
 fun SignInSheet(onDismiss: () -> Unit, onDone: () -> Unit) {
     val vm = nfViewModel(key = "signin-sheet") { SignInVm(it) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    LaunchedEffect(vm.profile) { if (vm.profile != null) { delay(1100); onDone() } }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss, sheetState = sheetState, containerColor = Nf.SurfaceHi, contentColor = Nf.Text,
-        dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(40.dp, 4.dp).clip(CircleShape).background(Nf.Line)) },
-    ) {
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(vm.profile) {
+        if (vm.profile != null) {
+            delay(1100)
+            scope.launch { sheetState.hide() }.invokeOnCompletion { onDone() }
+        }
+    }
+    NfBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = Nf.Surface) {
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 22.dp).padding(top = 10.dp, bottom = 26.dp)) {
             val accent = LocalAccent.current
             Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
@@ -154,7 +160,7 @@ fun SignInSheet(onDismiss: () -> Unit, onDone: () -> Unit) {
 fun SignInForm(vm: SignInVm, accent: Color = Nf.Violet, modifier: Modifier = Modifier) {
     val focus = LocalFocusManager.current
     var showPassword by remember { mutableStateOf(false) }
-    var site by remember { mutableStateOf(false) }
+    var site by rememberSaveable { mutableStateOf(false) }
 
     androidx.compose.animation.AnimatedContent(vm.profile, modifier, label = "signin") { p ->
         if (p != null) SignedInCard(p) else Column {
@@ -237,7 +243,16 @@ fun SignedInCard(p: Profile) {
             .border(1.dp, Nf.Mint.copy(alpha = 0.28f), RoundedCornerShape(20.dp)).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PosterImage(p.avatarUrl, Modifier.size(46.dp).clip(CircleShape))
+        Box(
+            Modifier.size(46.dp).clip(CircleShape).background(Nf.Surface),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (p.avatarUrl.isNullOrBlank()) {
+                Icon(Icons.Rounded.Person, null, tint = Nf.TextDim, modifier = Modifier.size(22.dp))
+            } else {
+                PosterImage(p.avatarUrl, Modifier.fillMaxSize())
+            }
+        }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(p.name, style = Type.Title, color = Nf.Text, maxLines = 1)
@@ -286,7 +301,7 @@ private fun SiteSignIn(base: String, vm: SignInVm, onClose: () -> Unit) {
 
     fun close() {
         scope.launch {
-            tryAdopt(force = true)
+            withTimeoutOrNull(1200) { tryAdopt(force = true) }
             onClose()
         }
     }
@@ -316,7 +331,7 @@ private fun SiteSignIn(base: String, vm: SignInVm, onClose: () -> Unit) {
     Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(Nf.Ink).systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Close, "Закрыть", tint = Nf.Text, modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClick = ::close).padding(10.dp))
+                Icon(Icons.Rounded.Close, "Закрыть", tint = Nf.Text, modifier = Modifier.size(44.dp).clip(CircleShape).pressable(0.92f, onClick = ::close).padding(10.dp))
                 Column(Modifier.weight(1f).padding(start = 6.dp)) {
                     Text("Вход на сайте", style = Type.Title, color = Nf.Text)
                     Text(Uri.parse(base).host.orEmpty(), style = Type.Caption, color = Nf.TextMute)

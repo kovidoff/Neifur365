@@ -10,10 +10,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.*
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +38,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import kotlin.math.roundToInt
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -73,6 +72,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splash = installSplashScreen()
+        splash.setKeepOnScreenCondition { container.onboardedState.value == null }
         enableEdgeToEdge(SystemBarStyle.dark(AColor.TRANSPARENT), SystemBarStyle.dark(AColor.TRANSPARENT))
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             window.isNavigationBarContrastEnforced = false
@@ -154,12 +155,17 @@ typealias OpenAnime = (stub: AnimeStub, origin: String) -> Unit
 private fun AppRoot() {
     val nav = rememberNavController()
     val container = LocalContext.current.container
-    // null while DataStore loads: the screen stays ink instead of flashing Home before the welcome flow.
-    val onboarded by container.prefs.onboarded.collectAsStateWithLifecycle(null)
+    val onboarded by container.onboardedState.collectAsStateWithLifecycle()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
     val open: OpenAnime = { stub, origin ->
-        if (nav.currentBackStackEntry?.arguments?.getString("id") != stub.id) {
+        val curId = nav.currentBackStackEntry?.arguments?.getString("id")
+        val curMal = curId?.removePrefix("mal:")?.toLongOrNull()?.takeIf { curId.startsWith("mal:") }
+            ?: curId?.toLongOrNull()?.let { container.a365.peekSeries(it)?.myAnimeListId }
+        val targetMal = stub.id.removePrefix("mal:").toLongOrNull()?.takeIf { stub.id.startsWith("mal:") }
+            ?: stub.malId.takeIf { it > 0L }
+        val sameTitle = curId == stub.id || (curMal != null && curMal > 0L && targetMal == curMal)
+        if (!sameTitle) {
             container.remember(stub)
             nav.navigate("detail/${stub.id}?origin=${Uri.encode(origin)}")
         }
@@ -182,44 +188,49 @@ private fun AppRoot() {
         nav.navigate("downloads") { launchSingleTop = true }
     }
 
-    var homeTop by remember { mutableIntStateOf(0) }
-    var catalogTop by remember { mutableIntStateOf(0) }
-    var listsTop by remember { mutableIntStateOf(0) }
-    var catalogFocusSearch by remember { mutableStateOf(false) }
+    var homeTop by rememberSaveable { mutableIntStateOf(0) }
+    var catalogTop by rememberSaveable { mutableIntStateOf(0) }
+    var listsTop by rememberSaveable { mutableIntStateOf(0) }
+    var settingsTop by rememberSaveable { mutableIntStateOf(0) }
+    var catalogFocusSearch by rememberSaveable { mutableStateOf(false) }
     var pendingCatalogQuery by remember { mutableStateOf<app.neifur.ui.screens.CatalogQuery?>(null) }
+    var activeTab by rememberSaveable { mutableStateOf("home") }
+    if (route != null && tabs.any { it.route == route }) {
+        activeTab = route
+    }
 
     SharedTransitionLayout {
         CompositionLocalProvider(LocalSharedScope provides this) {
             Box(Modifier.fillMaxSize().background(Nf.Ink)) {
                 NavHost(
                     nav, startDestination = "home",
-                    // Tabs glide sideways; push screens (Settings/Downloads/Schedule) slide with parallax;
-                    // title detail pages keep the screen beneath still so the shared poster lands pixel-exact.
+                    // Tabs glide sideways; push screens slide cleanly over opaque screens underneath;
+                    // detail overlays an opaque tab underneath so closing never dips to black.
                     enterTransition = {
                         val dir = tabDirection(initialState.destination.route, targetState.destination.route)
-                        if (dir != 0) slideInHorizontally(tween(360, easing = FluidEasing)) { dir * it / 7 } + fadeIn(tween(260, 50))
-                        else fadeIn(tween(340, easing = FluidEasing))
+                        if (dir != 0) slideInHorizontally(tween(280, easing = NfMotion.EaseStandard)) { dir * it / 8 } + fadeIn(tween(220, 30))
+                        else fadeIn(tween(240, easing = NfMotion.EaseStandard))
                     },
                     exitTransition = {
                         val dir = tabDirection(initialState.destination.route, targetState.destination.route)
                         when {
-                            dir != 0 -> slideOutHorizontally(tween(360, easing = FluidEasing)) { -dir * it / 7 } + fadeOut(tween(180))
-                            isPushScreen(targetState.destination.route) -> slideOutHorizontally(tween(380, easing = FluidEasing)) { -it / 7 } + fadeOut(tween(300, easing = FluidEasing))
-                            else -> fadeOut(tween(320, easing = FluidEasing))
+                            dir != 0 -> slideOutHorizontally(tween(280, easing = NfMotion.EaseStandard)) { -dir * it / 8 } + fadeOut(tween(160))
+                            isPushScreen(targetState.destination.route) -> slideOutHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { -it / 10 }
+                            else -> fadeOut(tween(1, delayMillis = 240))
                         }
                     },
                     popEnterTransition = {
                         val dir = tabDirection(initialState.destination.route, targetState.destination.route)
                         when {
-                            dir != 0 -> slideInHorizontally(tween(360, easing = FluidEasing)) { dir * it / 7 } + fadeIn(tween(260, 50))
-                            isPushScreen(initialState.destination.route) -> slideInHorizontally(tween(400, easing = FluidEasing)) { -it / 7 } + fadeIn(tween(340, easing = FluidEasing))
-                            else -> fadeIn(tween(380, easing = FluidEasing))
+                            dir != 0 -> slideInHorizontally(tween(280, easing = NfMotion.EaseStandard)) { dir * it / 8 } + fadeIn(tween(220, 30))
+                            isPushScreen(initialState.destination.route) -> slideInHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { -it / 10 }
+                            else -> EnterTransition.None
                         }
                     },
                     popExitTransition = {
                         val dir = tabDirection(initialState.destination.route, targetState.destination.route)
-                        if (dir != 0) slideOutHorizontally(tween(360, easing = FluidEasing)) { -dir * it / 7 } + fadeOut(tween(180))
-                        else fadeOut(tween(360, easing = FluidEasing))
+                        if (dir != 0) slideOutHorizontally(tween(280, easing = NfMotion.EaseStandard)) { -dir * it / 8 } + fadeOut(tween(160))
+                        else fadeOut(tween(230, easing = NfMotion.EaseStandard))
                     },
                 ) {
                     composable("home") {
@@ -266,6 +277,7 @@ private fun AppRoot() {
                                 pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreIds = setOf(gid))
                                 nav.openCatalogTab()
                             },
+                            scrollTopSignal = settingsTop,
                         )
                     }
                     composable(
@@ -302,7 +314,9 @@ private fun AppRoot() {
                         popEnterTransition = { pushPopEnter(initialState.destination.route) },
                         popExitTransition = { pushPopExit() },
                     ) {
-                        ScheduleScreen(open, onBack = { nav.popBackStack() })
+                        CompositionLocalProvider(LocalNavAnimScope provides this) {
+                            ScheduleScreen(open, onBack = { nav.popBackStack() })
+                        }
                     }
                     composable(
                         "detail/{id}?origin={origin}",
@@ -310,12 +324,12 @@ private fun AppRoot() {
                             navArgument("id") { type = NavType.StringType },
                             navArgument("origin") { type = NavType.StringType; defaultValue = "" },
                         ),
-                        enterTransition = { fadeIn(tween(340, easing = FluidEasing)) },
-                        exitTransition = { fadeOut(tween(320, easing = FluidEasing)) },
-                        popEnterTransition = { fadeIn(tween(380, easing = FluidEasing)) },
+                        enterTransition = { fadeIn(tween(240, easing = NfMotion.EaseStandard)) },
+                        exitTransition = { fadeOut(tween(1, delayMillis = 240)) },
+                        popEnterTransition = { EnterTransition.None },
                         popExitTransition = {
-                            scaleOut(tween(420, easing = FluidEasing), targetScale = 0.91f) +
-                                fadeOut(tween(360, easing = FluidEasing))
+                            scaleOut(tween(280, easing = NfMotion.EaseStandard), targetScale = 0.94f) +
+                                fadeOut(tween(230, easing = NfMotion.EaseStandard))
                         },
                     ) { e ->
                         CompositionLocalProvider(LocalNavAnimScope provides this) {
@@ -339,16 +353,17 @@ private fun AppRoot() {
 
                 AnimatedVisibility(
                     visible = route == null || tabs.any { it.route == route },
-                    enter = slideInVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
-                    exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(160)),
+                    enter = slideInVertically(tween(240, easing = NfMotion.EaseEmphasized)) { it } + fadeIn(tween(180)),
+                    exit = slideOutVertically(tween(180, easing = NfMotion.EaseStandard)) { it } + fadeOut(tween(140)),
                     modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
-                    BottomBar(route ?: "home") { target ->
+                    BottomBar(activeTab) { target ->
                         if (route == target) {
                             when (target) {
                                 "home" -> homeTop++
                                 "catalog" -> catalogTop++
                                 "library" -> listsTop++
+                                "settings" -> settingsTop++
                             }
                         } else {
                             nav.switchTab(target)
@@ -356,18 +371,16 @@ private fun AppRoot() {
                     }
                 }
 
-                // The welcome flow sits over the app, so Home is already loaded underneath when it lifts away.
+                // Shown only when onboarding is genuinely active; normal launches reveal Home immediately behind the system splash.
+                var showWelcome by rememberSaveable { mutableStateOf(false) }
+                if (onboarded == false) showWelcome = true
                 AnimatedVisibility(
-                    visible = onboarded != true,
-                    enter = fadeIn(tween(300)),
-                    exit = fadeOut(tween(520, easing = FastOutSlowInEasing)) + scaleOut(tween(620, easing = FastOutSlowInEasing), targetScale = 1.08f),
+                    visible = onboarded == false && showWelcome,
+                    enter = fadeIn(tween(240)),
+                    exit = fadeOut(tween(420, easing = NfMotion.EaseStandard)) + scaleOut(tween(480, easing = NfMotion.EaseEmphasized), targetScale = 1.06f),
                 ) {
-                    // Swallows touches on empty areas, so nothing reaches the app underneath while it is covered.
                     Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, indication = null) {}) {
-                        // Once shown, the welcome stays composed through its own exit fade instead of swapping to the placeholder.
-                        var welcomed by remember { mutableStateOf(false) }
-                        if (onboarded == false) welcomed = true
-                        if (welcomed) WelcomeScreen() else Box(Modifier.fillMaxSize().background(Nf.Ink))
+                        WelcomeScreen()
                     }
                 }
             }
@@ -403,18 +416,18 @@ private fun isPushScreen(route: String?): Boolean =
     route == "downloads" || route == "schedule" || route?.startsWith("settings/") == true
 
 private fun pushEnter(): EnterTransition =
-    slideInHorizontally(tween(380, easing = FluidEasing)) { it / 3 } + fadeIn(tween(280, easing = FluidEasing))
+    slideInHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { it / 4 } + fadeIn(tween(220, easing = NfMotion.EaseStandard))
 
 private fun pushExit(targetRoute: String?): ExitTransition =
-    if (isPushScreen(targetRoute)) slideOutHorizontally(tween(380, easing = FluidEasing)) { -it / 7 } + fadeOut(tween(300, easing = FluidEasing))
-    else fadeOut(tween(320, easing = FluidEasing))
+    if (isPushScreen(targetRoute)) slideOutHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { -it / 10 }
+    else fadeOut(tween(1, delayMillis = 240))
 
 private fun pushPopEnter(fromRoute: String?): EnterTransition =
-    if (isPushScreen(fromRoute)) slideInHorizontally(tween(400, easing = FluidEasing)) { -it / 7 } + fadeIn(tween(340, easing = FluidEasing))
-    else fadeIn(tween(380, easing = FluidEasing))
+    if (isPushScreen(fromRoute)) slideInHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { -it / 10 }
+    else EnterTransition.None
 
 private fun pushPopExit(): ExitTransition =
-    slideOutHorizontally(tween(400, easing = FluidEasing)) { it / 2 } + fadeOut(tween(300, 50, FluidEasing))
+    slideOutHorizontally(tween(280, easing = NfMotion.EaseEmphasized)) { it / 3 } + fadeOut(tween(200, 40, NfMotion.EaseStandard))
 
 /**
  * Fixed-width pill. The selected slot grows to fit its label (weights animate), and a single highlight slides
@@ -423,18 +436,18 @@ private fun pushPopExit(): ExitTransition =
 @Composable
 private fun BottomBar(current: String, onSelect: (String) -> Unit) {
     val sel = tabIndex(current).coerceAtLeast(0)
-    val view = LocalView.current
+    val haptics = rememberNfHaptics()
     val layout = rememberScreenLayout()
     val weights = tabs.indices.map { i ->
-        animateFloatAsState(if (i == sel) 2.1f else 1f, spring(dampingRatio = 0.82f, stiffness = 420f), label = "w$i").value
+        animateFloatAsState(if (i == sel) 2.1f else 1f, NfMotion.SpringGentle, label = "w$i").value
     }
-    val pos by animateFloatAsState(sel.toFloat(), spring(dampingRatio = 0.78f, stiffness = 380f), label = "pos")
+    val pos by animateFloatAsState(sel.toFloat(), NfMotion.SpringGentle, label = "pos")
     BoxWithConstraints(
         Modifier.navigationBarsPadding()
             .padding(start = layout.horizontalPadding, end = layout.horizontalPadding, bottom = 14.dp)
             .widthIn(max = 460.dp).fillMaxWidth().height(62.dp)
             .shadow(28.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
-            .clip(CircleShape).background(Color(0xF2151520)).border(1.dp, Color(0x14FFFFFF), CircleShape)
+            .clip(CircleShape).background(Nf.Glass).border(1.dp, Nf.GlassBorder, CircleShape)
             .padding(6.dp)
     ) {
         val total = constraints.maxWidth.toFloat()
@@ -454,12 +467,12 @@ private fun BottomBar(current: String, onSelect: (String) -> Unit) {
         Row(Modifier.fillMaxSize()) {
             tabs.forEachIndexed { i, tab ->
                 val selected = i == sel
-                val tint by animateColorAsState(if (selected) Nf.Violet else Nf.TextMute, tween(220), label = "tint")
-                val iconScale by animateFloatAsState(if (selected) 1f else 0.92f, spring(dampingRatio = 0.5f, stiffness = 500f), label = "is")
+                val tint by animateColorAsState(if (selected) Nf.Violet else Nf.TextMute, NfMotion.colorSpec(), label = "tint")
+                val iconScale by animateFloatAsState(if (selected) 1f else 0.92f, NfMotion.SpringSnappy, label = "is")
                 Row(
                     Modifier.weight(weights[i]).fillMaxHeight().clip(CircleShape)
                         .clickable(remember { MutableInteractionSource() }, indication = null) {
-                            if (!selected) view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                            if (!selected) haptics.tick()
                             onSelect(tab.route)
                         },
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
@@ -467,12 +480,12 @@ private fun BottomBar(current: String, onSelect: (String) -> Unit) {
                     Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale })
                     AnimatedVisibility(
                         selected,
-                        enter = expandHorizontally(spring(dampingRatio = 0.85f, stiffness = 420f)) + fadeIn(tween(200, 80)),
-                        exit = shrinkHorizontally(spring(dampingRatio = 0.9f, stiffness = 500f)) + fadeOut(tween(90)),
+                        enter = expandHorizontally(tween(240, easing = NfMotion.EaseEmphasized)) + fadeIn(tween(180, 60)),
+                        exit = shrinkHorizontally(tween(180, easing = NfMotion.EaseStandard)) + fadeOut(tween(100)),
                     ) {
                         Row {
                             Spacer(Modifier.width(8.dp))
-                            Text(tab.label, style = Type.Label, color = Nf.Text, maxLines = 1, softWrap = false)
+                            Text(tab.label, style = Type.Label, color = Nf.Text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

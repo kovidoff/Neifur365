@@ -23,14 +23,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
@@ -56,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -74,8 +70,8 @@ import app.neifur.data.a365.Series
 import app.neifur.nfViewModel
 import app.neifur.ui.Nf
 import app.neifur.ui.PosterImage
+import app.neifur.ui.ScoreBadge
 import app.neifur.ui.Type
-import app.neifur.ui.formatScore
 import app.neifur.ui.pressable
 import app.neifur.ui.shimmer
 import kotlinx.coroutines.delay
@@ -141,7 +137,7 @@ fun WelcomeScreen() {
                 AnimatedVisibility(pager.currentPage < PAGES - 1, enter = fadeIn(), exit = fadeOut()) {
                     Text(
                         "Пропустить", style = Type.Label, color = Nf.TextDim,
-                        modifier = Modifier.clip(CircleShape).clickable { scope.launch { pager.animateScrollToPage(PAGES - 1) } }
+                        modifier = Modifier.clip(CircleShape).pressable(0.94f) { scope.launch { pager.animateScrollToPage(PAGES - 1) } }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
@@ -339,13 +335,7 @@ private fun DeckCard(a: Series, k: Int, t: Animatable<Float, *>, wave: State<Flo
             Text("СЕЙЧАС ВЫХОДИТ", style = Type.Overline.copy(fontSize = 9.5.sp), color = Nf.Mint)
             Text(a.title, style = Type.Title.copy(fontSize = 15.sp), color = Nf.Text, maxLines = 2, modifier = Modifier.padding(top = 3.dp))
         }
-        formatScore(a.score)?.let {
-            Text(
-                "★ $it", style = Type.Caption, color = Nf.Text,
-                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp).clip(RoundedCornerShape(9.dp))
-                    .background(Color(0xB8090910)).padding(horizontal = 7.dp, vertical = 3.dp),
-            )
-        }
+        ScoreBadge(a.score, Modifier.align(Alignment.TopEnd).padding(10.dp))
         Box(Modifier.fillMaxSize().border(1.dp, Color(0x1FFFFFFF), shape))
     }
 }
@@ -363,7 +353,7 @@ private val kindOptions = listOf(
 private fun KindPage(vm: WelcomeVm, visible: Boolean) {
     val kind by vm.kind.collectAsStateWithLifecycle("VoiceRu")
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        StudioMarquee(kind, Modifier.weight(1f).fillMaxWidth())
+        StudioMarquee(kind, active = visible, Modifier.weight(1f).fillMaxWidth())
         Column(Modifier.widthIn(max = 540.dp).fillMaxWidth().padding(horizontal = 24.dp)) {
             Text("Как вы смотрите?", style = Type.Hero, color = Nf.Text)
             Text(
@@ -432,7 +422,7 @@ private val chipRows: List<Triple<List<Pair<String, ChipKind>>, Float, Boolean>>
  * melts into the background on every edge through an alpha mask, whatever colour is behind it.
  */
 @Composable
-private fun StudioMarquee(chosen: String, modifier: Modifier) {
+private fun StudioMarquee(chosen: String, active: Boolean, modifier: Modifier) {
     // How lit each kind is: 1 for the chosen way of watching, low for the others. Read only while drawing.
     val lit = ChipKind.entries.associateWith { k ->
         animateFloatAsState(
@@ -450,20 +440,20 @@ private fun StudioMarquee(chosen: String, modifier: Modifier) {
             },
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
     ) {
-        chipRows.forEach { (chips, speed, reverse) -> MarqueeRow(chips, speed, reverse, lit) }
+        chipRows.forEach { (chips, speed, reverse) -> MarqueeRow(chips, speed, reverse, lit, active) }
     }
 }
 
 @Composable
-private fun MarqueeRow(chips: List<Pair<String, ChipKind>>, dpPerSecond: Float, reverse: Boolean, lit: Map<ChipKind, State<Float>>) {
+private fun MarqueeRow(chips: List<Pair<String, ChipKind>>, dpPerSecond: Float, reverse: Boolean, lit: Map<ChipKind, State<Float>>, active: Boolean) {
     var width by remember { mutableIntStateOf(0) }
     val offset = remember { mutableFloatStateOf(0f) }
     val gap = with(LocalDensity.current) { 10.dp.toPx() }
     val speed = with(LocalDensity.current) { dpPerSecond.dp.toPx() }
     // Two copies of the chips side by side: one period is half the row plus one gap.
     val period = (width + gap) / 2f
-    LaunchedEffect(period) {
-        if (period <= 0f) return@LaunchedEffect
+    LaunchedEffect(period, active) {
+        if (!active || period <= 0f) return@LaunchedEffect
         var last = withFrameNanos { it }
         while (true) withFrameNanos { now ->
             offset.floatValue = (offset.floatValue + (now - last) / 1e9f * speed) % period

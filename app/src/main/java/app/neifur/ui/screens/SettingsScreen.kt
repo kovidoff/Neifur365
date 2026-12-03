@@ -298,8 +298,11 @@ class SettingsVm(private val c: Container) : ViewModel() {
 fun SettingsScreen(
     onOpenSection: (SettingsSection) -> Unit,
     onOpenGenre: (Int) -> Unit = {},
+    scrollTopSignal: Int = 0,
 ) {
     val vm = nfViewModel { SettingsVm(it) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(scrollTopSignal) { if (scrollTopSignal > 0) listState.animateScrollToItem(0) }
     val ctx = LocalContext.current
     val acc by vm.account.collectAsStateWithLifecycle()
     val quality by vm.quality.collectAsStateWithLifecycle()
@@ -333,6 +336,7 @@ fun SettingsScreen(
     Box(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 720.dp).fillMaxSize(),
+            state = listState,
             contentPadding = PaddingValues(bottom = 128.dp),
         ) {
         item(key = "header") {

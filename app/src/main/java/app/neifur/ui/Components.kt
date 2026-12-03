@@ -2,19 +2,16 @@
 
 package app.neifur.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,33 +22,46 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -64,19 +74,23 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.neifur.AnimeStub
 import app.neifur.core.normalizePosterDiskKey
 import app.neifur.data.a365.ListStatus
+import app.neifur.data.shikimori.kindLabel
 import app.neifur.ui.screens.statusColor
 import app.neifur.ui.screens.statusIcon
-import app.neifur.data.shikimori.kindLabel
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 val LocalSharedScope = compositionLocalOf<SharedTransitionScope?> { null }
@@ -84,11 +98,7 @@ val LocalNavAnimScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
 val PosterShape = RoundedCornerShape(18.dp)
 
-/**
- * Responsive start under the finger with a long, velvety settle at the tail. Unlike a stiff spring,
- * it doesn't eat 75% of the travel in the first few frames of a quick HyperOS back swipe.
- */
-val FluidEasing = CubicBezierEasing(0.22f, 0.68f, 0.18f, 1.0f)
+val FluidEasing = NfMotion.EaseFluid
 
 /** Shared-element hook for posters; a no-op outside a navigation transition. */
 @Composable
@@ -98,7 +108,7 @@ fun Modifier.sharedPoster(key: String, shape: Shape = PosterShape): Modifier {
     return with(shared) {
         this@sharedPoster.sharedElement(
             rememberSharedContentState(key), anim,
-            boundsTransform = { _, _ -> tween(420, easing = FluidEasing) },
+            boundsTransform = { _, _ -> tween(320, easing = NfMotion.EaseEmphasized) },
             clipInOverlayDuringTransition = OverlayClip(shape),
         )
     }
@@ -109,6 +119,7 @@ fun Modifier.sharedPoster(key: String, shape: Shape = PosterShape): Modifier {
 fun Modifier.pressable(
     scale: Float = 0.96f,
     enabled: Boolean = true,
+    dimDisabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier {
@@ -118,32 +129,35 @@ fun Modifier.pressable(
         val pressed by source.collectIsPressedAsState()
         val haptic = LocalHapticFeedback.current
         val s by animateFloatAsState(
-            if (pressed) scale else 1f,
-            spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow), label = "press",
+            if (pressed && enabled) scale else 1f,
+            NfMotion.SpringPress, label = "press",
         )
         Modifier
             .graphicsLayer { scaleX = s; scaleY = s }
+            .then(if (!enabled && dimDisabled) Modifier.alpha(0.45f) else Modifier)
             .then(upstream)
             .then(
                 if (onLongClick != null) Modifier.combinedClickable(
-                    interactionSource = source, indication = null, enabled = enabled,
+                    interactionSource = source, indication = null, enabled = enabled, role = Role.Button,
                     onClick = onClick,
                     onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onLongClick() },
-                ) else Modifier.clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick)
+                ) else Modifier.clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             )
     }
 }
 
-/** Loading placeholder. The sweep is read only while drawing, so a screen full of skeletons never recomposes. */
+/** Loading placeholder synced to the global shimmer phase and scaled to container width. */
 fun Modifier.shimmer(): Modifier = composed {
-    val t = rememberInfiniteTransition(label = "shimmer")
-    val x = t.animateFloat(0f, 1f, infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart), label = "x")
+    val phase = LocalShimmerPhase.current
     drawBehind {
-        val p = x.value
+        val p = phase.value
+        val band = (size.width * 0.75f).coerceAtLeast(160f)
+        val startX = -band + (size.width + 2f * band) * p
         drawRect(
             Brush.linearGradient(
                 listOf(Nf.Surface, Nf.SurfaceHi, Nf.Surface),
-                start = Offset(-600f + 1800f * p, 0f), end = Offset(1800f * p, 400f),
+                start = Offset(startX, 0f),
+                end = Offset(startX + band, size.height.coerceAtLeast(1f) * 0.35f),
             )
         )
     }
@@ -174,7 +188,7 @@ fun formatScore(score: Double?): String? = score?.takeIf { it > 0 }?.let { Strin
 fun ScoreBadge(score: Double?, modifier: Modifier = Modifier) {
     val text = formatScore(score) ?: return
     Row(
-        modifier.clip(RoundedCornerShape(9.dp)).background(Color(0xB8090910)).padding(horizontal = 6.dp, vertical = 3.dp),
+        modifier.clip(RoundedCornerShape(9.dp)).background(Nf.ScrimBadge).padding(horizontal = 6.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Rounded.Star, null, tint = Nf.Amber, modifier = Modifier.size(11.dp))
@@ -209,7 +223,7 @@ fun PosterCard(
 @Composable
 fun ListMark(status: ListStatus, modifier: Modifier = Modifier) {
     Box(
-        modifier.size(22.dp).clip(CircleShape).background(Color(0xD9090910)),
+        modifier.size(22.dp).clip(CircleShape).background(Nf.ScrimChip),
         contentAlignment = Alignment.Center,
     ) { Icon(statusIcon(status), status.title, tint = statusColor(status), modifier = Modifier.size(14.dp)) }
 }
@@ -289,6 +303,154 @@ fun EmptyState(
 }
 
 @Composable
-fun ScrimBox(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Box(modifier.fillMaxSize().background(Nf.Ink)) { content() }
+fun bottomBarContentPadding(extra: Dp = 92.dp): Dp =
+    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + extra
+
+@Composable
+fun navBarBottomPadding(extra: Dp = 24.dp): Dp =
+    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + extra
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NfBottomSheet(
+    onDismissRequest: () -> Unit,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    containerColor: Color = Nf.Surface,
+    content: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val dismiss: () -> Unit = {
+        scope.launch { sheetState.hide() }.invokeOnCompletion {
+            if (!sheetState.isVisible) onDismissRequest()
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        containerColor = containerColor,
+        contentColor = Nf.Text,
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(40.dp, 4.dp).clip(CircleShape).background(Nf.Line))
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            content(dismiss)
+        }
+    }
+}
+
+@Composable
+fun NfTopBar(
+    title: String,
+    subtitle: String? = null,
+    onBack: () -> Unit,
+    horizontalPadding: Dp = rememberScreenLayout().horizontalPadding,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = horizontalPadding, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).background(Nf.Surface).border(1.dp, Nf.Line, CircleShape)
+                .pressable(0.92f, onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = Nf.Text, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.Display, color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, style = Type.Caption, color = Nf.TextMute, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
+        }
+    }
+}
+
+@Composable
+fun NfDialog(
+    title: String,
+    message: String,
+    confirmText: String,
+    dismissText: String = "Отмена",
+    destructive: Boolean = false,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier.padding(horizontal = 24.dp).widthIn(max = 420.dp).fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp)).background(Nf.Surface).border(1.dp, Nf.Line, RoundedCornerShape(22.dp))
+                .padding(22.dp),
+        ) {
+            Text(title, style = Type.Title, color = Nf.Text)
+            Spacer(Modifier.height(8.dp))
+            Text(message, style = Type.Body, color = Nf.TextDim)
+            Spacer(Modifier.height(20.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                Box(
+                    Modifier.clip(CircleShape).background(Nf.SurfaceHi).border(1.dp, Nf.Line, CircleShape)
+                        .pressable(0.95f, onClick = onDismiss)
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                ) {
+                    Text(dismissText, style = Type.Label, color = Nf.TextDim)
+                }
+                val confirmBg = if (destructive) Nf.Red else Nf.Violet
+                Box(
+                    Modifier.clip(CircleShape).background(confirmBg)
+                        .pressable(0.95f, onClick = onConfirm)
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                ) {
+                    Text(confirmText, style = Type.Label, color = Nf.Ink)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NfToast(
+    message: String?,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    isError: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = message != null,
+        enter = fadeIn(tween(NfMotion.Fast)) + slideInVertically(tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized)) { it / 2 },
+        exit = fadeOut(tween(NfMotion.Fast)) + slideOutVertically(tween(NfMotion.Fast)) { it / 2 },
+        modifier = modifier,
+    ) {
+        val last = remember { androidx.compose.runtime.mutableStateOf("") }
+        if (message != null) last.value = message
+        val borderTint = if (isError) Nf.Red.copy(alpha = 0.5f) else Nf.Line
+        Row(
+            Modifier.clip(RoundedCornerShape(16.dp)).background(Nf.SurfaceHi).border(1.dp, borderTint, RoundedCornerShape(16.dp))
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                null,
+                tint = if (isError) Nf.Red else Nf.Mint,
+                modifier = Modifier.size(17.dp),
+            )
+            Text(last.value, style = Type.Label, color = Nf.Text, modifier = Modifier.weight(1f, fill = false))
+            if (actionLabel != null && onAction != null) {
+                Text(
+                    actionLabel,
+                    style = Type.Label,
+                    color = Nf.Violet,
+                    modifier = Modifier.clip(CircleShape).pressable(0.94f, onClick = onAction).padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
 }

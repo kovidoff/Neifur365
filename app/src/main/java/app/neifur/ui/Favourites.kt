@@ -32,13 +32,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.neifur.container
 import kotlinx.coroutines.launch
 
 /** The colour of everything "favourite studio": a warm gold that stands apart from the kind colours. */
-val FavouriteTint = Color(0xFFFFC56B)
+val FavouriteTint = Nf.Amber
 
 /** The viewer's starred studios (pick keys) and a way to star or unstar one. */
 class FavouriteStudios(val keys: Set<String>, val names: List<String>, val toggle: (key: String, name: String) -> Unit) {
@@ -93,7 +92,7 @@ fun ListOverline(text: String, color: Color, star: Boolean = false, modifier: Mo
             Icon(Icons.Rounded.Star, null, tint = color, modifier = Modifier.size(13.dp))
             Spacer(Modifier.width(5.dp))
         }
-        Text(text.uppercase(), style = Type.Overline.copy(fontSize = 10.5.sp), color = color)
+        Text(text.uppercase(), style = Type.Overline, color = color)
     }
 }
 

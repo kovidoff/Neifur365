@@ -323,7 +323,7 @@ fun HomeScreen(
         quick = Triple(stub, series, fromHistory)
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().background(Nf.Ink)) {
         when (val f = feed) {
             // Nothing to show at all: the full message. With downloaded episodes or watch history, keep them reachable.
             is Load.Error -> if (cont.isEmpty() && offlineGroups.isEmpty()) EmptyState(
