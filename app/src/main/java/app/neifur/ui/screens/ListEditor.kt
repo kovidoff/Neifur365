@@ -43,6 +43,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -117,17 +119,7 @@ fun ListEditor(
     val scrollState = rememberScrollState()
     val noteBringIntoView = remember { BringIntoViewRequester() }
     val epBringIntoView = remember { BringIntoViewRequester() }
-    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-
-    LaunchedEffect(commentFocused, imeBottom) {
-        if (commentFocused && imeBottom > 0) noteBringIntoView.bringIntoView()
-    }
-    LaunchedEffect(commentFocused, commentDraft, imeBottom) {
-        if (commentFocused && imeBottom > 0) noteBringIntoView.bringIntoView()
-    }
-    LaunchedEffect(editingEp, imeBottom) {
-        if (editingEp && imeBottom > 0) epBringIntoView.bringIntoView()
-    }
+    val noteFocus = remember { FocusRequester() }
 
     LaunchedEffect(watched) {
         if (!pendingWatchedFlush) {
@@ -185,16 +177,36 @@ fun ListEditor(
     ModalBottomSheet(
         onDismissRequest = dismiss,
         sheetState = sheetState,
+        modifier = Modifier.statusBarsPadding(),
         containerColor = Nf.Surface,
         contentColor = Nf.Text,
         dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(40.dp, 4.dp).clip(CircleShape).background(Nf.Line)) },
     ) {
+        // Read IME insets inside the ModalBottomSheet Dialog window (outside it reads the host Activity and stays 0).
+        val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+        LaunchedEffect(commentFocused, imeBottom) {
+            if (commentFocused && imeBottom > 0) {
+                noteBringIntoView.bringIntoView()
+                delay(120L)
+                noteBringIntoView.bringIntoView()
+            }
+        }
+        LaunchedEffect(commentFocused, commentDraft, imeBottom) {
+            if (commentFocused && imeBottom > 0) noteBringIntoView.bringIntoView()
+        }
+        LaunchedEffect(editingEp, imeBottom) {
+            if (editingEp && imeBottom > 0) {
+                epBringIntoView.bringIntoView()
+                delay(120L)
+                epBringIntoView.bringIntoView()
+            }
+        }
+
         Column(
             Modifier
                 .fillMaxWidth()
-                .imePadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .verticalScroll(scrollState)
-                .navigationBarsPadding()
                 .padding(bottom = 18.dp),
         ) {
             Column(Modifier.padding(horizontal = 22.dp)) {
@@ -364,6 +376,7 @@ fun ListEditor(
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Nf.Ink)
                                 .border(1.dp, noteBorder, RoundedCornerShape(16.dp))
+                                .clickable { noteFocus.requestFocus() }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                         ) {
                             if (commentDraft.isEmpty()) {
@@ -379,13 +392,14 @@ fun ListEditor(
                                 keyboardActions = KeyboardActions(onDone = { commitNow() }),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusRequester(noteFocus)
                                     .onFocusChanged { st ->
                                         if (commentFocused && !st.isFocused && commentDraft.trim() != savedComment) commitNow()
                                         commentFocused = st.isFocused
                                     },
                             )
                         }
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(16.dp))
                     }
 
                     Row(
