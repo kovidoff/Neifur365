@@ -4,13 +4,21 @@ package app.neifur.ui.screens
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bookmark
@@ -23,7 +31,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
@@ -39,13 +46,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.neifur.AnimeStub
 import app.neifur.container
-import app.neifur.stub
 import app.neifur.core.userMessage
 import app.neifur.data.a365.AccountState
 import app.neifur.data.a365.ListRecord
 import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.Series
 import app.neifur.data.shikimori.kindLabel
+import app.neifur.stub
 import app.neifur.ui.*
 import kotlinx.coroutines.launch
 
@@ -87,10 +94,10 @@ fun QuickAnimeSheet(
 ) {
     val ctx = LocalContext.current
     val c = ctx.container
-    val scope = rememberCoroutineScope()
+    val haptics = rememberNfHaptics()
     val account by c.account.state.collectAsStateWithLifecycle()
     val lists by c.lists.state.collectAsStateWithLifecycle()
-    val favorites by c.prefs.favorites.collectAsStateWithLifecycle(emptyList())
+    val favorites by c.favoritesState.collectAsStateWithLifecycle()
     val signedIn = account is AccountState.SignedIn
     val directSeriesId = stub.id.toLongOrNull()?.takeIf { it > 0L }
     val resolvedMalId = remember(stub.id, stub.malId, series) {
@@ -99,19 +106,24 @@ fun QuickAnimeSheet(
             ?: if (stub.id.startsWith("mal:")) stub.id.removePrefix("mal:").toLongOrNull()
             else stub.id.toLongOrNull()?.takeIf { it < 0L }?.let { -it }
     }
-    var resolvedSeries by remember(stub.id, series) { mutableStateOf(series?.takeIf { it.id > 0L }) }
+    val listedByMal = remember(lists.titles, resolvedMalId) {
+        resolvedMalId?.let { mid -> lists.titles.values.firstOrNull { it.series?.myAnimeListId == mid } }
+    }
+    val preResolvedSid = directSeriesId ?: listedByMal?.entry?.seriesId?.takeIf { it > 0L }
+    var resolvedSeries by remember(stub.id, series) {
+        mutableStateOf(series?.takeIf { it.id > 0L } ?: resolvedMalId?.let { c.a365.peekByMal(it) })
+    }
     var resolving by remember(stub.id, series) { mutableStateOf(false) }
-    LaunchedEffect(stub.id, directSeriesId, resolvedMalId) {
-        if (directSeriesId == null && resolvedSeries == null && resolvedMalId != null && resolvedMalId > 0L) {
+    LaunchedEffect(stub.id, preResolvedSid, resolvedMalId) {
+        if (preResolvedSid == null && resolvedSeries == null && resolvedMalId != null && resolvedMalId > 0L) {
             resolving = true
             resolvedSeries = runCatching { c.a365.byMyAnimeList(resolvedMalId) }.getOrNull()
             resolving = false
         }
     }
     val activeSeries = resolvedSeries ?: series?.takeIf { it.id > 0L }
-    val seriesId = directSeriesId ?: activeSeries?.id?.takeIf { it > 0L }
-    val listed = seriesId?.let { lists.titles[it] }
-        ?: resolvedMalId?.let { mid -> lists.titles.values.firstOrNull { it.series?.myAnimeListId == mid } }
+    val seriesId = preResolvedSid ?: activeSeries?.id?.takeIf { it > 0L }
+    val listed = seriesId?.let { lists.titles[it] } ?: listedByMal
     val currentStatus = listed?.status
     val currentWatched = listed?.entry?.watched ?: 0
     val currentScore = listed?.entry?.score
@@ -121,195 +133,190 @@ fun QuickAnimeSheet(
     val isFav = remember(favorites, activeStub.id, stub.id) { favorites.any { it.id == activeStub.id || it.id == stub.id } }
 
     var openFullEditor by remember { mutableStateOf(false) }
-
-    if (openFullEditor && seriesId != null) {
-        ListEditor(
-            title = activeStub.title,
-            record = listed?.let { ListRecord(it.status, it.entry.watched, it.entry.score, it.entry.comment) } ?: ListRecord(null, 0, null),
-            total = total,
-            aired = listed?.aired,
-            isMovie = isMovie,
-            airing = (activeSeries ?: listed?.series)?.airing == true,
-            onDismiss = { openFullEditor = false; onDismiss() },
-            onChange = { st, w, sc ->
-                c.scope.launch {
-                    c.lists.set(seriesId, st, w, sc, series = activeSeries ?: listed?.series, title = activeStub.title)
-                        .onFailure { onNotice(it.userMessage()) }
-                }
-            },
-        )
-        return
-    }
-
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Nf.Surface,
-        contentColor = Nf.Text,
-        dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(40.dp, 4.dp).clip(CircleShape).background(Nf.Line)) },
-    ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 18.dp)) {
-            // Preview header: poster + title + meta + current list pill
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PosterImage(stub.poster, Modifier.width(54.dp).aspectRatio(0.7f).clip(RoundedCornerShape(12.dp)))
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(stub.title, style = Type.Title.copy(fontSize = 16.sp), color = Nf.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        formatScore(stub.score)?.let { s ->
-                            Icon(Icons.Rounded.Star, null, tint = Nf.Amber, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text(s, style = Type.Label, color = Nf.Text)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        val meta = listOfNotNull(stub.year?.toString(), kindLabel(stub.kind).takeIf { it.isNotBlank() }).joinToString(" · ")
-                        if (meta.isNotBlank()) Text(meta, style = Type.Caption, color = Nf.TextMute, maxLines = 1)
-                    }
-                    if (currentStatus != null) {
-                        val sc = statusColor(currentStatus)
-                        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(sc))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "В списке «${currentStatus.title}»",
-                                style = Type.Caption, color = sc, maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
 
-            // One-tap list status picker (for signed-in Anime 365 titles)
-            if (signedIn && resolving) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Nf.Ink)
-                        .border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+    NfBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) { dismiss ->
+        AnimatedContent(
+            targetState = openFullEditor && seriesId != null,
+            transitionSpec = {
+                val dir = if (targetState) 1 else -1
+                (slideInHorizontally(tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized)) { dir * it / 4 } + fadeIn(tween(NfMotion.Fast))) togetherWith
+                    (slideOutHorizontally(tween(NfMotion.Fast)) { -dir * it / 4 } + fadeOut(tween(120)))
+            },
+            label = "quick-editor",
+        ) { full ->
+            if (full && seriesId != null) {
+                ListEditorContent(
+                    title = activeStub.title,
+                    record = listed?.let { ListRecord(it.status, it.entry.watched, it.entry.score, it.entry.comment) } ?: ListRecord(null, 0, null),
+                    total = total,
+                    aired = listed?.aired,
+                    isMovie = isMovie,
+                    airing = (activeSeries ?: listed?.series)?.airing == true,
+                    onDismissAnimated = dismiss,
+                    onChange = { st, w, sc ->
+                        c.scope.launch {
+                            c.lists.set(seriesId, st, w, sc, series = activeSeries ?: listed?.series, title = activeStub.title)
+                                .onFailure { onNotice(it.userMessage()) }
+                        }
+                    },
+                )
+            } else {
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                        .animateContentSize(NfMotion.sizeSpec())
+                        .padding(bottom = 18.dp),
                 ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Nf.Violet)
-                    Spacer(Modifier.width(10.dp))
-                    Text("Ищем тайтл на Anime 365…", style = Type.Label, color = Nf.TextDim)
-                }
-            } else if (signedIn && seriesId != null) {
-                Column(Modifier.padding(horizontal = 16.dp).padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ListOrder.chunked(2).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { st ->
-                                val on = st == currentStatus
-                                val tint = statusColor(st)
-                                val bg by animateColorAsState(if (on) tint.copy(alpha = 0.2f) else Nf.Ink, label = "qs-bg")
-                                val br by animateColorAsState(if (on) tint.copy(alpha = 0.6f) else Nf.Line, label = "qs-br")
-                                Row(
-                                    Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(14.dp)).background(bg)
-                                        .border(1.dp, br, RoundedCornerShape(14.dp))
-                                        .pressable(0.96f) {
-                                            if (on) {
-                                                onDismiss()
-                                            } else {
-                                                val w = quickWatchedFor(st, currentWatched, total, listed?.aired, isMovie)
-                                                onDismiss()
-                                                onNotice("В «${st.title}» · ${activeStub.title}")
-                                                c.scope.launch {
-                                                    c.lists.set(seriesId, st, w, currentScore, series = activeSeries ?: listed?.series, title = activeStub.title)
-                                                        .onFailure { onNotice(it.userMessage()) }
-                                                }
-                                            }
-                                        }
-                                        .padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(statusIcon(st), null, tint = if (on) tint else Nf.TextDim, modifier = Modifier.size(18.dp))
+                    // Preview header: poster + title + meta + current list pill
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PosterImage(stub.poster, Modifier.width(54.dp).aspectRatio(0.7f).clip(RoundedCornerShape(12.dp)))
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(stub.title, style = Type.Title.copy(fontSize = 16.sp), color = Nf.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                formatScore(stub.score)?.let { s ->
+                                    Icon(Icons.Rounded.Star, null, tint = Nf.Amber, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(s, style = Type.Label, color = Nf.Text)
                                     Spacer(Modifier.width(8.dp))
-                                    Text(st.title, style = Type.Label, color = if (on) Nf.Text else Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                val meta = listOfNotNull(stub.year?.toString(), kindLabel(stub.kind).takeIf { it.isNotBlank() }).joinToString(" · ")
+                                if (meta.isNotBlank()) Text(meta, style = Type.Caption, color = Nf.TextMute, maxLines = 1)
+                            }
+                            if (currentStatus != null) {
+                                val sc = statusColor(currentStatus)
+                                Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(7.dp).clip(CircleShape).background(sc))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "В списке «${currentStatus.title}»",
+                                        style = Type.Caption, color = sc, maxLines = 1,
+                                    )
                                 }
                             }
-                            if (row.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
 
-                    if (currentStatus != null) {
-                        Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                Modifier.weight(1f).height(42.dp).clip(RoundedCornerShape(14.dp)).background(Nf.SurfaceHi)
-                                    .border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
-                                    .pressable(0.96f) { openFullEditor = true }.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(Icons.Rounded.Tune, null, tint = Nf.Violet, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Серии и оценка", style = Type.Label, color = Nf.Text, maxLines = 1)
-                            }
-                            Row(
-                                Modifier.weight(1f).height(42.dp).clip(RoundedCornerShape(14.dp)).background(Nf.Red.copy(alpha = 0.12f))
-                                    .border(1.dp, Nf.Red.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
-                                    .pressable(0.96f) {
-                                        onDismiss()
-                                        onNotice("Убрано из списка · ${activeStub.title}")
-                                        c.scope.launch {
-                                            c.lists.set(seriesId, null, 0, null)
-                                                .onFailure { onNotice(it.userMessage()) }
-                                        }
-                                    }.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(Icons.Rounded.DeleteOutline, null, tint = Nf.Red, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Убрать", style = Type.Label, color = Nf.Red, maxLines = 1)
-                            }
+                    // One-tap list status picker (for signed-in Anime 365 titles)
+                    if (signedIn && resolving) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 14.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Nf.Ink)
+                                .border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Nf.Violet)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Ищем тайтл на Anime 365…", style = Type.Label, color = Nf.TextDim)
                         }
-                    }
-                }
-            } else if (signedIn && resolvedMalId != null) {
-                Text(
-                    "Нет в каталоге Anime 365",
-                    style = Type.Caption,
-                    color = Nf.TextMute,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                )
-            } else if (!signedIn) {
-                Box(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp)) {
-                    QuickActionRow(
-                        icon = if (isFav) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                        tint = if (isFav) Nf.Violet else Nf.TextDim,
-                        title = if (isFav) "Убрать из избранного" else "В избранное на телефоне",
-                    ) {
-                        onDismiss()
-                        onNotice(if (isFav) "Убрано из избранного" else "Добавлено в избранное")
-                        c.scope.launch { c.prefs.toggleFavorite(activeStub.saved()) }
-                    }
-                }
-            }
+                    } else if (signedIn && seriesId != null) {
+                        Column(Modifier.padding(horizontal = 16.dp).padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatusTileGrid(selected = currentStatus) { st ->
+                                haptics.tick()
+                                if (st == currentStatus) {
+                                    dismiss()
+                                } else {
+                                    val w = quickWatchedFor(st, currentWatched, total, listed?.aired, isMovie)
+                                    dismiss()
+                                    onNotice("В «${st.title}» · ${activeStub.title}")
+                                    c.scope.launch {
+                                        c.lists.set(seriesId, st, w, currentScore, series = activeSeries ?: listed?.series, title = activeStub.title)
+                                            .onFailure { onNotice(it.userMessage()) }
+                                    }
+                                }
+                            }
 
-            // Secondary quick actions
-            Column(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (onForgetHistory != null) {
-                    QuickActionRow(Icons.Rounded.HistoryToggleOff, Nf.Amber, "Убрать из истории просмотра") {
-                        onDismiss()
-                        onForgetHistory()
-                        onNotice("Убрано из «Продолжить просмотр»")
-                    }
-                }
-                if (seriesId != null) {
-                    QuickActionRow(Icons.Rounded.Share, Nf.TextDim, "Поделиться ссылкой") {
-                        onDismiss()
-                        c.scope.launch {
-                            val base = runCatching { c.a365.baseUrl() }.getOrDefault("https://smotret-anime.org")
-                            shareTitle(ctx, activeStub.title, "$base/catalog/$seriesId")
+                            if (currentStatus != null) {
+                                Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(14.dp)).background(Nf.SurfaceHi)
+                                            .border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
+                                            .pressable(0.96f) {
+                                                haptics.tick()
+                                                openFullEditor = true
+                                            }.padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(Icons.Rounded.Tune, null, tint = Nf.Violet, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Серии и оценка", style = Type.Label, color = Nf.Text, maxLines = 1)
+                                    }
+                                    Row(
+                                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(14.dp)).background(Nf.Red.copy(alpha = 0.12f))
+                                            .border(1.dp, Nf.Red.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                                            .pressable(0.96f) {
+                                                haptics.confirm()
+                                                dismiss()
+                                                onNotice("Убрано из списка · ${activeStub.title}")
+                                                c.scope.launch {
+                                                    c.lists.set(seriesId, null, 0, null)
+                                                        .onFailure { onNotice(it.userMessage()) }
+                                                }
+                                            }.padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, null, tint = Nf.Red, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Убрать", style = Type.Label, color = Nf.Red, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (signedIn && resolvedMalId != null) {
+                        Text(
+                            "Нет в каталоге Anime 365",
+                            style = Type.Caption,
+                            color = Nf.TextMute,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                        )
+                    } else if (!signedIn) {
+                        Box(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp)) {
+                            QuickActionRow(
+                                icon = if (isFav) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                tint = if (isFav) Nf.Violet else Nf.TextDim,
+                                title = if (isFav) "Убрать из избранного" else "В избранное на телефоне",
+                            ) {
+                                haptics.confirm()
+                                dismiss()
+                                onNotice(if (isFav) "Убрано из избранного" else "Добавлено в избранное")
+                                c.scope.launch { c.prefs.toggleFavorite(activeStub.saved()) }
+                            }
                         }
                     }
-                }
-                QuickActionRow(Icons.AutoMirrored.Rounded.OpenInNew, Nf.TextDim, "Открыть страницу аниме") {
-                    onDismiss()
-                    onOpen()
+
+                    // Secondary quick actions
+                    Column(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (onForgetHistory != null) {
+                            QuickActionRow(Icons.Rounded.HistoryToggleOff, Nf.Amber, "Убрать из истории просмотра") {
+                                haptics.confirm()
+                                dismiss()
+                                onForgetHistory()
+                                onNotice("Убрано из «Продолжить просмотр»")
+                            }
+                        }
+                        if (seriesId != null) {
+                            QuickActionRow(Icons.Rounded.Share, Nf.TextDim, "Поделиться ссылкой") {
+                                haptics.tick()
+                                dismiss()
+                                c.scope.launch {
+                                    val base = runCatching { c.a365.baseUrl() }.getOrDefault("https://anime365.ru")
+                                    shareTitle(ctx, activeStub.title, "$base/catalog/$seriesId")
+                                }
+                            }
+                        }
+                        QuickActionRow(Icons.AutoMirrored.Rounded.OpenInNew, Nf.TextDim, "Открыть страницу аниме") {
+                            haptics.tick()
+                            dismiss()
+                            onOpen()
+                        }
+                    }
                 }
             }
         }
@@ -319,7 +326,7 @@ fun QuickAnimeSheet(
 @Composable
 private fun QuickActionRow(icon: ImageVector, tint: Color, title: String, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).pressable(0.98f, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

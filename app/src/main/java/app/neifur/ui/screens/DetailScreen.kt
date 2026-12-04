@@ -4,6 +4,7 @@ package app.neifur.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -36,11 +37,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -49,7 +51,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,9 +66,11 @@ import app.neifur.AnimeStub
 import app.neifur.Container
 import app.neifur.OpenAnime
 import app.neifur.PlaySession
-import app.neifur.core.userMessage
 import app.neifur.container
 import app.neifur.core.ApiError
+import app.neifur.core.normalizePosterDiskKey
+import app.neifur.core.runCatchingCancellable
+import app.neifur.core.userMessage
 import app.neifur.data.WatchEntry
 import app.neifur.data.a365.A365Genres
 import app.neifur.data.a365.AccountState
@@ -103,19 +106,20 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
+import coil3.request.crossfade
 import coil3.toBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /**
@@ -200,6 +204,8 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
 
     private var pickKey: String? = null
     private var trJob: Job? = null
+    private var loadJob: Job? = null
+    private val trLock = Any()
 
     val signedIn: Boolean get() = c.account.state.value is AccountState.SignedIn
     val account = c.account.state
@@ -217,10 +223,11 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
         return null
     }
 
-    val isFavorite = combine(c.prefs.favorites, seriesIdFlow) { l, sid -> sid != null && l.any { it.id == sid } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val isFavorite = combine(c.favoritesState, seriesIdFlow) { l, sid -> sid != null && l.any { it.id == sid } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, c.favoritesState.value.any { it.id == seriesId })
 
     init {
+        hydrateFromCaches()
         load()
         viewModelScope.launch { c.account.state.drop(1).collect { if (it is AccountState.SignedIn) loadRecord() else record = null } }
         // The bookmark follows the shared lists: a change made anywhere (here, the list tab, the player) shows here.
@@ -279,13 +286,94 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
     var extrasPending by mutableStateOf(true)
         private set
 
+    private fun hydrateFromCaches() {
+        val reqMal = requestedId.removePrefix("mal:").toLongOrNull()?.takeIf { requestedId.startsWith("mal:") }
+        val resolvedSid = requestedId.toLongOrNull()
+            ?: reqMal?.let { c.a365.peekByMal(it)?.id }
+            ?: reqMal?.let { mid -> c.lists.state.value.titles.values.firstOrNull { it.series?.myAnimeListId == mid }?.entry?.seriesId }
+        if (resolvedSid != null) {
+            val sidStr = resolvedSid.toString()
+            seriesId = sidStr
+            seriesIdFlow.value = sidStr
+            val hist = c.historyState.value
+            startedHint = hist.any { it.animeId == sidStr }
+            pickKey = c.picksState.value[sidStr]
+            val ls = c.lists.state.value
+            if (ls.loaded) {
+                val t = ls.titles[resolvedSid]
+                record = t?.let { ListRecord(it.status, it.entry.watched, it.entry.score, it.entry.comment) } ?: ListRecord(null, 0, null)
+            }
+            series = c.a365.peekSeries(resolvedSid)
+        }
+        val malId = series?.myAnimeListId?.takeIf { it > 0L } ?: reqMal ?: stub?.malId ?: 0L
+        val cachedDetail = malId.takeIf { it > 0L }?.let { c.shikimori.peekDetail(it.toString()) }
+        if (cachedDetail != null) {
+            anime = if (series != null) cachedDetail.copy(russian = series!!.title) else cachedDetail
+            extrasPending = false
+        } else if (series != null) {
+            anime = series!!.asAnime()
+            extrasPending = series!!.myAnimeListId > 0L
+        }
+        if (malId > 0L) {
+            cast = c.shikimori.peekCast(malId.toString())
+            franchise = cachedDetail?.franchise?.takeIf { it.isNotBlank() }?.let { c.shikimori.peekFranchise(it) }.orEmpty()
+            similar = c.shikimori.peekSimilar(malId).orEmpty()
+        }
+        val cachedSeries = series
+        if (cachedSeries != null) {
+            val eps = cachedSeries.playable
+            val cachedTr = c.a365.peekTranslations(cachedSeries.id)
+            val siteWatched = record?.watched ?: 0
+            val hist = c.historyState.value
+            val started = (startedHint == true) || siteWatched > 0
+            val target = buildTargetIndex(eps, hist, cachedSeries.id.toString(), siteWatched)
+            if (eps.isEmpty() || cachedTr != null) {
+                if (cachedTr != null) {
+                    synchronized(trLock) {
+                        translations.clear()
+                        translations += cachedTr
+                        loaded.clear()
+                        loaded += eps.map { it.id }
+                    }
+                    val studios = Studios.build(cachedTr)
+                    val kind = runCatching { TranslationKind.valueOf(c.preferredKindState.value) }.getOrDefault(TranslationKind.VoiceRu)
+                    val chosen = if (!started) null else Studios.choose(
+                        studios, pickKey, kind, emptyList(), eps,
+                        eps.indexOfFirst { it.id == eps.getOrNull(target)?.id },
+                    )
+                    val grouped = Studios.grouped(studios, eps)
+                    play = PlayState.Ready(
+                        episodes = eps,
+                        target = target,
+                        watchedOnSite = siteWatched,
+                        studios = grouped,
+                        studio = chosen,
+                        scope = eps,
+                        trError = null,
+                        started = started,
+                        kinds = grouped.mapValues { it.value.size },
+                    )
+                } else {
+                    play = PlayState.Ready(
+                        episodes = eps,
+                        target = target,
+                        watchedOnSite = siteWatched,
+                        studios = emptyMap(),
+                        studio = null,
+                        started = started,
+                    )
+                }
+            }
+        }
+    }
+
     /**
      * Started means watched: an episode played on this phone. A studio remembered for the title doesn't count on
      * its own (it's saved as soon as one is tapped), so a title taken out of the lists and forgotten in
      * "Продолжить просмотр" reads as new again.
      */
     private suspend fun localStarted(id: String): Boolean =
-        c.prefs.history.first().any { it.animeId == id }
+        c.historyState.value.any { it.animeId == id } || c.prefs.history.first().any { it.animeId == id }
 
     fun retryPlay() {
         val s = series
@@ -293,13 +381,25 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
     }
 
     fun load() {
+        loadJob?.cancel()
         error = null
         offlineFallback = false
-        viewModelScope.launch {
-            seriesId?.let { startedHint = localStarted(it) }
-            runCatching {
+        val wasCold = series == null
+        if (wasCold) {
+            synchronized(trLock) {
+                loaded.clear()
+                translations.clear()
+            }
+        }
+        loadJob = viewModelScope.launch {
+            val reqMal = requestedId.removePrefix("mal:").toLongOrNull()?.takeIf { requestedId.startsWith("mal:") }
+            val earlyDetailDef = if (reqMal != null && reqMal > 0L && anime == null) {
+                async { runCatchingCancellable { c.shikimori.detail(reqMal.toString()) }.getOrNull() }
+            } else null
+
+            runCatchingCancellable {
                 val sid = seriesId?.toLongOrNull()
-                    ?: c.a365.byMyAnimeList(requestedId.removePrefix("mal:").toLong())?.id
+                    ?: c.a365.byMyAnimeList(reqMal!!)?.id
                     ?: throw ApiError("Этого тайтла нет на Anime 365")
                 seriesId = sid.toString()
                 seriesIdFlow.value = sid.toString()
@@ -307,26 +407,60 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
                 c.a365.series(sid)
             }.onSuccess { s ->
                 series = s
-                if (anime == null) anime = s.asAnime()
-                if (s.myAnimeListId <= 0) extrasPending = false
-                if (s.myAnimeListId > 0) {
-                    launch {
-                        runCatching { c.shikimori.detail(s.myAnimeListId.toString()) }.onSuccess { detail ->
-                            anime = detail.copy(russian = s.title)
-                            val slug = detail.franchise?.takeIf { it.isNotBlank() }
+                if (s.myAnimeListId <= 0L) {
+                    if (anime == null) anime = s.asAnime()
+                    extrasPending = false
+                } else {
+                    val malStr = s.myAnimeListId.toString()
+                    val alreadyDetail = c.shikimori.peekDetail(malStr)
+                    if (alreadyDetail != null) {
+                        anime = alreadyDetail.copy(russian = s.title)
+                        extrasPending = false
+                        val slug = alreadyDetail.franchise?.takeIf { it.isNotBlank() }
+                        if (slug != null && franchise.isEmpty()) {
+                            launch { franchise = runCatchingCancellable { c.shikimori.franchise(slug) }.getOrDefault(emptyList()) }
+                        }
+                        if (cast == null) launch { cast = runCatchingCancellable { c.shikimori.cast(malStr) }.getOrNull() }
+                        if (similar.isEmpty()) launch { similar = runCatchingCancellable { c.shikimori.similar(s.myAnimeListId) }.getOrDefault(emptyList()) }
+                    } else {
+                        val detailDef = earlyDetailDef
+                            ?: async { runCatchingCancellable { c.shikimori.detail(malStr) }.getOrNull() }
+                        val fastDetail = if (anime == null) withTimeoutOrNull(350) { detailDef.await() } else detailDef.await()
+                        if (fastDetail != null) {
+                            anime = fastDetail.copy(russian = s.title)
+                            extrasPending = false
+                            val slug = fastDetail.franchise?.takeIf { it.isNotBlank() }
                             if (slug != null) {
-                                launch { franchise = runCatching { c.shikimori.franchise(slug) }.getOrDefault(emptyList()) }
+                                launch { franchise = runCatchingCancellable { c.shikimori.franchise(slug) }.getOrDefault(emptyList()) }
+                            }
+                            if (cast == null) launch { cast = runCatchingCancellable { c.shikimori.cast(malStr) }.getOrNull() }
+                            if (similar.isEmpty()) launch { similar = runCatchingCancellable { c.shikimori.similar(s.myAnimeListId) }.getOrDefault(emptyList()) }
+                        } else {
+                            if (anime == null) anime = s.asAnime()
+                            launch {
+                                val detail = detailDef.await()
+                                if (detail != null) {
+                                    anime = detail.copy(russian = s.title)
+                                    val slug = detail.franchise?.takeIf { it.isNotBlank() }
+                                    if (slug != null) {
+                                        launch { franchise = runCatchingCancellable { c.shikimori.franchise(slug) }.getOrDefault(emptyList()) }
+                                    }
+                                }
+                                extrasPending = false
+                                if (cast == null) launch { cast = runCatchingCancellable { c.shikimori.cast(malStr) }.getOrNull() }
+                                if (similar.isEmpty()) launch { similar = runCatchingCancellable { c.shikimori.similar(s.myAnimeListId) }.getOrDefault(emptyList()) }
                             }
                         }
-                        extrasPending = false
                     }
-                    launch { cast = runCatching { c.shikimori.cast(s.myAnimeListId.toString()) }.getOrNull() }
-                    launch { similar = runCatching { c.shikimori.similar(s.myAnimeListId) }.getOrDefault(emptyList()) }
                 }
-                pickKey = c.prefs.pick(s.id.toString())
+                pickKey = c.picksState.value[s.id.toString()] ?: c.prefs.pick(s.id.toString())
                 loadRecord()
-                setupEpisodes(s)
+                val curReady = play as? PlayState.Ready
+                if (curReady == null || curReady.studios == null) {
+                    setupEpisodes(s)
+                }
             }.onFailure { err ->
+                earlyDetailDef?.cancel()
                 val sid = seriesId
                 val local = sid?.let { id -> c.downloads.state.value.items.filter { it.animeId == id }.sortedBy { it.episodeNumber } }.orEmpty()
                 if (local.isNotEmpty()) {
@@ -353,11 +487,33 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
 
     private suspend fun setupEpisodes(s: Series) {
         val eps = s.playable
+        val cachedTr = if (eps.isNotEmpty() && eps.size <= LONG_SHOW) c.a365.peekTranslations(s.id) else null
+        if (cachedTr != null) {
+            synchronized(trLock) {
+                translations.clear()
+                translations += cachedTr
+                loaded.clear()
+                loaded += eps.map { it.id }
+            }
+        }
         play = PlayState.Ready(
             eps, targetIndex(eps), record?.watched ?: 0, if (eps.isEmpty()) emptyMap() else null, null,
             started = startedHint == true || (record?.watched ?: 0) > 0,
         )
-        if (eps.isNotEmpty()) loadTranslations()
+        if (cachedTr != null) applyStudios(keepChoice = false)
+        else if (eps.isNotEmpty()) loadTranslations()
+    }
+
+    private fun buildTargetIndex(eps: List<Episode>, allHistory: List<WatchEntry>, sid: String?, site: Int): Int {
+        if (eps.isEmpty()) return -1
+        val last = sid?.let { id -> allHistory.filter { it.animeId == id }.maxByOrNull { it.updatedAt } }
+        val local = when {
+            last == null -> -1
+            !last.finished -> eps.indexOfFirst { it.number == last.episode }
+            else -> eps.indexOfFirst { it.number > last.episode }.takeIf { it >= 0 } ?: eps.lastIndex
+        }
+        val fromSite = if (site > 0) eps.indexOfFirst { it.number > site }.takeIf { it >= 0 } ?: eps.lastIndex else -1
+        return maxOf(local, fromSite, 0)
     }
 
     /**
@@ -366,16 +522,8 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
      */
     private suspend fun targetIndex(eps: List<Episode>): Int {
         if (eps.isEmpty()) return -1
-        val h = c.prefs.history.first().filter { it.animeId == seriesId }
-        val last = h.maxByOrNull { it.updatedAt }
-        val site = record?.watched ?: 0
-        val local = when {
-            last == null -> -1
-            !last.finished -> eps.indexOfFirst { it.number == last.episode }
-            else -> eps.indexOfFirst { it.number > last.episode }.takeIf { it >= 0 } ?: eps.lastIndex
-        }
-        val fromSite = if (site > 0) eps.indexOfFirst { it.number > site }.takeIf { it >= 0 } ?: eps.lastIndex else -1
-        return maxOf(local, fromSite, 0)
+        val h = c.historyState.value.ifEmpty { c.prefs.history.first() }
+        return buildTargetIndex(eps, h, seriesId, record?.watched ?: 0)
     }
 
     private suspend fun retarget() {
@@ -394,23 +542,23 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
         trJob?.cancel()
         play = r.copy(studios = null, trError = null)
         trJob = viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 // A long show (One Piece) is counted around the episode you're at; other ranges load on demand.
                 val wanted = if (r.episodes.size <= LONG_SHOW) r.episodes else rangeOf(r.episodes, r.target)
                 fetch(wanted)
             }.onSuccess { applyStudios(keepChoice = false) }
                 .onFailure { e ->
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    play = (play as PlayState.Ready).copy(studios = emptyMap(), trError = e.userMessage())
+                    (play as? PlayState.Ready)?.let { play = it.copy(studios = emptyMap(), trError = e.userMessage()) }
                 }
         }
     }
 
     /** Brings in the translations of another range of a long show (the sheet asks when you open that range). */
     fun ensureRange(range: List<Episode>) {
-        if (range.all { it.id in loaded }) return
+        val already = synchronized(trLock) { range.all { it.id in loaded } }
+        if (already) return
         viewModelScope.launch {
-            runCatching { fetch(range) }.onSuccess { applyStudios(keepChoice = true) }
+            runCatchingCancellable { fetch(range) }.onSuccess { applyStudios(keepChoice = true) }
         }
     }
 
@@ -418,16 +566,18 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
     private val translations = ArrayList<Translation>()
 
     private suspend fun fetch(eps: List<Episode>) {
-        val missing = eps.map { it.id }.filterNot { it in loaded }
+        val (missing, isFirstShortFetch) = synchronized(trLock) {
+            eps.map { it.id }.filterNot { it in loaded } to loaded.isEmpty()
+        }
         if (missing.isEmpty()) return
         val sid = seriesId?.toLongOrNull()
         val allEpisodesCount = (play as? PlayState.Ready)?.episodes?.size ?: eps.size
-        val got = if (sid != null && allEpisodesCount <= LONG_SHOW && loaded.isEmpty()) {
+        val got = if (sid != null && allEpisodesCount <= LONG_SHOW && isFirstShortFetch) {
             c.a365.translationsBySeries(sid)
         } else {
             c.a365.translations(missing)
         }
-        synchronized(translations) {
+        synchronized(trLock) {
             translations += got
             if (sid != null && allEpisodesCount <= LONG_SHOW && loaded.isEmpty()) {
                 loaded += eps.map { it.id }
@@ -438,15 +588,19 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
     }
 
     private suspend fun applyStudios(keepChoice: Boolean) {
+        val snapshotReady = play as? PlayState.Ready ?: return
+        val (loadedSnap, trSnap) = synchronized(trLock) { HashSet(loaded) to ArrayList(translations) }
+        val scope = snapshotReady.episodes.filter { it.id in loadedSnap }
+        val studios = Studios.build(trSnap)
+        val kind = runCatching { TranslationKind.valueOf(c.preferredKindState.value) }.getOrDefault(TranslationKind.VoiceRu)
+        val keep = snapshotReady.studio?.key?.takeIf { keepChoice }
+        val favAuthors = c.prefs.favouriteAuthors()
+        val hist = c.historyState.value
+        // Re-read the latest PlayState after suspend calls so watchedOnSite / target updates aren't overwritten.
         val r = play as? PlayState.Ready ?: return
-        val scope = r.episodes.filter { it.id in loaded }
-        val studios = Studios.build(synchronized(translations) { translations.toList() })
-        val kind = runCatching { TranslationKind.valueOf(c.prefs.preferredKind.first()) }.getOrDefault(TranslationKind.VoiceRu)
-        val keep = r.studio?.key?.takeIf { keepChoice }
-        val started = r.watchedOnSite > 0 || c.prefs.history.first().any { it.animeId == seriesId }
-        // A title the viewer hasn't started gets no studio yet: they choose one when they press play.
+        val started = r.watchedOnSite > 0 || hist.any { it.animeId == seriesId }
         val chosen = if (!started) null else studios.firstOrNull { it.key == keep }
-            ?: Studios.choose(studios, pickKey, kind, c.prefs.favouriteAuthors(), scope, scope.indexOfFirst { it.id == r.episodes.getOrNull(r.target)?.id })
+            ?: Studios.choose(studios, pickKey, kind, favAuthors, scope, scope.indexOfFirst { it.id == r.episodes.getOrNull(r.target)?.id })
         val grouped = Studios.grouped(studios, scope)
         play = r.copy(
             studios = grouped, studio = chosen, scope = scope, trError = null, started = started,
@@ -590,26 +744,6 @@ private val PosterW = 124.dp
 private val PosterH = 178.dp
 private val HeroShape = RoundedCornerShape(20.dp)
 
-/**
- * Content that follows the flying poster: it waits until the poster has mostly landed, then rises into place.
- * Without this the title and buttons sat in their final spots from frame one and the poster slid over them.
- */
-@OptIn(ExperimentalAnimationApi::class)
-@Composable
-private fun Modifier.reveal(order: Int): Modifier {
-    val scope = LocalNavAnimScope.current ?: return this
-    val rise = with(LocalDensity.current) { 22.dp.roundToPx() }
-    val delayMs = 150 + order * 45
-    return with(scope) {
-        this@reveal.animateEnterExit(
-            enter = fadeIn(tween(340, delayMs, LinearOutSlowInEasing)) +
-                slideInVertically(tween(480, delayMs, FluidEasing)) { rise },
-            exit = fadeOut(tween(280, easing = FluidEasing)) +
-                slideOutVertically(tween(320, easing = FluidEasing)) { rise / 2 },
-        )
-    }
-}
-
 @Composable
 fun DetailScreen(
     id: String,
@@ -621,66 +755,51 @@ fun DetailScreen(
 ) {
     val vm = nfViewModel(key = "detail-$id") { DetailVm(it, id) }
     val ctx = LocalContext.current
+    val container = ctx.container
     val anime = vm.anime
     val stub = vm.series?.stub()?.copy(poster = vm.stub?.poster ?: vm.series?.posterUrl) ?: vm.stub ?: vm.offlineStub
     val favorite by vm.isFavorite.collectAsStateWithLifecycle()
     val account by vm.account.collectAsStateWithLifecycle()
     val signedIn = account is AccountState.SignedIn
     val listsState by vm.lists.collectAsStateWithLifecycle()
-    val listedByMal = remember(listsState) {
+    val listedByMal = remember(listsState.titles) {
         listsState.titles.values.mapNotNull { t -> t.series?.myAnimeListId?.takeIf { it > 0L }?.let { it to t } }.toMap()
     }
-    val allHistory by LocalContext.current.container.prefs.history.collectAsStateWithLifecycle(emptyList())
+    val allHistory by container.historyState.collectAsStateWithLifecycle()
     val history = remember(allHistory, vm.seriesId) { allHistory.filter { it.animeId == vm.seriesId } }
     val accent = rememberPosterAccent(stub?.poster)
     var sheet by remember { mutableStateOf<SheetPage?>(null) }
     var shotViewerIndex by remember { mutableStateOf<Int?>(null) }
     /** Episode the "В чём смотреть?" picker starts, when a title not started yet is played. */
     var startFor by remember { mutableStateOf<Int?>(null) }
-    val preferred by vm.preferredKind.collectAsStateWithLifecycle("VoiceRu")
+    val preferred by container.preferredKindState.collectAsStateWithLifecycle()
     var listSheet by remember { mutableStateOf(false) }
-    var quickStub by remember { mutableStateOf<AnimeStub?>(null) }
+    var quickTarget by remember { mutableStateOf<Pair<AnimeStub, String>?>(null) }
     val play = vm.play
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val targetEpId = (play as? PlayState.Ready)?.let { it.episodes.getOrNull(it.target)?.id }
     val isTargetDownloaded = targetEpId != null && downloads.isDownloaded(targetEpId)
     val listState = rememberLazyListState()
     val isMovie = vm.series?.isMovie == true ||
+        stub?.kind.equals("movie", ignoreCase = true) ||
         (vm.series?.airing != true && vm.series?.numberOfEpisodes == 1) ||
         (vm.series == null && (play as? PlayState.Ready)?.episodes?.size == 1)
 
     LaunchedEffect(vm.notice) { if (vm.notice != null) { delay(3800); vm.notice = null } }
 
-    // Rounds the card corners in sync with the predictive-back scaleOut; stays unclipped at rest.
-    val navAnim = LocalNavAnimScope.current
-    val exitCornerPx = with(LocalDensity.current) { 28.dp.toPx() }
-    val exitCorner = navAnim?.transition?.animateFloat(
-        transitionSpec = { tween(400, easing = FluidEasing) },
-        label = "detail-corner",
-    ) { state -> if (state == EnterExitState.PostExit) exitCornerPx else 0f }
-
     val layout = rememberScreenLayout()
 
     CompositionLocalProvider(LocalAccent provides accent) {
-        Box(
-            Modifier.fillMaxSize()
-                .graphicsLayer {
-                    val r = exitCorner?.value ?: 0f
-                    if (r > 0.5f) {
-                        shape = RoundedCornerShape(r)
-                        clip = true
-                    }
-                }
-                .background(Nf.Ink)
-        ) {
+        Box(Modifier.fillMaxSize().background(Nf.Ink)) {
             val desc = remember(anime?.description) { anime?.description?.let(::cleanDescription).orEmpty() }
             val genres = remember(anime?.genres) { anime?.genres?.filter { it.kind != "theme" || anime.genres.size < 6 }.orEmpty() }
+            val bottomPad = navBarBottomPadding(32.dp)
             if (layout.isExpanded) {
                 // Wide tablet layout: full-width cinematic Hero, balanced 2-column Bento body, full-width media carousels.
                 val padH = 36.dp
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(bottom = 56.dp),
+                    contentPadding = PaddingValues(bottom = bottomPad),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item(key = "hero") {
@@ -712,7 +831,7 @@ fun DetailScreen(
                     }
 
                     if (anime == null && vm.error == null && !vm.offlineFallback) item(key = "skeleton") {
-                        SectionsSkeleton(Modifier.reveal(2), padH = padH)
+                        SectionsSkeleton(Modifier, padH = padH)
                     }
 
                     if (anime != null) {
@@ -723,7 +842,7 @@ fun DetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(28.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
-                                Column(Modifier.weight(1.18f)) {
+                                Column(Modifier.weight(1.18f).animateContentSize(NfMotion.sizeSpec())) {
                                     vm.record?.takeIf { signedIn && it.status != null }?.let { rec ->
                                         ListSummaryPill(
                                             record = rec,
@@ -732,11 +851,11 @@ fun DetailScreen(
                                             onClick = { listSheet = true },
                                         )
                                     }
-                                    StudioCard(play, vm.startedHint, vm.record?.status, accent, onRetry = vm::retryPlay) { startFor = null; sheet = SheetPage.Translations }
+                                    StudioCard(play, vm.startedHint, accent, onRetry = vm::retryPlay) { startFor = null; sheet = SheetPage.Translations }
                                     if ((account as? AccountState.SignedIn)?.profile?.subscribed == false) NoSubscriptionHint()
-                                    if (desc.isNotBlank()) Description(desc, Modifier.reveal(2), padH = 0.dp, topPad = 18.dp)
+                                    if (desc.isNotBlank()) Description(desc, Modifier, padH = 0.dp, topPad = 18.dp)
                                     if (genres.isNotEmpty()) FlowRow(
-                                        Modifier.reveal(3).padding(top = 18.dp),
+                                        Modifier.padding(top = 18.dp),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
@@ -748,7 +867,7 @@ fun DetailScreen(
                                     if (hasScores) Scores(anime, accent, Modifier, padH = 0.dp, topPad = 26.dp)
                                 }
                                 Column(Modifier.weight(0.82f)) {
-                                    Facts(anime, vm.cast, Modifier.reveal(2), padH = 0.dp, topPad = 0.dp, accent = accent, onOpenStudio = onOpenStudio)
+                                    Facts(anime, vm.cast, Modifier, padH = 0.dp, topPad = 0.dp, accent = accent, onOpenStudio = onOpenStudio)
                                 }
                             }
                         }
@@ -756,7 +875,7 @@ fun DetailScreen(
                         detailMediaItems(
                             vm, anime, id, accent, listedByMal, open, ctx,
                             onOpenShot = { shotViewerIndex = it },
-                            onQuickAnime = { quickStub = it },
+                            onQuickAnime = { qs, qOrigin -> quickTarget = qs to qOrigin },
                             padH = padH, shotHeight = 148.dp, relatedWidth = 136.dp,
                         )
                     }
@@ -765,12 +884,12 @@ fun DetailScreen(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(bottom = 56.dp),
+                        contentPadding = PaddingValues(bottom = bottomPad),
                         modifier = (if (layout.isTablet) Modifier.widthIn(max = 720.dp) else Modifier).fillMaxSize(),
                     ) {
                         item(key = "hero") { Hero(stub, anime, origin, id, accent, listState) }
 
-                        item(key = "meta") { MetaChips(anime, vm.extrasPending, Modifier.reveal(1)) }
+                        item(key = "meta") { MetaChips(anime, vm.extrasPending, Modifier) }
 
                         item(key = "actions") {
                             DetailActionsBlock(
@@ -782,7 +901,7 @@ fun DetailScreen(
                                 onEpisodes = { sheet = SheetPage.Episodes },
                                 onList = { listSheet = true },
                                 onStudio = { startFor = null; sheet = SheetPage.Translations },
-                                modifier = Modifier.reveal(2).padding(horizontal = 20.dp).padding(top = 18.dp),
+                                modifier = Modifier.padding(horizontal = 20.dp).padding(top = 18.dp),
                             )
                         }
 
@@ -791,7 +910,7 @@ fun DetailScreen(
                             onOpenGenre = onOpenGenre,
                             onOpenStudio = onOpenStudio,
                             onOpenShot = { shotViewerIndex = it },
-                            onQuickAnime = { quickStub = it },
+                            onQuickAnime = { qs, qOrigin -> quickTarget = qs to qOrigin },
                             includeMeta = false,
                         )
                     }
@@ -822,25 +941,17 @@ fun DetailScreen(
                 }) else null,
             )
 
-            var lastNotice by remember { mutableStateOf("") }
-            if (vm.notice != null) lastNotice = vm.notice!!
-            AnimatedVisibility(
-                vm.notice != null && sheet == null, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(20.dp),
-                enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
-            ) {
-                Text(
-                    lastNotice, style = Type.Label, color = Nf.Text,
-                    modifier = Modifier.shadow(20.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
-                        .background(Nf.SurfaceHi).border(1.dp, Nf.Line, RoundedCornerShape(18.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
-                )
-            }
+            NfToast(
+                message = if (sheet == null) vm.notice else null,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 20.dp),
+            )
         }
 
         sheet?.let { page ->
             EpisodesSheet(
                 state = play, history = history, isMovie = isMovie, accent = accent, startPage = page,
                 onDismiss = { sheet = null; startFor = null }, onPlay = { idx -> vm.play(ctx, idx) },
-                onPick = vm::select, onRetry = vm::load, onRange = vm::ensureRange,
+                onPick = vm::select, onRetry = vm::retryPlay, onRange = vm::ensureRange,
                 startFor = startFor,
                 preferred = runCatching { TranslationKind.valueOf(preferred) }.getOrDefault(TranslationKind.VoiceRu),
                 onStart = { s, i -> sheet = null; startFor = null; vm.start(ctx, s, i) },
@@ -871,11 +982,11 @@ fun DetailScreen(
             }
         }
         if (vm.askSignIn) SignInSheet(onDismiss = { vm.askSignIn = false }, onDone = { vm.askSignIn = false })
-        quickStub?.let { qs ->
+        quickTarget?.let { (qs, qOrigin) ->
             QuickAnimeSheet(
                 stub = qs,
-                onDismiss = { quickStub = null },
-                onOpen = { open(qs, "similar-$id") },
+                onDismiss = { quickTarget = null },
+                onOpen = { open(qs, qOrigin) },
                 onNotice = { vm.notice = it },
             )
         }
@@ -900,7 +1011,7 @@ private fun DetailActionsBlock(
     onPlay: (Int) -> Unit, onEpisodes: () -> Unit, onList: () -> Unit, onStudio: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier) {
+    Column(modifier.animateContentSize(NfMotion.sizeSpec())) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             WatchButton(play, history, anime, isMovie, accent, signedIn, isTargetDownloaded, Modifier.weight(1f), { vm.askSignIn = true }, vm::retryPlay, onPlay)
             // An announcement has nothing to list yet: the button would open an empty sheet.
@@ -926,7 +1037,7 @@ private fun DetailActionsBlock(
                 onClick = onList,
             )
         }
-        StudioCard(play, vm.startedHint, vm.record?.status, accent, onRetry = vm::retryPlay, onClick = onStudio)
+        StudioCard(play, vm.startedHint, accent, onRetry = vm::retryPlay, onClick = onStudio)
         // Known up front: the player would only say the same after a tap.
         if ((account as? AccountState.SignedIn)?.profile?.subscribed == false) NoSubscriptionHint()
     }
@@ -938,10 +1049,10 @@ private fun LazyListScope.detailInfoItems(
     onOpenGenre: (Int) -> Unit,
     onOpenStudio: (AnimeStudio) -> Unit,
     onOpenShot: (Int) -> Unit,
-    onQuickAnime: (AnimeStub) -> Unit = {},
+    onQuickAnime: (AnimeStub, String) -> Unit = { _, _ -> },
     includeMeta: Boolean = true,
 ) {
-    if (includeMeta) item(key = "meta") { MetaChips(anime, vm.extrasPending, Modifier.reveal(1)) }
+    if (includeMeta) item(key = "meta") { MetaChips(anime, vm.extrasPending, Modifier) }
 
     if (vm.error != null && anime == null) item {
         EmptyState("Не получилось загрузить тайтл", vm.error, modifier = Modifier.padding(top = 20.dp), action = "Повторить", onAction = vm::load)
@@ -957,14 +1068,14 @@ private fun LazyListScope.detailInfoItems(
         )
     }
 
-    if (anime == null && vm.error == null && !vm.offlineFallback) item(key = "skeleton") { SectionsSkeleton(Modifier.reveal(3)) }
+    if (anime == null && vm.error == null && !vm.offlineFallback) item(key = "skeleton") { SectionsSkeleton(Modifier) }
 
     if (anime != null) {
-        if (desc.isNotBlank()) item(key = "desc") { Description(desc, Modifier.animateItem().reveal(3)) }
+        if (desc.isNotBlank()) item(key = "desc") { Description(desc, Modifier.animateItem()) }
 
         if (genres.isNotEmpty()) item(key = "genres") {
             FlowRow(
-                Modifier.animateItem().reveal(4).padding(horizontal = 20.dp).padding(top = 16.dp),
+                Modifier.animateItem().padding(horizontal = 20.dp).padding(top = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 genres.forEach { g ->
@@ -986,7 +1097,7 @@ private fun LazyListScope.detailMediaItems(
     vm: DetailVm, anime: Anime, id: String, accent: Color,
     listedByMal: Map<Long, ListedTitle>, open: OpenAnime, ctx: Context,
     onOpenShot: (Int) -> Unit,
-    onQuickAnime: (AnimeStub) -> Unit = {},
+    onQuickAnime: (AnimeStub, String) -> Unit = { _, _ -> },
     padH: androidx.compose.ui.unit.Dp = 20.dp,
     shotHeight: androidx.compose.ui.unit.Dp = 124.dp,
     relatedWidth: androidx.compose.ui.unit.Dp = 118.dp,
@@ -1047,7 +1158,7 @@ private fun LazyListScope.detailMediaItems(
                             { open(s, "rel-$id") },
                             width = relatedWidth,
                             listStatus = ra.id.toLongOrNull()?.let { listedByMal[it]?.status },
-                            onLongClick = { onQuickAnime(s) },
+                            onLongClick = { onQuickAnime(s, "rel-$id") },
                         )
                         r.relationText?.let { Text(it, style = Type.Caption, color = accent, maxLines = 1, modifier = Modifier.padding(top = 3.dp)) }
                     }
@@ -1068,7 +1179,7 @@ private fun LazyListScope.detailMediaItems(
                         { open(s, "sim-$id") },
                         width = relatedWidth,
                         listStatus = sa.id.toLongOrNull()?.let { listedByMal[it]?.status },
-                        onLongClick = { onQuickAnime(s) },
+                        onLongClick = { onQuickAnime(s, "sim-$id") },
                     )
                 }
             }
@@ -1093,25 +1204,28 @@ private fun TabletHero(
 ) {
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val backdropH = 290.dp + top
+    val heroVisible = listState.firstVisibleItemIndex == 0
     Box(Modifier.fillMaxWidth()) {
-        DetailBackdrop(stub, anime, backdropH, listState, strongerScrim = true)
+        DetailBackdrop(stub, anime, accent, backdropH, listState, strongerScrim = true)
         Row(
             Modifier.fillMaxWidth().padding(top = backdropH - 156.dp).padding(horizontal = padH),
             verticalAlignment = Alignment.Bottom,
         ) {
             PosterImage(
                 stub?.poster,
-                Modifier.sharedPoster("poster/$origin/$sharedId", HeroShape).size(164.dp, 234.dp)
-                    .shadow(28.dp, HeroShape, ambientColor = accent, spotColor = accent).clip(HeroShape)
-                    .border(1.dp, Color(0x26FFFFFF), HeroShape),
+                Modifier
+                    .then(if (heroVisible) Modifier.sharedPoster("poster/$origin/$sharedId", HeroShape) else Modifier)
+                    .size(164.dp, 234.dp)
+                    .clip(HeroShape)
+                    .border(1.dp, Nf.BorderLight, HeroShape),
             )
             Spacer(Modifier.width(26.dp))
             Column(Modifier.weight(1f)) {
-                DetailTitleBlock(stub, anime, 28.sp, Modifier.fillMaxWidth().reveal(0))
-                MetaChips(anime, pending, Modifier.reveal(1), padH = 0.dp, topPad = 14.dp)
+                DetailTitleBlock(stub, anime, 28.sp, Modifier.fillMaxWidth())
+                MetaChips(anime, pending, Modifier, padH = 0.dp, topPad = 14.dp)
                 Spacer(Modifier.height(16.dp))
                 Row(
-                    Modifier.widthIn(max = 460.dp).fillMaxWidth().reveal(1),
+                    Modifier.widthIn(max = 460.dp).fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     WatchButton(play, history, anime, isMovie, accent, signedIn, isTargetDownloaded, Modifier.weight(1f), { vm.askSignIn = true }, vm::retryPlay, onPlay)
@@ -1134,39 +1248,85 @@ private fun TabletHero(
 
 @Composable
 private fun DetailBackdrop(
-    stub: AnimeStub?, anime: Anime?, height: androidx.compose.ui.unit.Dp, listState: LazyListState,
+    stub: AnimeStub?,
+    anime: Anime?,
+    accent: Color,
+    height: androidx.compose.ui.unit.Dp,
+    listState: LazyListState,
     strongerScrim: Boolean = false,
 ) {
     val ctx = LocalContext.current
-    val shot = anime?.screenshots?.firstOrNull()?.originalUrl
-    Box(
-        Modifier.fillMaxWidth().height(height).reveal(0).clipToBounds().graphicsLayer {
-            val first = listState.firstVisibleItemIndex == 0
-            translationY = if (first) listState.firstVisibleItemScrollOffset * 0.45f else 0f
-        }
-    ) {
-        PosterImage(stub?.poster, Modifier.fillMaxSize().graphicsLayer { scaleX = 1.3f; scaleY = 1.3f }.blur(40.dp).alpha(0.7f))
-        if (shot != null) {
-            var loaded by remember(shot) { mutableStateOf(false) }
-            val a by animateFloatAsState(if (loaded) 1f else 0f, tween(600), label = "shot")
-            AsyncImage(
-                model = remember(shot) { ImageRequest.Builder(ctx).data(shot).build() },
-                contentDescription = null, contentScale = ContentScale.Crop,
-                onSuccess = { loaded = true },
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = a },
+    val shot = anime?.screenshots?.firstOrNull()?.let { it.x332Url ?: it.originalUrl }
+    val posterUrl = stub?.poster
+    Box(Modifier.fillMaxWidth().height(height).clipToBounds()) {
+        // Parallax media layer; the scrim stays pinned outside it so scrolling never exposes a cut edge.
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                val first = listState.firstVisibleItemIndex == 0
+                translationY = if (first) listState.firstVisibleItemScrollOffset * 0.4f else 0f
+            }
+        ) {
+            // Immediate ambient glow from the poster palette on all Android versions (including API 26–30).
+            Box(
+                Modifier.fillMaxSize().drawBehind {
+                    drawRect(
+                        Brush.radialGradient(
+                            colors = listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(size.width * 0.35f, size.height * 0.36f),
+                            radius = size.maxDimension * 0.85f,
+                        )
+                    )
+                }
             )
+            if (!posterUrl.isNullOrBlank()) {
+                val posterMod = Modifier.fillMaxSize()
+                    .graphicsLayer { scaleX = 1.3f; scaleY = 1.3f }
+                    .let { m ->
+                        if (Build.VERSION.SDK_INT >= 31) m.blur(36.dp, BlurredEdgeTreatment.Unbounded).alpha(0.48f)
+                        else m.alpha(0.20f)
+                    }
+                AsyncImage(
+                    model = remember(posterUrl, ctx) {
+                        ImageRequest.Builder(ctx)
+                            .data(posterUrl)
+                            .diskCacheKey(normalizePosterDiskKey(posterUrl))
+                            .crossfade(180)
+                            .build()
+                    },
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = posterMod,
+                )
+            }
+            if (!shot.isNullOrBlank()) {
+                val shotMod = Modifier.fillMaxSize()
+                    .let { m ->
+                        if (Build.VERSION.SDK_INT >= 31) m.blur(4.dp, BlurredEdgeTreatment.Unbounded)
+                        else m
+                    }
+                    .alpha(if (strongerScrim) 0.38f else 0.44f)
+                AsyncImage(
+                    model = remember(shot, ctx) {
+                        ImageRequest.Builder(ctx)
+                            .data(shot)
+                            .size(720, 405)
+                            .crossfade(240)
+                            .build()
+                    },
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = shotMod,
+                )
+            }
         }
         Box(
             Modifier.fillMaxSize().background(
-                if (strongerScrim) Brush.verticalGradient(
+                Brush.verticalGradient(
                     0f to Nf.Ink.copy(alpha = 0.58f),
-                    0.28f to Nf.Ink.copy(alpha = 0.28f),
-                    0.56f to Nf.Ink.copy(alpha = 0.72f),
-                    0.82f to Nf.Ink.copy(alpha = 0.94f),
+                    0.30f to Nf.Ink.copy(alpha = if (strongerScrim) 0.26f else 0.20f),
+                    0.60f to Nf.Ink.copy(alpha = 0.68f),
+                    0.86f to Nf.Ink.copy(alpha = 0.94f),
                     1f to Nf.Ink,
-                ) else Brush.verticalGradient(
-                    0f to Nf.Ink.copy(alpha = 0.55f), 0.3f to Nf.Ink.copy(alpha = 0.1f),
-                    0.62f to Nf.Ink.copy(alpha = 0.55f), 1f to Nf.Ink,
                 )
             )
         )
@@ -1175,7 +1335,7 @@ private fun DetailBackdrop(
 
 @Composable
 private fun DetailTitleBlock(stub: AnimeStub?, anime: Anime?, titleSize: androidx.compose.ui.unit.TextUnit, modifier: Modifier = Modifier) {
-    Column(modifier.animateContentSize(spring(dampingRatio = 0.9f, stiffness = 380f)).padding(bottom = 2.dp)) {
+    Column(modifier.animateContentSize(NfMotion.sizeSpec()).padding(bottom = 2.dp)) {
         anime?.status?.takeIf { it == "ongoing" || it == "anons" }?.let {
             Text(
                 statusLabel(it).uppercase(), style = Type.Overline, color = if (it == "ongoing") Nf.Mint else Nf.Amber,
@@ -1209,9 +1369,9 @@ private fun DetailTitleBlock(stub: AnimeStub?, anime: Anime?, titleSize: android
 private fun Hero(stub: AnimeStub?, anime: Anime?, origin: String, sharedId: String, accent: Color, listState: LazyListState) {
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val backdropH = 250.dp + top
+    val heroVisible = listState.firstVisibleItemIndex == 0
     Box(Modifier.fillMaxWidth()) {
-        // Backdrop: the blurred poster at once (it's already in memory), a real frame from the show fading in over it.
-        DetailBackdrop(stub, anime, backdropH, listState)
+        DetailBackdrop(stub, anime, accent, backdropH, listState)
 
         Row(
             Modifier.fillMaxWidth().padding(top = backdropH - 104.dp).padding(horizontal = 20.dp),
@@ -1219,13 +1379,15 @@ private fun Hero(stub: AnimeStub?, anime: Anime?, origin: String, sharedId: Stri
         ) {
             PosterImage(
                 stub?.poster,
-                Modifier.sharedPoster("poster/$origin/$sharedId", HeroShape).size(PosterW, PosterH)
-                    .shadow(28.dp, HeroShape, ambientColor = accent, spotColor = accent).clip(HeroShape)
-                    .border(1.dp, Color(0x1FFFFFFF), HeroShape),
+                Modifier
+                    .then(if (heroVisible) Modifier.sharedPoster("poster/$origin/$sharedId", HeroShape) else Modifier)
+                    .size(PosterW, PosterH)
+                    .clip(HeroShape)
+                    .border(1.dp, Nf.BorderLight, HeroShape),
             )
             Spacer(Modifier.width(16.dp))
             // Late data (status, original name) grows the block smoothly instead of jolting the title upwards.
-            DetailTitleBlock(stub, anime, 20.sp, Modifier.weight(1f).reveal(0))
+            DetailTitleBlock(stub, anime, 20.sp, Modifier.weight(1f))
         }
     }
 }
@@ -1236,32 +1398,52 @@ private fun MetaChips(
     padH: androidx.compose.ui.unit.Dp = 20.dp,
     topPad: androidx.compose.ui.unit.Dp = 18.dp,
 ) {
-    // Same height as the chip row, so the buttons below don't jump when the data arrives.
-    if (anime == null) { Spacer(modifier.height(52.dp)); return }
-    val chips = buildList {
-        when {
-            anime.status == "ongoing" -> add(Triple(Icons.Rounded.LiveTv, "${anime.episodesAired}${if (anime.episodes > 0) " из ${anime.episodes}" else ""} эп.", Nf.Mint))
-            anime.episodes > 1 -> add(Triple(Icons.Rounded.LiveTv, "${anime.episodes} эп.", null))
-        }
-        nextEpisodeLabel(anime.nextEpisodeAt)?.let { add(Triple(Icons.Rounded.Schedule, it, null)) }
-        durationLabel(anime)?.let { add(Triple(Icons.Rounded.Timer, it, null)) }
-        ageLabel(anime.rating)?.let { add(Triple(null, it, null)) }
-    }
-    if (chips.isEmpty()) { Spacer(modifier.height(if (pending) 52.dp else topPad)); return }
-    LazyRow(
-        modifier.padding(top = topPad), contentPadding = PaddingValues(horizontal = padH), horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(chips) { (icon, text, tint) ->
+    Column(modifier.fillMaxWidth().animateContentSize(NfMotion.sizeSpec())) {
+        if (anime == null && pending) {
             Row(
-                Modifier.clip(RoundedCornerShape(10.dp)).background(Nf.Surface).border(1.dp, Nf.Line, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.padding(top = topPad, start = padH, end = padH),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (icon != null) {
-                    Icon(icon, null, tint = tint ?: Nf.TextDim, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(6.dp))
+                listOf(78.dp, 68.dp, 50.dp).forEach { w ->
+                    Box(Modifier.width(w).height(34.dp).clip(RoundedCornerShape(10.dp)).shimmer())
                 }
-                Text(text, style = Type.Label, color = tint ?: Nf.Text, maxLines = 1)
+            }
+            return@Column
+        }
+        if (anime == null) {
+            Spacer(Modifier.height(topPad))
+            return@Column
+        }
+        val chips = buildList {
+            when {
+                anime.status == "ongoing" -> add(Triple(Icons.Rounded.LiveTv, "${anime.episodesAired}${if (anime.episodes > 0) " из ${anime.episodes}" else ""} эп.", Nf.Mint))
+                anime.episodes > 1 -> add(Triple(Icons.Rounded.LiveTv, "${anime.episodes} эп.", null))
+            }
+            nextEpisodeLabel(anime.nextEpisodeAt)?.let { add(Triple(Icons.Rounded.Schedule, it, null)) }
+            durationLabel(anime)?.let { add(Triple(Icons.Rounded.Timer, it, null)) }
+            ageLabel(anime.rating)?.let { add(Triple(null, it, null)) }
+        }
+        if (chips.isEmpty()) {
+            Spacer(Modifier.height(if (pending) topPad + 34.dp else topPad))
+            return@Column
+        }
+        LazyRow(
+            Modifier.padding(top = topPad),
+            contentPadding = PaddingValues(horizontal = padH),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(chips, key = { it.second }) { (icon, text, tint) ->
+                Row(
+                    Modifier.clip(RoundedCornerShape(10.dp)).background(Nf.Surface).border(1.dp, Nf.Line, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (icon != null) {
+                        Icon(icon, null, tint = tint ?: Nf.TextDim, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(text, style = Type.Label, color = tint ?: Nf.Text, maxLines = 1)
+                }
             }
         }
     }
@@ -1480,13 +1662,13 @@ private fun ListSummaryPill(
 }
 
 @Composable
-private fun StudioCard(state: PlayState, startedHint: Boolean?, status: ListStatus?, accent: Color, onRetry: () -> Unit = {}, onClick: () -> Unit) {
+private fun StudioCard(state: PlayState, startedHint: Boolean?, accent: Color, onRetry: () -> Unit = {}, onClick: () -> Unit) {
     val r = state as? PlayState.Ready
     // While loading, the placeholder has the shape of what will come: the studio card for a title under way,
     // the slim "what's here" line for a new one. Not known yet (a moment at most): an empty gap of that line's size.
     val started = r?.started ?: (startedHint == true)
     val loading = state is PlayState.Loading || (r != null && r.studios == null && r.episodes.isNotEmpty())
-    Column(Modifier.padding(top = 14.dp)) {
+    Column(Modifier.padding(top = 14.dp).animateContentSize(NfMotion.sizeSpec())) {
         when {
             loading && started -> Box(Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(20.dp)).shimmer())
             loading && startedHint != null -> Row(
@@ -1515,10 +1697,6 @@ private fun StudioCard(state: PlayState, startedHint: Boolean?, status: ListStat
                 }
             }
         }
-        if (status != null) Text(
-            "В списке «${status.title}»", style = Type.Caption, color = statusColor(status),
-            modifier = Modifier.padding(start = 4.dp, top = 8.dp),
-        )
     }
 }
 
@@ -1596,7 +1774,7 @@ private fun Facts(
         add("Музыка" to staff("Композитор", "Музыка"))
         add("Возраст" to ageLabel(anime.rating))
     }.filter { it.second != null }
-    Column(modifier.padding(horizontal = padH).padding(top = topPad)) {
+    Column(modifier.padding(horizontal = padH).padding(top = topPad).animateContentSize(NfMotion.sizeSpec())) {
         Text("О тайтле", style = Type.Section, color = Nf.Text, modifier = Modifier.padding(bottom = 14.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Nf.Surface).padding(vertical = 6.dp)) {
             rows.forEachIndexed { i, (k, v) ->
@@ -1961,7 +2139,7 @@ private fun Scores(
     val total = stats.sumOf { it.count }
     val max = stats.maxOf { it.count }.coerceAtLeast(1)
     val st = anime.statusesStats.associate { it.status to it.count }
-    Column(modifier.padding(horizontal = padH).padding(top = topPad)) {
+    Column(modifier.padding(horizontal = padH).padding(top = topPad).animateContentSize(NfMotion.sizeSpec())) {
         Text("Оценки", style = Type.Section, color = Nf.Text, modifier = Modifier.padding(bottom = 14.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Nf.Surface).padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

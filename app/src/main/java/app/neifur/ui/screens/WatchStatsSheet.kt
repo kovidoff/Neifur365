@@ -2,8 +2,12 @@
 
 package app.neifur.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -15,13 +19,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
@@ -39,6 +43,7 @@ import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.ListsState
 import app.neifur.data.a365.Profile
 import app.neifur.ui.*
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 data class WatchStats(
@@ -47,6 +52,7 @@ data class WatchStats(
     val completedTitles: Int,
     val totalEpisodes: Int,
     val estimatedMinutes: Int,
+    val moviesOnly: Boolean = false,
     val meanScore: Double?,
     val ratedCount: Int,
     val byStatus: Map<ListStatus, Int>,
@@ -61,6 +67,8 @@ internal fun computeWatchStats(lists: ListsState): WatchStats {
     val byStatus = ListOrder.associateWith { st -> all.count { it.status == st } }
     val totalEpisodes = all.sumOf { it.entry.watched.coerceAtLeast(0) }
     val touchedTitles = all.count { it.entry.watched > 0 || it.status == ListStatus.Completed }
+    val watchedWithTime = all.filter { it.entry.watched > 0 }
+    val moviesOnly = watchedWithTime.isNotEmpty() && watchedWithTime.all { it.series?.isMovie == true }
     val estimatedMinutes = all.sumOf { t ->
         val w = t.entry.watched.coerceAtLeast(0)
         if (w == 0) 0 else if (t.series?.isMovie == true) w * 95 else w * 24
@@ -96,6 +104,7 @@ internal fun computeWatchStats(lists: ListsState): WatchStats {
         completedTitles = byStatus[ListStatus.Completed] ?: 0,
         totalEpisodes = totalEpisodes,
         estimatedMinutes = estimatedMinutes,
+        moviesOnly = moviesOnly,
         meanScore = if (scores.isEmpty()) null else scores.average(),
         ratedCount = scores.size,
         byStatus = byStatus,
@@ -106,11 +115,15 @@ internal fun computeWatchStats(lists: ListsState): WatchStats {
 }
 
 /** Formats [minutes] as a headline value ("184 ч") and a friendly subtitle ("≈ 7,7 дн."). */
-internal fun formatWatchTime(minutes: Int): Pair<String, String> {
+internal fun formatWatchTime(minutes: Int, moviesOnly: Boolean = false): Pair<String, String> {
     if (minutes <= 0) return "0 ч" to "пока без серий"
     if (minutes < 60) return "$minutes мин" to "меньше часа"
     val hours = (minutes + 30) / 60
-    val sub = if (hours >= 24) String.format(Locale.forLanguageTag("ru"), "≈ %.1f дн.", hours / 24.0) else "примерно по 24 мин"
+    val sub = when {
+        hours >= 24 -> String.format(Locale.forLanguageTag("ru"), "≈ %.1f дн.", hours / 24.0)
+        moviesOnly -> "полнометражные фильмы"
+        else -> "примерно по 24 мин"
+    }
     return "$hours ч" to sub
 }
 
@@ -131,6 +144,8 @@ private fun pluralRatings(n: Int): String {
     }
 }
 
+private enum class StatsViewMode { Error, Loading, Empty, Ready }
+
 /**
  * Viewing stats card opened from the viewer's profile chip in Lists (or from the stats strip in Settings):
  * Bento KPI grid, status distribution bar, personal 1–10 score histogram, and top watched genres.
@@ -143,23 +158,31 @@ fun WatchStatsSheet(
     onRetry: (() -> Unit)? = null,
     onOpenGenre: ((Int) -> Unit)? = null,
 ) {
-    val stats = remember(lists.titles) { computeWatchStats(lists) }
+    val statsKey = remember(lists.titles) {
+        lists.titles.entries.map { it.key to it.value.entry }
+    }
+    val stats = remember(statsKey) { computeWatchStats(lists) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var revealed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { revealed = true }
+    LaunchedEffect(stats.totalTitles > 0) {
+        if (stats.totalTitles > 0 && !revealed) {
+            delay(180)
+            revealed = true
+        }
+    }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Nf.Surface,
-        contentColor = Nf.Text,
-        dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(40.dp, 4.dp).clip(CircleShape).background(Nf.Line)) },
-    ) {
+    val mode = when {
+        !lists.loaded && lists.error != null -> StatsViewMode.Error
+        !lists.loaded -> StatsViewMode.Loading
+        stats.totalTitles == 0 -> StatsViewMode.Empty
+        else -> StatsViewMode.Ready
+    }
+
+    NfBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) { dismiss ->
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.widthIn(max = 560.dp).fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp).padding(top = 4.dp, bottom = 26.dp),
             ) {
                 // Header: avatar + name + subtitle
@@ -168,8 +191,18 @@ fun WatchStatsSheet(
                         Modifier.size(48.dp).clip(CircleShape)
                             .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.55f), Nf.Pink.copy(alpha = 0.45f))))
                             .padding(2.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        PosterImage(profile.avatarUrl, Modifier.fillMaxSize().clip(CircleShape))
+                        if (profile.avatarUrl.isNullOrBlank()) {
+                            Box(
+                                Modifier.fillMaxSize().clip(CircleShape).background(Nf.SurfaceHi),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Person, null, tint = Nf.TextDim, modifier = Modifier.size(22.dp))
+                            }
+                        } else {
+                            PosterImage(profile.avatarUrl, Modifier.fillMaxSize().clip(CircleShape))
+                        }
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
@@ -191,9 +224,13 @@ fun WatchStatsSheet(
 
                 Spacer(Modifier.height(18.dp))
 
-                when {
-                    !lists.loaded && lists.error != null -> {
-                        Column(
+                AnimatedContent(
+                    targetState = mode,
+                    transitionSpec = { fadeIn(tween(NfMotion.Medium)) togetherWith fadeOut(tween(NfMotion.Fast)) },
+                    label = "stats-mode",
+                ) { m ->
+                    when (m) {
+                        StatsViewMode.Error -> Column(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Nf.Ink)
                                 .border(1.dp, Nf.Line, RoundedCornerShape(22.dp))
                                 .padding(horizontal = 22.dp, vertical = 26.dp),
@@ -204,7 +241,7 @@ fun WatchStatsSheet(
                             }
                             Text("Не получилось загрузить статистику", style = Type.Title, color = Nf.Text, modifier = Modifier.padding(top = 12.dp), textAlign = TextAlign.Center)
                             Text(
-                                lists.error,
+                                lists.error.orEmpty(),
                                 style = Type.Caption,
                                 color = Nf.TextMute,
                                 textAlign = TextAlign.Center,
@@ -224,20 +261,18 @@ fun WatchStatsSheet(
                                 )
                             }
                         }
-                    }
-                    !lists.loaded && lists.loading -> {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.weight(1f).height(98.dp).clip(RoundedCornerShape(20.dp)).shimmer())
-                            Box(Modifier.weight(1f).height(98.dp).clip(RoundedCornerShape(20.dp)).shimmer())
+                        StatsViewMode.Loading -> Column {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Box(Modifier.weight(1f).height(98.dp).clip(RoundedCornerShape(20.dp)).shimmer())
+                                Box(Modifier.weight(1f).height(98.dp).clip(RoundedCornerShape(20.dp)).shimmer())
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Box(Modifier.weight(1f).height(98.dp).clip(RoundedCornerShape(20.dp)).shimmer())
+                                Box(Modifier.weight(1f).height(98.dp).clip(RoundedCornerShape(20.dp)).shimmer())
+                            }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.weight(1f).height(98.dp).clip(RoundedCornerShape(20.dp)).shimmer())
-                            Box(Modifier.weight(1f).height(98.dp).clip(RoundedCornerShape(20.dp)).shimmer())
-                        }
-                    }
-                    stats.totalTitles == 0 -> {
-                        Column(
+                        StatsViewMode.Empty -> Column(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Nf.Ink)
                                 .border(1.dp, Nf.Line, RoundedCornerShape(22.dp))
                                 .padding(horizontal = 22.dp, vertical = 28.dp),
@@ -253,139 +288,141 @@ fun WatchStatsSheet(
                                 modifier = Modifier.padding(top = 6.dp),
                             )
                         }
-                    }
-                    else -> {
-                        // 2×2 Bento KPI tiles
-                        val (timeValue, timeSub) = remember(stats.estimatedMinutes) { formatWatchTime(stats.estimatedMinutes) }
-                        val scoreValue = stats.meanScore?.let { String.format(Locale.forLanguageTag("ru"), "%.2f", it).trimEnd('0').trimEnd(',', '.') } ?: "—"
-                        val scoreSub = if (stats.ratedCount > 0) "${stats.ratedCount} ${pluralRatings(stats.ratedCount)}" else "пока без оценок"
-                        val epSub = if (stats.touchedTitles > 0) "в ${stats.touchedTitles} ${pluralTitles(stats.touchedTitles)}" else "ещё не начато"
-                        val donePct = if (stats.totalTitles > 0) (stats.completedTitles * 100 / stats.totalTitles) else 0
-                        val doneSub = "из ${stats.totalTitles} · $donePct%"
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            StatBentoTile(
-                                icon = Icons.Rounded.Schedule,
-                                accent = Nf.Violet,
-                                label = "Время",
-                                value = timeValue,
-                                subtitle = timeSub,
-                                modifier = Modifier.weight(1f),
-                            )
-                            StatBentoTile(
-                                icon = Icons.Rounded.PlayCircleOutline,
-                                accent = Nf.Mint,
-                                label = "Серий",
-                                value = stats.totalEpisodes.toString(),
-                                subtitle = epSub,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            StatBentoTile(
-                                icon = Icons.Rounded.Star,
-                                accent = Nf.Amber,
-                                label = "Средняя оценка",
-                                value = scoreValue,
-                                subtitle = scoreSub,
-                                modifier = Modifier.weight(1f),
-                            )
-                            StatBentoTile(
-                                icon = Icons.Rounded.CheckCircle,
-                                accent = statusColor(ListStatus.Completed),
-                                label = "Досмотрено",
-                                value = stats.completedTitles.toString(),
-                                subtitle = doneSub,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        // Status distribution bar
-                        Spacer(Modifier.height(14.dp))
-                        Column(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Nf.Ink)
-                                .border(1.dp, Nf.Line, RoundedCornerShape(20.dp)).padding(16.dp),
-                        ) {
-                            Text("РАСПРЕДЕЛЕНИЕ ПО СПИСКАМ", style = Type.Overline, color = Nf.TextMute)
-                            Spacer(Modifier.height(12.dp))
-                            val nonZero = ListOrder.mapNotNull { st ->
-                                val c = stats.byStatus[st] ?: 0
-                                if (c > 0) st to c else null
+                        StatsViewMode.Ready -> Column {
+                            // 2×2 Bento KPI tiles
+                            val (timeValue, timeSub) = remember(stats.estimatedMinutes, stats.moviesOnly) {
+                                formatWatchTime(stats.estimatedMinutes, stats.moviesOnly)
                             }
-                            Row(
-                                Modifier.fillMaxWidth().height(9.dp).clip(CircleShape),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                nonZero.forEach { (st, count) ->
-                                    Box(
-                                        Modifier.weight(count.toFloat()).fillMaxHeight()
-                                            .clip(CircleShape).background(statusColor(st)),
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                ListOrder.forEach { st ->
-                                    val count = stats.byStatus[st] ?: 0
-                                    if (count > 0) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor(st)))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(st.title, style = Type.Caption, color = Nf.TextDim)
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("$count", style = Type.Label, color = Nf.Text)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                            val scoreValue = stats.meanScore?.let { String.format(Locale.forLanguageTag("ru"), "%.2f", it).trimEnd('0').trimEnd(',', '.') } ?: "—"
+                            val scoreSub = if (stats.ratedCount > 0) "${stats.ratedCount} ${pluralRatings(stats.ratedCount)}" else "пока без оценок"
+                            val epSub = if (stats.touchedTitles > 0) "в ${stats.touchedTitles} ${pluralTitles(stats.touchedTitles)}" else "ещё не начато"
+                            val donePct = if (stats.totalTitles > 0) (stats.completedTitles * 100 / stats.totalTitles) else 0
+                            val doneSub = "из ${stats.totalTitles} · $donePct%"
 
-                        // Personal 1–10 score histogram
-                        if (stats.ratedCount > 0) {
-                            Spacer(Modifier.height(12.dp))
-                            ScoreHistogramCard(stats.scoreHistogram, revealed)
-                        }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                StatBentoTile(
+                                    icon = Icons.Rounded.Schedule,
+                                    accent = Nf.Violet,
+                                    label = "Время",
+                                    value = timeValue,
+                                    subtitle = timeSub,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                StatBentoTile(
+                                    icon = Icons.Rounded.PlayCircleOutline,
+                                    accent = Nf.Mint,
+                                    label = "Серий",
+                                    value = stats.totalEpisodes.toString(),
+                                    subtitle = epSub,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                StatBentoTile(
+                                    icon = Icons.Rounded.Star,
+                                    accent = Nf.Amber,
+                                    label = "Средняя оценка",
+                                    value = scoreValue,
+                                    subtitle = scoreSub,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                StatBentoTile(
+                                    icon = Icons.Rounded.CheckCircle,
+                                    accent = statusColor(ListStatus.Completed),
+                                    label = "Досмотрено",
+                                    value = stats.completedTitles.toString(),
+                                    subtitle = doneSub,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
 
-                        // Top genres
-                        if (stats.topGenres.isNotEmpty()) {
-                            Spacer(Modifier.height(12.dp))
+                            // Status distribution bar
+                            Spacer(Modifier.height(14.dp))
                             Column(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Nf.Ink)
                                     .border(1.dp, Nf.Line, RoundedCornerShape(20.dp)).padding(16.dp),
                             ) {
-                                Text("ЛЮБИМЫЕ ЖАНРЫ", style = Type.Overline, color = Nf.TextMute)
-                                Spacer(Modifier.height(10.dp))
+                                Text("РАСПРЕДЕЛЕНИЕ ПО СПИСКАМ", style = Type.Overline, color = Nf.TextMute)
+                                Spacer(Modifier.height(12.dp))
+                                val nonZero = ListOrder.mapNotNull { st ->
+                                    val c = stats.byStatus[st] ?: 0
+                                    if (c > 0) st to c else null
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().height(9.dp).clip(CircleShape),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    nonZero.forEach { (st, count) ->
+                                        Box(
+                                            Modifier.weight(count.toFloat()).widthIn(min = 6.dp).fillMaxHeight()
+                                                .clip(CircleShape).background(statusColor(st)),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(12.dp))
                                 FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    stats.topGenres.forEachIndexed { idx, (genre, count) ->
-                                        val top = idx == 0
-                                        val gid = stats.topGenreIds[genre]
-                                        val clickable = gid != null && onOpenGenre != null
-                                        Row(
-                                            Modifier.clip(CircleShape)
-                                                .background(if (top) Nf.Violet.copy(alpha = 0.16f) else Nf.Surface)
-                                                .border(1.dp, if (top) Nf.Violet.copy(alpha = 0.45f) else Nf.Line, CircleShape)
-                                                .then(
-                                                    if (clickable) Modifier.pressable(0.94f) {
-                                                        onDismiss()
-                                                        onOpenGenre!!(gid!!)
-                                                    } else Modifier
-                                                )
-                                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(genre, style = Type.Label, color = if (top) Nf.Text else Nf.TextDim)
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("$count", style = Type.Caption, color = if (top) Nf.Violet else Nf.TextMute)
-                                            if (clickable) {
-                                                Spacer(Modifier.width(2.dp))
-                                                Icon(Icons.Rounded.ChevronRight, null, tint = Nf.TextMute, modifier = Modifier.size(14.dp))
+                                    ListOrder.forEach { st ->
+                                        val count = stats.byStatus[st] ?: 0
+                                        if (count > 0) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor(st)))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(st.title, style = Type.Caption, color = Nf.TextDim)
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("$count", style = Type.Label, color = Nf.Text)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Personal 1–10 score histogram
+                            if (stats.ratedCount > 0) {
+                                Spacer(Modifier.height(12.dp))
+                                ScoreHistogramCard(stats.scoreHistogram, revealed)
+                            }
+
+                            // Top genres
+                            if (stats.topGenres.isNotEmpty()) {
+                                Spacer(Modifier.height(12.dp))
+                                Column(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Nf.Ink)
+                                        .border(1.dp, Nf.Line, RoundedCornerShape(20.dp)).padding(16.dp),
+                                ) {
+                                    Text("ЛЮБИМЫЕ ЖАНРЫ", style = Type.Overline, color = Nf.TextMute)
+                                    Spacer(Modifier.height(10.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        stats.topGenres.forEachIndexed { idx, (genre, count) ->
+                                            val top = idx == 0
+                                            val gid = stats.topGenreIds[genre]
+                                            val clickable = gid != null && onOpenGenre != null
+                                            Row(
+                                                Modifier.clip(CircleShape)
+                                                    .background(if (top) Nf.Violet.copy(alpha = 0.16f) else Nf.Surface)
+                                                    .border(1.dp, if (top) Nf.Violet.copy(alpha = 0.45f) else Nf.Line, CircleShape)
+                                                    .then(
+                                                        if (clickable) Modifier.pressable(0.94f) {
+                                                            dismiss()
+                                                            onOpenGenre!!(gid!!)
+                                                        } else Modifier
+                                                    )
+                                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(genre, style = Type.Label, color = if (top) Nf.Text else Nf.TextDim)
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("$count", style = Type.Caption, color = if (top) Nf.Violet else Nf.TextMute)
+                                                if (clickable) {
+                                                    Spacer(Modifier.width(2.dp))
+                                                    Icon(Icons.Rounded.ChevronRight, null, tint = Nf.TextMute, modifier = Modifier.size(14.dp))
+                                                }
                                             }
                                         }
                                     }

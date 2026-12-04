@@ -1,19 +1,15 @@
 package app.neifur.ui.screens
 
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,6 +21,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -45,13 +42,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +65,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
@@ -77,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import app.neifur.data.WatchEntry
@@ -94,12 +92,18 @@ import app.neifur.ui.FavouriteStar
 import app.neifur.ui.FavouriteStudios
 import app.neifur.ui.FavouriteTint
 import app.neifur.ui.ListOverline
+import app.neifur.ui.NfDialog
+import app.neifur.ui.NfMotion
+import app.neifur.ui.NfToast
 import app.neifur.ui.rememberFavouriteStudios
+import app.neifur.ui.rememberNfHaptics
 import app.neifur.ui.Nf
 import app.neifur.ui.Tag
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
 import app.neifur.ui.shimmer
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 enum class SheetPage { Episodes, Translations }
 
@@ -234,6 +238,7 @@ fun EpisodesSheet(
     notice: String? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     var page by remember { mutableStateOf(startPage) }
     // Which episode the picker is choosing for, when the title has no studio yet.
     var choosingFor by remember { mutableStateOf(startFor) }
@@ -246,6 +251,13 @@ fun EpisodesSheet(
     var offsetY by remember { mutableFloatStateOf(0f) }
     var animJob by remember { mutableStateOf<Job?>(null) }
     var pointersDown by remember { mutableStateOf(false) }
+    val episodesListState = rememberLazyListState()
+    val initialRange = remember(state) {
+        val ready = state as? PlayState.Ready ?: return@remember 0
+        if (ready.episodes.size > 60 && ready.target >= 0) ready.target / 50 else 0
+    }
+    var selectedRange by remember { mutableIntStateOf(initialRange) }
+    var scrolledToInitialTarget by remember { mutableStateOf(false) }
 
     fun setDragOffset(v: Float) {
         if (dismissing) return
@@ -280,18 +292,18 @@ fun EpisodesSheet(
                 animate(
                     initialValue = offsetY,
                     targetValue = target,
-                    animationSpec = tween(210, easing = FastOutSlowInEasing),
+                    animationSpec = tween(210, easing = NfMotion.EaseStandard),
                 ) { v, _ -> offsetY = v }
             } finally {
                 animJob = null
-                onDismiss()
+                currentOnDismiss()
             }
         }
     }
 
     fun snapOpen() {
         if (dismissing) return
-        animateOffsetTo(0f, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
+        animateOffsetTo(0f, NfMotion.SpringGentle)
     }
 
     fun handleRelease(action: SheetReleaseAction) {
@@ -322,16 +334,22 @@ fun EpisodesSheet(
         if (!entered && sheetHeightPx > 0f) {
             offsetY = sheetHeightPx
             entered = true
-            animateOffsetTo(0f, spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow))
+            animateOffsetTo(0f, NfMotion.SpringGentle)
         }
     }
 
     val openedOnPicker = startPage == SheetPage.Translations
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp
 
     Dialog(
         onDismissRequest = ::dismissAnimated,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.setDimAmount(0f)
+            dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        }
         Box(Modifier.fillMaxSize()) {
             Box(
                 Modifier
@@ -346,7 +364,8 @@ fun EpisodesSheet(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.88f)
+                    .heightIn(max = maxSheetHeight)
+                    .wrapContentHeight()
                     .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height.toFloat() }
                     .pointerInput(Unit) {
                         awaitEachGesture {
@@ -407,18 +426,23 @@ fun EpisodesSheet(
                 ) {
                     Box(Modifier.size(40.dp, 4.dp).clip(CircleShape).background(Nf.Line))
                 }
-                Box(Modifier.fillMaxWidth().weight(1f).nestedScroll(dragController)) {
+                Box(Modifier.fillMaxWidth().weight(1f, fill = false).nestedScroll(dragController)) {
                     AnimatedContent(
                         page, label = "page",
                         transitionSpec = {
                             val dir = if (targetState == SheetPage.Translations) 1 else -1
-                            (slideInHorizontally(tween(280)) { it / 4 * dir } + fadeIn(tween(220))) togetherWith
-                                (slideOutHorizontally(tween(220)) { -it / 4 * dir } + fadeOut(tween(140)))
+                            (slideInHorizontally(tween(260, easing = NfMotion.EaseEmphasized)) { it / 4 * dir } + fadeIn(tween(200))) togetherWith
+                                (slideOutHorizontally(tween(200, easing = NfMotion.EaseStandard)) { -it / 4 * dir } + fadeOut(tween(140)))
                         },
                     ) { p ->
                         when (p) {
                             SheetPage.Episodes -> EpisodesPage(
                                 state, history, isMovie, accent, downloads,
+                                listState = episodesListState,
+                                range = selectedRange,
+                                onRangeSelect = { selectedRange = it },
+                                scrolledToInitial = scrolledToInitialTarget,
+                                onScrolledToInitial = { scrolledToInitialTarget = true },
                                 onPlay = { i ->
                                     if ((state as? PlayState.Ready)?.started == false) { choosingFor = i; page = SheetPage.Translations } else onPlay(i)
                                 },
@@ -474,20 +498,10 @@ fun EpisodesSheet(
                         }
                     }
 
-                    var lastNotice by remember { mutableStateOf("") }
-                    if (notice != null) lastNotice = notice
-                    androidx.compose.animation.AnimatedVisibility(
-                        notice != null,
-                        Modifier.align(Alignment.BottomCenter).padding(20.dp),
-                        enter = slideInVertically { it } + fadeIn(),
-                        exit = slideOutVertically { it } + fadeOut(),
-                    ) {
-                        Text(
-                            lastNotice, style = Type.Label, color = Nf.Text,
-                            modifier = Modifier.clip(RoundedCornerShape(18.dp)).background(Nf.SurfaceHi)
-                                .border(1.dp, Nf.Line, RoundedCornerShape(18.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
-                        )
-                    }
+                    NfToast(
+                        message = notice,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp, vertical = 16.dp),
+                    )
                 }
             }
         }
@@ -497,13 +511,18 @@ fun EpisodesSheet(
 @Composable
 private fun EpisodesPage(
     state: PlayState, history: List<WatchEntry>, isMovie: Boolean, accent: Color, downloads: DownloadsState,
+    listState: LazyListState,
+    range: Int,
+    onRangeSelect: (Int) -> Unit,
+    scrolledToInitial: Boolean,
+    onScrolledToInitial: () -> Unit,
     onPlay: (Int) -> Unit, onRetry: () -> Unit, onRange: (List<Episode>) -> Unit,
     onDownload: (Episode) -> Unit, onDownloadBatch: (List<Episode>) -> Unit, onCancelDownload: (Long) -> Unit,
     onResumeDownload: (Long) -> Unit, onRetryDownload: (Long) -> Unit, onDeleteDownload: (Long) -> Unit,
     onBindAtTop: (() -> Boolean) -> Unit,
     onTranslations: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxWidth().wrapContentHeight()) {
         Row(Modifier.padding(horizontal = 22.dp).padding(top = 4.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (isMovie) "Просмотр" else "Серии", style = Type.Display, color = Nf.Text, modifier = Modifier.weight(1f))
             (state as? PlayState.Ready)?.let { ready ->
@@ -587,6 +606,7 @@ private fun EpisodesPage(
                     EmptyState("Серий пока нет", "На Anime 365 ещё не загрузили ни одной серии этого тайтла")
                 } else Episodes(
                     state, history, isMovie, accent, downloads,
+                    listState, range, onRangeSelect, scrolledToInitial, onScrolledToInitial,
                     onPlay, onRange, onTranslations, onDownload, onCancelDownload, onResumeDownload, onRetryDownload, onDeleteDownload,
                     onBindAtTop,
                 )
@@ -597,27 +617,37 @@ private fun EpisodesPage(
 @Composable
 private fun Episodes(
     state: PlayState.Ready, history: List<WatchEntry>, isMovie: Boolean, accent: Color, downloads: DownloadsState,
+    list: LazyListState,
+    range: Int,
+    onRangeSelect: (Int) -> Unit,
+    scrolledToInitial: Boolean,
+    onScrolledToInitial: () -> Unit,
     onPlay: (Int) -> Unit, onRange: (List<Episode>) -> Unit, onTranslations: () -> Unit,
     onDownload: (Episode) -> Unit, onCancelDownload: (Long) -> Unit, onResumeDownload: (Long) -> Unit, onRetryDownload: (Long) -> Unit, onDeleteDownload: (Long) -> Unit,
     onBindAtTop: (() -> Boolean) -> Unit,
 ) {
     val eps = state.episodes
+    val haptics = rememberNfHaptics()
     // Long shows are split into ranges of 50; the sheet opens on the range you're watching.
     val chunk = 50
-    val ranges = if (eps.size > 60) eps.indices.chunked(chunk) else listOf(eps.indices.toList())
+    val ranges = remember(eps.size) { if (eps.size > 60) eps.indices.chunked(chunk) else listOf(eps.indices.toList()) }
+    val safeRange = range.coerceIn(0, (ranges.size - 1).coerceAtLeast(0))
     val resume = state.target
-    var range by remember { mutableIntStateOf(if (ranges.size > 1 && resume >= 0) resume / chunk else 0) }
-    val list = rememberLazyListState()
+    val scopeIdSet = remember(state.scope) { state.scope.mapTo(HashSet()) { it.id } }
+    val historyByEp = remember(history) { history.associateBy { it.episode } }
     SideEffect { onBindAtTop { isListAtTop(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) } }
-    LaunchedEffect(range) {
-        if (ranges.size > 1) onRange(ranges[range].map { eps[it] })
-        val pos = ranges.getOrNull(range).orEmpty().indexOf(resume)
-        if (pos > 2) list.scrollToItem(pos - 2)
+    LaunchedEffect(safeRange) {
+        if (ranges.size > 1) onRange(ranges[safeRange].map { eps[it] })
+        if (!scrolledToInitial) {
+            onScrolledToInitial()
+            val pos = ranges.getOrNull(safeRange).orEmpty().indexOf(resume)
+            if (pos > 2) list.scrollToItem(pos - 2)
+        }
     }
     val studio = state.studio
     var confirmDelete by remember { mutableStateOf<DownloadedEpisode?>(null) }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxWidth().wrapContentHeight()) {
         if (state.started) StudioSummary(state, accent, Modifier.padding(horizontal = 20.dp), onTranslations)
         else ChooseHint(accent, Modifier.padding(horizontal = 20.dp), onTranslations)
         if (ranges.size > 1) LazyRow(
@@ -625,28 +655,31 @@ private fun Episodes(
             modifier = Modifier.padding(top = 14.dp),
         ) {
             itemsIndexed(ranges) { i, r ->
-                val on = i == range
-                val bg by animateColorAsState(if (on) accent.copy(alpha = 0.2f) else Nf.SurfaceHi, label = "rg")
+                val on = i == safeRange
+                val bg by animateColorAsState(if (on) accent.copy(alpha = 0.2f) else Nf.SurfaceHi, NfMotion.colorSpec(), label = "rg")
                 Text(
                     "${eps[r.first()].number}–${eps[r.last()].number}", style = Type.Label, color = if (on) accent else Nf.TextDim,
                     modifier = Modifier.clip(CircleShape).background(bg)
                         .border(1.dp, if (on) accent.copy(alpha = 0.5f) else Color.Transparent, CircleShape)
-                        .clickable { range = i }.padding(horizontal = 14.dp, vertical = 8.dp),
+                        .pressable(0.94f) {
+                            if (!on) haptics.tick()
+                            onRangeSelect(i)
+                        }.padding(horizontal = 14.dp, vertical = 8.dp),
                 )
             }
         }
         LazyColumn(
             state = list,
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f, fill = false),
         ) {
-            items(ranges.getOrNull(range).orEmpty(), key = { eps[it].id }) { i ->
+            items(ranges.getOrNull(safeRange).orEmpty(), key = { eps[it].id }) { i ->
                 val ep = eps[i]
                 // Unknown until this range's translations are in (long shows): don't call it missing yet.
-                val counted = state.studios != null && state.scope.any { it.id == ep.id }
+                val counted = state.studios != null && ep.id in scopeIdSet
                 val missing = studio != null && counted && !studio.has(ep.id)
                 EpisodeRow(
-                    ep, isMovie, history.firstOrNull { it.episode == ep.number }, ep.number in 1..state.watchedOnSite, accent, i == resume,
+                    ep, isMovie, historyByEp[ep.number], ep.number in 1..state.watchedOnSite, accent, i == resume,
                     missingNote = if (missing) "Нет у ${studio!!.author}" + (state.fallbackFor(ep)?.let { " · включится ${it.author}" } ?: "") else null,
                     downloaded = downloads.find(ep.id),
                     downloadStatus = downloads.active[ep.id],
@@ -661,13 +694,13 @@ private fun Episodes(
     }
 
     confirmDelete?.let { dl ->
-        AlertDialog(
-            onDismissRequest = { confirmDelete = null },
-            containerColor = Nf.SurfaceHi, titleContentColor = Nf.Text, textContentColor = Nf.TextDim,
-            title = { Text("Удалить загрузку?", style = Type.Section) },
-            text = { Text("${dl.episodeLabel} (${formatBytes(dl.sizeBytes)}) будет удалена с телефона.", style = Type.Body) },
-            confirmButton = { TextButton({ onDeleteDownload(dl.episodeId); confirmDelete = null }) { Text("Удалить", color = Nf.Red, style = Type.Label) } },
-            dismissButton = { TextButton({ confirmDelete = null }) { Text("Отмена", color = Nf.Text, style = Type.Label) } },
+        NfDialog(
+            title = "Удалить загрузку?",
+            message = "${dl.episodeLabel} (${formatBytes(dl.sizeBytes)}) будет удалена с телефона.",
+            confirmText = "Удалить",
+            destructive = true,
+            onConfirm = { onDeleteDownload(dl.episodeId); confirmDelete = null },
+            onDismiss = { confirmDelete = null },
         )
     }
 }
@@ -730,7 +763,10 @@ fun StudioSummary(state: PlayState.Ready, accent: Color, modifier: Modifier = Mo
                 Text("Сменить", style = Type.Label, color = accent)
             }
         }
-        if (s != null && state.scope.size > 1) {
+        if (state.studios == null && state.episodes.size > 1) {
+            Box(Modifier.padding(top = 12.dp).fillMaxWidth().height(6.dp).clip(CircleShape).shimmer())
+            Box(Modifier.padding(top = 7.dp).width(150.dp).height(10.dp).clip(CircleShape).shimmer())
+        } else if (s != null && state.scope.size > 1) {
             CoverageBar(s, state.scope, accent, Modifier.padding(top = 12.dp))
             Text(Studios.coverageText(s, state.scope), style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 7.dp))
         }
@@ -816,48 +852,63 @@ private fun EpisodeDownloadButton(
     onRetry: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    when {
-        status is DownloadStatus.Running -> Box(
-            Modifier.size(34.dp).clip(CircleShape).background(Nf.Violet.copy(alpha = 0.14f)).pressable(0.88f, onClick = onCancel),
+    val (action, bg, content) = when {
+        status is DownloadStatus.Running -> Triple(
+            onCancel,
+            Nf.Violet.copy(alpha = 0.14f),
+            @Composable {
+                if (status.totalBytes > 0L) CircularProgressIndicator(
+                    progress = { status.progress.coerceIn(0.05f, 1f) },
+                    modifier = Modifier.size(32.dp), color = Nf.Violet, trackColor = Nf.Line, strokeWidth = 2.5.dp,
+                ) else CircularProgressIndicator(modifier = Modifier.size(28.dp), color = Nf.Violet, strokeWidth = 2.5.dp)
+                Icon(Icons.Rounded.Close, "Отменить загрузку", tint = Nf.Violet, modifier = Modifier.size(14.dp))
+            },
+        )
+        status is DownloadStatus.Queued -> Triple(
+            onCancel,
+            Nf.Violet.copy(alpha = 0.14f),
+            @Composable {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp), color = Nf.Violet.copy(alpha = 0.7f), strokeWidth = 2.dp)
+                Icon(Icons.Rounded.Close, "Отменить загрузку", tint = Nf.Violet, modifier = Modifier.size(14.dp))
+            },
+        )
+        status is DownloadStatus.WaitingWifi -> Triple(
+            onCancel,
+            Nf.Amber.copy(alpha = 0.16f),
+            @Composable { Icon(Icons.Rounded.Wifi, "Ожидание Wi-Fi (нажмите для отмены)", tint = Nf.Amber, modifier = Modifier.size(17.dp)) },
+        )
+        status is DownloadStatus.Paused -> Triple(
+            onResume,
+            Nf.SurfaceHi,
+            @Composable { Icon(Icons.Rounded.PlayArrow, "Продолжить загрузку", tint = Nf.Mint, modifier = Modifier.size(18.dp)) },
+        )
+        status is DownloadStatus.Failed -> Triple(
+            onRetry,
+            Nf.Red.copy(alpha = 0.14f),
+            @Composable { Icon(Icons.Rounded.Refresh, "Повторить загрузку", tint = Nf.Red, modifier = Modifier.size(18.dp)) },
+        )
+        downloaded != null -> Triple(
+            onDelete,
+            Nf.Mint.copy(alpha = 0.14f),
+            @Composable { Icon(Icons.Rounded.DownloadDone, "Удалить загрузку", tint = Nf.Mint, modifier = Modifier.size(18.dp)) },
+        )
+        else -> Triple(
+            onDownload,
+            Nf.SurfaceHi,
+            @Composable { Icon(Icons.Rounded.Download, "Скачать серию", tint = Nf.TextDim, modifier = Modifier.size(18.dp)) },
+        )
+    }
+    Box(
+        Modifier.size(44.dp).clip(CircleShape).pressable(0.88f, onClick = action),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(34.dp).clip(CircleShape).background(bg)
+                .then(if (status is DownloadStatus.Paused) Modifier.border(1.dp, Nf.Line, CircleShape) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            if (status.totalBytes > 0L) CircularProgressIndicator(
-                progress = { status.progress.coerceIn(0.05f, 1f) },
-                modifier = Modifier.size(32.dp), color = Nf.Violet, trackColor = Nf.Line, strokeWidth = 2.5.dp,
-            ) else CircularProgressIndicator(modifier = Modifier.size(28.dp), color = Nf.Violet, strokeWidth = 2.5.dp)
-            Icon(Icons.Rounded.Close, "Отменить загрузку", tint = Nf.Violet, modifier = Modifier.size(14.dp))
+            content()
         }
-        status is DownloadStatus.Queued -> Box(
-            Modifier.size(34.dp).clip(CircleShape).background(Nf.Violet.copy(alpha = 0.14f)).pressable(0.88f, onClick = onCancel),
-            contentAlignment = Alignment.Center,
-        ) {
-            CircularProgressIndicator(modifier = Modifier.size(28.dp), color = Nf.Violet.copy(alpha = 0.7f), strokeWidth = 2.dp)
-            Icon(Icons.Rounded.Close, "Отменить загрузку", tint = Nf.Violet, modifier = Modifier.size(14.dp))
-        }
-        status is DownloadStatus.WaitingWifi -> Box(
-            Modifier.size(34.dp).clip(CircleShape).background(Nf.Amber.copy(alpha = 0.16f)).pressable(0.88f, onClick = onCancel),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.Wifi, "Ожидание Wi-Fi (нажмите для отмены)", tint = Nf.Amber, modifier = Modifier.size(17.dp))
-        }
-        status is DownloadStatus.Paused -> Box(
-            Modifier.size(34.dp).clip(CircleShape).background(Nf.SurfaceHi).border(1.dp, Nf.Line, CircleShape).pressable(0.88f, onClick = onResume),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.PlayArrow, "Продолжить загрузку", tint = Nf.Mint, modifier = Modifier.size(18.dp))
-        }
-        status is DownloadStatus.Failed -> Box(
-            Modifier.size(34.dp).clip(CircleShape).background(Nf.Red.copy(alpha = 0.14f)).pressable(0.88f, onClick = onRetry),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Rounded.Refresh, "Повторить загрузку", tint = Nf.Red, modifier = Modifier.size(18.dp)) }
-        downloaded != null -> Box(
-            Modifier.size(34.dp).clip(CircleShape).background(Nf.Mint.copy(alpha = 0.14f)).pressable(0.88f, onClick = onDelete),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Rounded.DownloadDone, "Удалить загрузку", tint = Nf.Mint, modifier = Modifier.size(18.dp)) }
-        else -> Box(
-            Modifier.size(34.dp).clip(CircleShape).background(Nf.SurfaceHi).pressable(0.88f, onClick = onDownload),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Rounded.Download, "Скачать серию", tint = Nf.TextDim, modifier = Modifier.size(18.dp)) }
     }
 }
 
@@ -878,10 +929,12 @@ internal fun nextBatchToDownload(
         .take(count)
 }
 
+private val UPLOADED_DATE_FORMAT = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru"))
+
 /** "2023-09-29 18:05:57" → "Вышла 29 сент. 2023". */
 private fun uploaded(s: String?): String? = runCatching {
     val d = java.time.LocalDate.parse(s!!.take(10))
-    "Вышла " + d.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.forLanguageTag("ru")))
+    "Вышла " + d.format(UPLOADED_DATE_FORMAT)
 }.getOrNull()
 
 /**
@@ -896,6 +949,7 @@ private fun TranslationsPage(
     onBindAtTop: (() -> Boolean) -> Unit,
     onBack: () -> Unit, onPick: (Studio) -> Unit,
 ) {
+    val haptics = rememberNfHaptics()
     val groups = state?.studios.orEmpty()
     val kinds = groups.keys.toList()
     val ep = startFor?.let { state?.episodes?.getOrNull(it) }
@@ -904,7 +958,7 @@ private fun TranslationsPage(
     }
     val scope = state?.scope.orEmpty()
     val fav = rememberFavouriteStudios()
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxWidth().wrapContentHeight()) {
         Row(Modifier.padding(start = if (showBack) 12.dp else 22.dp, end = 22.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (showBack) {
                 Box(Modifier.size(40.dp).clip(CircleShape).pressable(0.85f, onClick = onBack), contentAlignment = Alignment.Center) {
@@ -951,10 +1005,13 @@ private fun TranslationsPage(
         ) {
             items(kinds) { k ->
                 val on = k == kind
-                val bg by animateColorAsState(if (on) accent.copy(alpha = 0.2f) else Nf.SurfaceHi, label = "kd")
+                val bg by animateColorAsState(if (on) accent.copy(alpha = 0.2f) else Nf.SurfaceHi, NfMotion.colorSpec(), label = "kd")
                 Row(
                     Modifier.clip(CircleShape).background(bg).border(1.dp, if (on) accent.copy(alpha = 0.5f) else Color.Transparent, CircleShape)
-                        .clickable { kind = k }.padding(horizontal = 13.dp, vertical = 8.dp),
+                        .pressable(0.94f) {
+                            if (!on) haptics.tick()
+                            kind = k
+                        }.padding(horizontal = 13.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(kindIcon(k), null, tint = if (on) accent else Nf.TextMute, modifier = Modifier.size(15.dp))
@@ -984,7 +1041,7 @@ private fun TranslationsPage(
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f, fill = false),
         ) {
             if (favs.isNotEmpty()) {
                 item(key = "h-fav") {
@@ -1009,6 +1066,7 @@ private fun StudioRow(
     s: Studio, state: PlayState.Ready, ep: Episode?, accent: Color, scope: List<Episode>, isFav: Boolean,
     fav: FavouriteStudios, onPick: (Studio) -> Unit, modifier: Modifier,
 ) {
+    val haptics = rememberNfHaptics()
     val on = s.key == state.studio?.key
     val lacks = ep != null && !s.has(ep.id)
     val shape = RoundedCornerShape(16.dp)
@@ -1017,12 +1075,15 @@ private fun StudioRow(
             .background(
                 when {
                     on -> accent.copy(alpha = 0.10f)
-                    isFav -> FavouriteTint.copy(alpha = if (lacks) 0.03f else 0.06f)
+                    isFav -> Nf.Amber.copy(alpha = if (lacks) 0.03f else 0.06f)
                     else -> Color.Transparent
                 }
             )
-            .then(if (isFav) Modifier.border(1.dp, FavouriteTint.copy(alpha = if (on) 0.4f else 0.16f), shape) else Modifier)
-            .clickable(enabled = !lacks) { onPick(s) }.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
+            .then(if (isFav) Modifier.border(1.dp, Nf.Amber.copy(alpha = if (on) 0.4f else 0.16f), shape) else Modifier)
+            .pressable(0.98f, enabled = !lacks) {
+                haptics.confirm()
+                onPick(s)
+            }.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
