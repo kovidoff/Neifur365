@@ -6,15 +6,16 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -49,23 +51,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.neifur.AnimeStub
@@ -116,10 +120,10 @@ class LibraryVm(private val c: Container) : ViewModel() {
     val expired = c.account.expired
     val lists = c.lists.state
     val downloads = c.downloads.state
-    val history = c.prefs.history
-    val favorites = c.prefs.favorites
-    val alertsAsked = c.prefs.alertsAsked
-    val alertsOn = c.prefs.alerts
+    val history = c.historyState
+    val favorites = c.favoritesState
+    val alertsAsked = c.alertsAskedState
+    val alertsOn = c.alertsState
     var status by mutableStateOf(ListStatus.Watching)
     var quickFilter by mutableStateOf(ListQuickFilter.All)
     var query by mutableStateOf("")
@@ -170,10 +174,11 @@ class LibraryVm(private val c: Container) : ViewModel() {
 
     fun forget(entry: WatchEntry) = viewModelScope.launch {
         val savedPick = c.prefs.pick(entry.animeId)
+        val removedEntries = c.historyState.value.filter { it.animeId == entry.animeId }.ifEmpty { listOf(entry) }
         c.prefs.removeFromHistory(entry.animeId)
         notice = LibraryNotice("Убрано из «Продолжить»") {
             notice = null
-            viewModelScope.launch { c.prefs.restoreHistoryEntry(entry, savedPick) }
+            viewModelScope.launch { c.prefs.restoreHistoryEntries(removedEntries, savedPick) }
         }
     }
 }
@@ -195,10 +200,10 @@ fun LibraryScreen(
     val expired by vm.expired.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
-    val history by vm.history.collectAsStateWithLifecycle(emptyList())
-    val favorites by vm.favorites.collectAsStateWithLifecycle(emptyList())
-    val alertsAsked by vm.alertsAsked.collectAsStateWithLifecycle(true)
-    val alertsOn by vm.alertsOn.collectAsStateWithLifecycle(true)
+    val history by vm.history.collectAsStateWithLifecycle()
+    val favorites by vm.favorites.collectAsStateWithLifecycle()
+    val alertsAsked by vm.alertsAsked.collectAsStateWithLifecycle()
+    val alertsOn by vm.alertsOn.collectAsStateWithLifecycle()
     val recent = remember(history, lists.titles) { filterContinueWatching(history, lists.titles) }
     var editing by remember { mutableStateOf<ListedTitle?>(null) }
     var signIn by remember { mutableStateOf(false) }
@@ -207,6 +212,10 @@ fun LibraryScreen(
     val focus = LocalFocusManager.current
     val signedIn = account is AccountState.SignedIn
     LaunchedEffect(signedIn) { if (signedIn) vm.refreshIfStale() }
+    LifecycleResumeEffect(signedIn) {
+        if (signedIn) vm.refreshIfStale()
+        onPauseOrDispose {}
+    }
     LaunchedEffect(signedIn, lists.loaded, lists.updatedAt) { if (signedIn && lists.loaded) vm.ensureAiredCounts() }
     LaunchedEffect(vm.notice) {
         val n = vm.notice ?: return@LaunchedEffect
@@ -233,6 +242,13 @@ fun LibraryScreen(
 
     val gridState = rememberLazyGridState()
     LaunchedEffect(scrollTopSignal) { if (scrollTopSignal > 0) gridState.animateScrollToItem(0) }
+    var prevStatus by rememberSaveable { mutableStateOf(vm.status) }
+    LaunchedEffect(vm.status) {
+        if (prevStatus != vm.status) {
+            prevStatus = vm.status
+            gridState.scrollToItem(0)
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Nf.Ink)) {
         PullToRefreshBox(
@@ -241,7 +257,7 @@ fun LibraryScreen(
         ) {
             LazyVerticalGrid(
                 GridCells.Fixed(cols), state = gridState, modifier = Modifier.fillMaxSize().statusBarsPadding().imePadding(),
-                contentPadding = PaddingValues(start = padH, end = padH, bottom = 120.dp),
+                contentPadding = PaddingValues(start = padH, end = padH, bottom = bottomBarContentPadding()),
                 horizontalArrangement = Arrangement.spacedBy(if (layout.isTablet) 14.dp else 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -250,12 +266,12 @@ fun LibraryScreen(
                 }
 
                 if (recent.isNotEmpty() && vm.query.isBlank()) item(span = { GridItemSpan(cols) }, key = "continue") {
-                    ContinueStrip(recent, lists.titles, open, onForget = { vm.forget(it) })
+                    ContinueStrip(recent, lists.titles, padH, open, onForget = { vm.forget(it) })
                 }
 
                 if (signedIn) {
                     item(span = { GridItemSpan(cols) }, key = "tabs") {
-                        StatusTabs(vm.status, { lists.count(it) }, lists.loaded) {
+                        StatusTabs(vm.status, { lists.count(it) }, lists.loaded, padH) {
                             if (it != vm.status) {
                                 vm.status = it
                                 vm.quickFilter = ListQuickFilter.All
@@ -277,6 +293,7 @@ fun LibraryScreen(
                             QuickFilterRow(
                                 options = quickOptions,
                                 selected = vm.quickFilter,
+                                padH = padH,
                                 onSelect = { vm.quickFilter = it },
                             )
                         }
@@ -341,28 +358,12 @@ fun LibraryScreen(
             }
         }
 
-        var lastNotice by remember { mutableStateOf(LibraryNotice("")) }
-        if (vm.notice != null) lastNotice = vm.notice!!
-        AnimatedVisibility(
-            vm.notice != null, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 96.dp),
-            enter = fadeIn(), exit = fadeOut(),
-        ) {
-            Row(
-                Modifier.clip(RoundedCornerShape(18.dp)).background(Nf.SurfaceHi).border(1.dp, Nf.Line, RoundedCornerShape(18.dp))
-                    .padding(start = 16.dp, end = if (lastNotice.onUndo != null) 10.dp else 16.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(lastNotice.text, style = Type.Label, color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                lastNotice.onUndo?.let { undo ->
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        "Отменить", style = Type.Label, color = Nf.Violet,
-                        modifier = Modifier.clip(CircleShape).background(Nf.Violet.copy(alpha = 0.16f))
-                            .pressable(0.92f) { undo() }.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-            }
-        }
+        NfToast(
+            message = vm.notice?.text,
+            actionLabel = if (vm.notice?.onUndo != null) "Отменить" else null,
+            onAction = vm.notice?.onUndo,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp).padding(bottom = bottomBarContentPadding(6.dp)),
+        )
     }
 
     editing?.let { t ->
@@ -402,13 +403,17 @@ fun LibraryScreen(
 private fun QuickFilterRow(
     options: List<ListQuickFilter>,
     selected: ListQuickFilter,
+    padH: Dp,
     onSelect: (ListQuickFilter) -> Unit,
 ) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(options, key = { it.name }) { opt ->
+    Row(
+        Modifier.fillMaxWidth().fullBleed(padH).horizontalScroll(rememberScrollState()).padding(horizontal = padH),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { opt ->
             val on = opt == selected
-            val bg by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.18f) else Nf.Surface, label = "qfb")
-            val br by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.55f) else Nf.Line, label = "qfbr")
+            val bg by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.18f) else Nf.Surface, NfMotion.colorSpec(), label = "qfb")
+            val br by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.55f) else Nf.Line, NfMotion.colorSpec(), label = "qfbr")
             Text(
                 opt.label,
                 style = Type.Label,
@@ -436,9 +441,9 @@ private fun ListToolsRow(
 ) {
     val searchActive = query.isNotBlank()
     val sortActive = sort != ListSort.Default
-    val searchBorder by animateColorAsState(if (searchActive) Nf.Violet.copy(alpha = 0.5f) else Nf.Line, label = "lsb")
-    val sortBg by animateColorAsState(if (sortActive) Nf.Violet.copy(alpha = 0.16f) else Nf.Surface, label = "lsbg")
-    val sortBorder by animateColorAsState(if (sortActive) Nf.Violet.copy(alpha = 0.5f) else Nf.Line, label = "lsbr")
+    val searchBorder by animateColorAsState(if (searchActive) Nf.Violet.copy(alpha = 0.5f) else Nf.Line, NfMotion.colorSpec(), label = "lsb")
+    val sortBg by animateColorAsState(if (sortActive) Nf.Violet.copy(alpha = 0.16f) else Nf.Surface, NfMotion.colorSpec(), label = "lsbg")
+    val sortBorder by animateColorAsState(if (sortActive) Nf.Violet.copy(alpha = 0.5f) else Nf.Line, NfMotion.colorSpec(), label = "lsbr")
     Box(Modifier.fillMaxWidth()) {
         Row(Modifier.widthIn(max = 560.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
@@ -463,7 +468,7 @@ private fun ListToolsRow(
             AnimatedVisibility(query.isNotEmpty(), enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f)) {
                 Icon(
                     Icons.Rounded.Close, "Очистить поиск", tint = Nf.TextDim,
-                    modifier = Modifier.size(30.dp).clip(CircleShape).clickable { onQuery("") }.padding(6.dp),
+                    modifier = Modifier.size(30.dp).clip(CircleShape).pressable(0.88f) { onQuery("") }.padding(6.dp),
                 )
             }
         }
@@ -473,9 +478,15 @@ private fun ListToolsRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.AutoMirrored.Rounded.Sort, "Сортировка", tint = if (sortActive) Nf.Violet else Nf.TextDim, modifier = Modifier.size(18.dp))
-            if (sortActive) {
-                Spacer(Modifier.width(6.dp))
-                Text(sort.chip, style = Type.Label, color = Nf.Violet, maxLines = 1)
+            AnimatedVisibility(
+                sortActive,
+                enter = fadeIn(NfMotion.quickSpec()) + expandHorizontally(NfMotion.sizeSpec()),
+                exit = fadeOut(NfMotion.quickSpec()) + shrinkHorizontally(NfMotion.sizeSpec()),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(sort.chip, style = Type.Label, color = Nf.Violet, maxLines = 1)
+                }
             }
         }
     }
@@ -516,7 +527,7 @@ private fun EmptySearch(
         }
         Text(
             "Сбросить поиск", style = Type.Label, color = Nf.Violet,
-            modifier = Modifier.padding(top = 14.dp).clip(CircleShape).clickable(onClick = onClear).padding(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.padding(top = 14.dp).clip(CircleShape).pressable(0.95f, onClick = onClear).padding(horizontal = 14.dp, vertical = 8.dp),
         )
     }
 }
@@ -581,17 +592,18 @@ private fun Header(account: AccountState, downloads: DownloadsState, onDownloads
 
 /** Status pills with counts; the open one takes its list's colour. */
 @Composable
-private fun StatusTabs(current: ListStatus, count: (ListStatus) -> Int, loaded: Boolean, onPick: (ListStatus) -> Unit) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp),
-        modifier = Modifier.padding(top = 6.dp),
+private fun StatusTabs(current: ListStatus, count: (ListStatus) -> Int, loaded: Boolean, padH: Dp, onPick: (ListStatus) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().fullBleed(padH).padding(top = 6.dp).horizontalScroll(rememberScrollState()).padding(horizontal = padH, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(ListOrder) { s ->
+        ListOrder.forEach { s ->
             val on = s == current
             val c = statusColor(s)
-            val bg by animateColorAsState(if (on) c.copy(alpha = 0.18f) else Nf.Surface, label = "tb")
+            val bg by animateColorAsState(if (on) c.copy(alpha = 0.18f) else Nf.Surface, NfMotion.colorSpec(), label = "tb")
+            val br by animateColorAsState(if (on) c.copy(alpha = 0.55f) else Nf.Line, NfMotion.colorSpec(), label = "tbr")
             Row(
-                Modifier.clip(CircleShape).background(bg).border(1.dp, if (on) c.copy(alpha = 0.55f) else Nf.Line, CircleShape)
+                Modifier.clip(CircleShape).background(bg).border(1.dp, br, CircleShape)
                     .pressable(0.95f) { onPick(s) }.padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -619,7 +631,7 @@ private fun SwipeableWideRow(
     onComplete: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberNfHaptics()
     val currentComplete by rememberUpdatedState(onComplete)
     val currentRemove by rememberUpdatedState(onRemove)
     val dismissState = rememberSwipeToDismissBoxState(
@@ -627,7 +639,7 @@ private fun SwipeableWideRow(
             when (value) {
                 SwipeToDismissBoxValue.EndToStart -> { currentRemove(); true }
                 SwipeToDismissBoxValue.StartToEnd -> { currentComplete(); true }
-                SwipeToDismissBoxValue.Settled -> false
+                SwipeToDismissBoxValue.Settled -> true
             }
         },
         positionalThreshold = { it * 0.36f },
@@ -641,7 +653,7 @@ private fun SwipeableWideRow(
     // Single crisp haptic tick when the finger crosses the action threshold.
     val crossed = dismissState.targetValue != SwipeToDismissBoxValue.Settled
     LaunchedEffect(crossed) {
-        if (crossed) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (crossed) haptics.tick()
     }
 
     val shape = RoundedCornerShape(20.dp)
@@ -650,17 +662,20 @@ private fun SwipeableWideRow(
         modifier = modifier.fillMaxWidth().clip(shape),
         backgroundContent = {
             val dir = dismissState.dismissDirection
+            var lastDir by remember { mutableStateOf(SwipeToDismissBoxValue.StartToEnd) }
+            if (dir != SwipeToDismissBoxValue.Settled) lastDir = dir
             val removing = dir == SwipeToDismissBoxValue.EndToStart
             val completing = dir == SwipeToDismissBoxValue.StartToEnd
             val completeColor = statusColor(ListStatus.Completed)
+            val baseColor = if (lastDir == SwipeToDismissBoxValue.EndToStart) Nf.Red else completeColor
             val targetBg = when {
                 removing && crossed -> Nf.Red.copy(alpha = 0.88f)
                 removing -> Nf.Red.copy(alpha = 0.24f)
                 completing && crossed -> completeColor.copy(alpha = 0.86f)
                 completing -> completeColor.copy(alpha = 0.22f)
-                else -> Color.Transparent
+                else -> baseColor.copy(alpha = 0f)
             }
-            val bg by animateColorAsState(targetBg, label = "sw-bg")
+            val bg by animateColorAsState(targetBg, NfMotion.colorSpec(), label = "sw-bg")
             val iconScale by animateFloatAsState(
                 if (crossed) 1.18f else 0.92f,
                 spring(dampingRatio = 0.55f, stiffness = 460f),
@@ -701,19 +716,19 @@ private fun SwipeableWideRow(
  */
 @Composable
 private fun WideRow(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onEdit: () -> Unit, onBump: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberNfHaptics()
     val c = statusColor(t.status)
     Row(
         modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Nf.Surface)
-            .combinedClickable(onClick = onOpen, onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onEdit() })
+            .pressable(0.985f, onLongClick = onEdit, onClick = onOpen)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box {
-            val shape = RoundedCornerShape(12.dp)
+        val shape = RoundedCornerShape(12.dp)
+        Box(Modifier.sharedPoster("poster/lists/${t.entry.seriesId}", shape).width(62.dp).aspectRatio(0.7f).clip(shape)) {
             PosterImage(
-                t.series?.posterUrlSmall ?: t.series?.posterUrl ?: t.entry.posterUrl,
-                Modifier.sharedPoster("poster/lists/${t.entry.seriesId}", shape).width(62.dp).aspectRatio(0.7f).clip(shape),
+                t.series?.posterUrl ?: t.series?.posterUrlSmall ?: t.entry.posterUrl,
+                Modifier.fillMaxSize(),
             )
             if (t.status == ListStatus.Watching && t.behind > 0) Text(
                 "+${t.behind}", style = Type.Caption.copy(fontSize = 11.sp), color = Nf.Ink,
@@ -729,8 +744,9 @@ private fun WideRow(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onEd
             )
             Text(ListProgress.line(t), style = Type.Caption, color = Nf.TextMute, maxLines = 1, modifier = Modifier.padding(top = 3.dp))
             ListProgress.fraction(t)?.let { f ->
+                val animatedFraction by animateFloatAsState(f, NfMotion.mediumSpec(), label = "wp")
                 Box(Modifier.padding(top = 9.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(Nf.Line)) {
-                    Box(Modifier.fillMaxWidth(f).fillMaxHeight().clip(CircleShape).background(c))
+                    Box(Modifier.fillMaxWidth(animatedFraction).fillMaxHeight().clip(CircleShape).background(c))
                 }
             }
         }
@@ -742,7 +758,7 @@ private fun WideRow(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onEd
             Column(
                 Modifier.size(54.dp).clip(RoundedCornerShape(16.dp)).background(if (canBump) c.copy(alpha = 0.14f) else Nf.SurfaceHi)
                     .border(1.dp, if (canBump) c.copy(alpha = 0.35f) else Color.Transparent, RoundedCornerShape(16.dp))
-                    .pressable(0.9f, enabled = canBump) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onBump() }
+                    .pressable(0.9f, enabled = canBump) { haptics.confirm(); onBump() }
                     .semantics(mergeDescendants = true) { contentDescription = "Отметить серию просмотренной" },
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
             ) {
@@ -756,16 +772,15 @@ private fun WideRow(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onEd
 /** Planned and finished titles: a poster grid. Finished ones carry the viewer's own score. */
 @Composable
 private fun GridCard(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onEdit: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
-    Column(modifier.combinedClickable(onClick = onOpen, onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onEdit() })) {
-        Box {
+    Column(modifier.pressable(0.96f, onLongClick = onEdit, onClick = onOpen)) {
+        Box(Modifier.sharedPoster("poster/lists/${t.entry.seriesId}", PosterShape).fillMaxWidth().aspectRatio(0.7f).clip(PosterShape)) {
             PosterImage(
                 t.series?.posterUrl ?: t.series?.posterUrlSmall ?: t.entry.posterUrl,
-                Modifier.sharedPoster("poster/lists/${t.entry.seriesId}", PosterShape).fillMaxWidth().aspectRatio(0.7f).clip(PosterShape),
+                Modifier.fillMaxSize(),
             )
             val mine = t.entry.score
             if (t.status == ListStatus.Completed && mine != null) Row(
-                Modifier.align(Alignment.TopStart).padding(7.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xD9090910))
+                Modifier.align(Alignment.TopStart).padding(7.dp).clip(RoundedCornerShape(9.dp)).background(Nf.ScrimBadge)
                     .padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -779,7 +794,7 @@ private fun GridCard(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onE
             )
         }
         Spacer(Modifier.height(8.dp))
-        Text(t.series?.title ?: t.entry.title.substringBefore(" / "), style = Type.Label, color = Nf.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(t.series?.title ?: t.entry.title.substringBefore(" / "), style = Type.Label, color = Nf.Text, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
         val line = ListProgress.line(t)
         if (line.isNotBlank()) Text(line, style = Type.Caption, color = Nf.TextMute, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
     }
@@ -803,12 +818,25 @@ private fun EmptyList(s: ListStatus) {
     }
 }
 
+private fun Modifier.fullBleed(padH: Dp): Modifier = layout { measurable, constraints ->
+    val padPx = padH.roundToPx()
+    val width = if (constraints.hasBoundedWidth) constraints.maxWidth + padPx * 2 else constraints.maxWidth
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(constraints.maxWidth, placeable.height) {
+        placeable.place(-padPx, 0)
+    }
+}
+
 /** Episodes started on this phone, newest first. The cross forgets a title entirely (progress and studio). */
 @Composable
-private fun ContinueStrip(recent: List<WatchEntry>, listed: Map<Long, ListedTitle>, open: OpenAnime, onForget: (WatchEntry) -> Unit) {
+private fun ContinueStrip(recent: List<WatchEntry>, listed: Map<Long, ListedTitle>, padH: Dp, open: OpenAnime, onForget: (WatchEntry) -> Unit) {
     Column(Modifier.padding(top = 4.dp)) {
         Text("Продолжить просмотр", style = Type.Section, color = Nf.Text, modifier = Modifier.padding(top = 6.dp, bottom = 12.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(end = 4.dp)) {
+        LazyRow(
+            Modifier.fillMaxWidth().fullBleed(padH),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = padH),
+        ) {
             items(recent, key = { it.animeId }) { e ->
                 val stub = AnimeStub(e.animeId, e.title, e.poster)
                 Row(

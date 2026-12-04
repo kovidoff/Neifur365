@@ -4,11 +4,7 @@ package app.neifur.ui.screens
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -22,9 +18,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -50,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,7 +63,9 @@ import app.neifur.AnimeStub
 import app.neifur.Container
 import app.neifur.OpenAnime
 import app.neifur.PlaySession
+import app.neifur.core.runCatchingCancellable
 import app.neifur.core.userMessage
+import app.neifur.data.CachedHomeFeed
 import app.neifur.data.WatchEntry
 import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.ListedTitle
@@ -83,8 +84,6 @@ import app.neifur.ui.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -113,20 +112,34 @@ class HomeVm(private val c: Container) : ViewModel() {
     val lists = c.lists.state
     val watchNext = c.lists.watchNext
     val downloads = c.downloads.state
-    val history = c.prefs.history
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val picks = c.prefs.picks
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    val history = c.historyState
+    val picks = c.picksState
     var quickPlayBusyId by mutableStateOf<String?>(null)
         private set
     private var quickPlayJob: Job? = null
     private var scheduleJob: Job? = null
+    private var feedJob: Job? = null
+    private var refreshedFromNetwork = false
 
     init {
-        load()
+        viewModelScope.launch {
+            c.offlineCache.readHomeFeed()?.let { cached ->
+                if (feed.value is Load.Loading) {
+                    feed.value = Load.Ready(HomeFeed(cached.ongoing, cached.popular, cached.thisYear, cached.movies))
+                }
+            }
+            load()
+        }
         loadSchedule(force = false)
-        // The catalog failed for lack of a network: try again by itself once it's back.
-        viewModelScope.launch { c.online.collect { if (it && feed.value is Load.Error) { load(); loadSchedule(force = false) } } }
+        // The catalog failed for lack of a network (or we only showed offline snapshot): reload once connected.
+        viewModelScope.launch {
+            c.online.collect {
+                if (it && (feed.value is Load.Error || !refreshedFromNetwork)) {
+                    load()
+                    loadSchedule(force = false)
+                }
+            }
+        }
         viewModelScope.launch {
             c.lists.state
                 .filter { it.loaded }
@@ -216,9 +229,11 @@ class HomeVm(private val c: Container) : ViewModel() {
     }
 
     fun load(pull: Boolean = false) {
-        if (pull && feed.value is Load.Ready) refreshing = true else feed.value = Load.Loading
-        viewModelScope.launch {
-            runCatching {
+        feedJob?.cancel()
+        val hasReady = feed.value is Load.Ready
+        if (pull && hasReady) refreshing = true else if (!hasReady) feed.value = Load.Loading
+        feedJob = viewModelScope.launch {
+            runCatchingCancellable {
                 coroutineScope {
                     val year = java.time.LocalDate.now().year
                     val ongoing = async { c.a365.catalog(airing = true, limit = 30) }
@@ -228,8 +243,22 @@ class HomeVm(private val c: Container) : ViewModel() {
                     HomeFeed(ongoing.await(), popular.await(), thisYear.await().filterNot { it.airing }, movies.await())
                 }
             }.fold(
-                { feed.value = Load.Ready(it) },
-                { if (!pull || feed.value !is Load.Ready) feed.value = Load.Error(it.userMessage()) },
+                { loaded ->
+                    refreshedFromNetwork = true
+                    feed.value = Load.Ready(loaded)
+                    viewModelScope.launch {
+                        c.offlineCache.writeHomeFeed(
+                            CachedHomeFeed(
+                                updatedAt = System.currentTimeMillis(),
+                                ongoing = loaded.ongoing,
+                                popular = loaded.popular,
+                                thisYear = loaded.thisYear,
+                                movies = loaded.movies,
+                            )
+                        )
+                    }
+                },
+                { if (!pull && !hasReady) feed.value = Load.Error(it.userMessage()) },
             )
             refreshing = false
         }
@@ -282,7 +311,7 @@ fun HomeScreen(
     val watchNextItems = remember(watchNext, lists.titles, lists.loaded) {
         filterWatchNextForHome(watchNext, lists.titles, lists.loaded)
     }
-    val marks = remember(lists) { lists.titles.mapValues { it.value.status } }
+    val marks = remember(lists.titles) { lists.titles.mapValues { it.value.status } }
     val zone = remember { ZoneId.systemDefault() }
     var now by remember { mutableStateOf(ZonedDateTime.now(zone)) }
     LaunchedEffect(Unit) {
@@ -324,46 +353,57 @@ fun HomeScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Nf.Ink)) {
-        when (val f = feed) {
-            // Nothing to show at all: the full message. With downloaded episodes or watch history, keep them reachable.
-            is Load.Error -> if (cont.isEmpty() && offlineGroups.isEmpty()) EmptyState(
-                "Не получилось загрузить каталог", f.message, Icons.Rounded.WifiOff,
-                Modifier.align(Alignment.Center), action = "Повторить", onAction = vm::load,
-            ) else LazyColumn(contentPadding = PaddingValues(bottom = 120.dp), modifier = Modifier.statusBarsPadding().padding(top = 60.dp)) {
-                item(key = "offline") { OfflineCard(f.message, padH, vm::load) }
-                if (offlineGroups.isNotEmpty()) item(key = "offline-downloads") {
-                    OfflineDownloadsRow(
-                        groups = offlineGroups,
-                        padH = padH,
-                        onPlay = { playDownloaded(ctx, it, history = history) },
-                        onAll = onDownloads,
-                    )
-                }
-                if (cont.isNotEmpty()) item(key = "continue") {
-                    ContinueRow(
-                        entries = cont,
-                        listed = lists.titles,
-                        picks = picks,
-                        offlineAnimeIds = offlineAnimeIds,
-                        busyId = vm.quickPlayBusyId,
-                        padH = padH,
-                        open = open,
-                        onQuickPlay = { e, targetEp ->
-                            val stub = AnimeStub(e.animeId, e.title, e.poster)
-                            vm.quickPlay(ctx, stub, targetEpisodeNumber = targetEp) { open(stub, "continue") }
-                        },
-                        onLongPress = { s -> showQuick(s, null, "continue", true) },
-                    )
-                }
-            }
-            else -> {
-                val data = (f as? Load.Ready)?.value
-                PullToRefreshBox(
-                    isRefreshing = vm.refreshing,
-                    onRefresh = { vm.load(pull = true); vm.refreshLists(force = true); vm.loadSchedule(force = true) },
-                    modifier = Modifier.fillMaxSize(),
+        val f = feed
+        PullToRefreshBox(
+            isRefreshing = vm.refreshing,
+            onRefresh = { vm.load(pull = true); vm.refreshLists(force = true); vm.loadSchedule(force = true) },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            when (f) {
+                // Nothing to show at all: the full message. With downloaded episodes or watch history, keep them reachable.
+                is Load.Error -> if (cont.isEmpty() && offlineGroups.isEmpty()) Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 120.dp)) {
+                    EmptyState(
+                        "Не получилось загрузить каталог", f.message, Icons.Rounded.WifiOff,
+                        Modifier.padding(bottom = bottomBarContentPadding(24.dp)), action = "Повторить", onAction = vm::load,
+                    )
+                } else LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = bottomBarContentPadding()),
+                    modifier = Modifier.fillMaxSize().statusBarsPadding().padding(top = 60.dp),
+                ) {
+                    item(key = "offline") { OfflineCard(f.message, padH, vm::load) }
+                    if (offlineGroups.isNotEmpty()) item(key = "offline-downloads") {
+                        OfflineDownloadsRow(
+                            groups = offlineGroups,
+                            padH = padH,
+                            onPlay = { playDownloaded(ctx, it, history = history) },
+                            onAll = onDownloads,
+                        )
+                    }
+                    if (cont.isNotEmpty()) item(key = "continue") {
+                        ContinueRow(
+                            entries = cont,
+                            listed = lists.titles,
+                            picks = picks,
+                            offlineAnimeIds = offlineAnimeIds,
+                            busyId = vm.quickPlayBusyId,
+                            padH = padH,
+                            open = open,
+                            onQuickPlay = { e, targetEp ->
+                                val stub = AnimeStub(e.animeId, e.title, e.poster)
+                                vm.quickPlay(ctx, stub, targetEpisodeNumber = targetEp) { open(stub, "continue") }
+                            },
+                            onLongPress = { s -> showQuick(s, null, "continue", true) },
+                        )
+                    }
+                }
+                else -> {
+                    val data = (f as? Load.Ready)?.value
+                    LazyColumn(state = listState, contentPadding = PaddingValues(bottom = bottomBarContentPadding())) {
                         item(key = "hero", contentType = "hero") {
                             val heroVisible by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
                             if (data == null) HeroSkeleton(layout) else Hero(data.ongoing.take(7), visible = heroVisible, layout = layout, open = open) { a -> showQuick(a.stub(), a, "hero", false) }
@@ -387,7 +427,9 @@ fun HomeScreen(
                             }
                         }
                         if (todayUpcoming.isNotEmpty()) item(key = "today", contentType = "today") {
-                            Appear("today", 1, vm.appeared) { TodayTickerCard(todayUpcoming, now, padH, open, onSchedule) }
+                            Appear("today", 1, vm.appeared) {
+                                TodayTickerCard(todayUpcoming, now, padH, open, onSchedule) { s -> showQuick(s, null, "today", false) }
+                            }
                         }
                         if (watchNextItems.isNotEmpty()) item(key = "watch-next", contentType = "watch-next") {
                             Appear("watch-next", 2, vm.appeared) {
@@ -429,10 +471,13 @@ fun HomeScreen(
         }
 
         // Top bar: fades to a solid backdrop once the hero scrolls away.
-        val barAlpha by remember {
+        val density = LocalDensity.current
+        val barStartPx = remember(density) { with(density) { 80.dp.toPx() } }
+        val barSpanPx = remember(density) { with(density) { 180.dp.toPx() } }
+        val barAlpha by remember(barStartPx, barSpanPx) {
             derivedStateOf {
                 if (listState.firstVisibleItemIndex > 0) 1f
-                else ((listState.firstVisibleItemScrollOffset - 250f) / 500f).coerceIn(0f, 1f)
+                else ((listState.firstVisibleItemScrollOffset - barStartPx) / barSpanPx).coerceIn(0f, 1f)
             }
         }
         Box(
@@ -473,18 +518,10 @@ fun HomeScreen(
             }
         }
 
-        var lastNotice by remember { mutableStateOf("") }
-        if (notice != null) lastNotice = notice!!
-        AnimatedVisibility(
-            notice != null, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 96.dp),
-            enter = fadeIn(), exit = fadeOut(),
-        ) {
-            Text(
-                lastNotice, style = Type.Label, color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Nf.SurfaceHi).border(1.dp, Nf.Line, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            )
-        }
+        NfToast(
+            message = notice,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp).padding(bottom = bottomBarContentPadding(6.dp)),
+        )
     }
 
     quick?.let { (stub, series, fromHistory) ->
@@ -577,14 +614,14 @@ private fun Appear(key: String, index: Int, played: MutableSet<String>, ready: B
         content()
         return
     }
-    val a = remember(key) { Animatable(if (key in played) 1f else 0f) }
+    val a = remember(key) { Animatable(if (key in played) 1f else 0.72f) }
     LaunchedEffect(ready) {
         if (!ready || key in played) return@LaunchedEffect
         played += key
-        delay(60L * index.coerceAtMost(5))
-        a.animateTo(1f, tween(480, easing = FastOutSlowInEasing))
+        delay(24L * index.coerceAtMost(3))
+        a.animateTo(1f, tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized))
     }
-    Box(Modifier.graphicsLayer { alpha = a.value; translationY = (1f - a.value) * 36.dp.toPx() }) { content() }
+    Box(Modifier.graphicsLayer { alpha = a.value; translationY = ((1f - a.value) / 0.28f).coerceIn(0f, 1f) * 14.dp.toPx() }) { content() }
 }
 
 private fun heroHeight(layout: ScreenLayout) = if (layout.isTablet) {
@@ -599,13 +636,16 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
     if (items.isEmpty()) return
     val height = heroHeight(layout)
     val padH = layout.horizontalPadding
-    val pager = rememberPagerState { items.size }
+    val cyclic = items.size > 1
+    val pageCount = if (cyclic) Int.MAX_VALUE else items.size
+    val initialPage = remember(items.size) { if (cyclic) (Int.MAX_VALUE / 2).let { it - (it % items.size) } else 0 }
+    val pager = rememberPagerState(initialPage = initialPage) { pageCount }
     val dragged by pager.interactionSource.collectIsDraggedAsState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Auto-scroll only while Home is resumed, Hero is on screen, and the user isn't dragging.
     // If a previous transition was cut short mid-flight (tab switch or scroll away), snap cleanly at once.
     LaunchedEffect(pager, items.size, visible, dragged, lifecycle) {
-        if (items.size <= 1 || !visible || dragged) return@LaunchedEffect
+        if (!cyclic || !visible || dragged) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (!pager.isScrollInProgress && pager.currentPageOffsetFraction != 0f) {
                 pager.scrollToPage(pager.currentPage)
@@ -614,8 +654,8 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
                 delay(6500)
                 if (!pager.isScrollInProgress) {
                     pager.animateScrollToPage(
-                        (pager.currentPage + 1) % items.size,
-                        animationSpec = tween(900, easing = FastOutSlowInEasing),
+                        pager.currentPage + 1,
+                        animationSpec = tween(720, easing = NfMotion.EaseEmphasized),
                     )
                 }
             }
@@ -623,7 +663,8 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
     }
     Box(Modifier.fillMaxWidth().height(height)) {
         HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
-            val a = items[page]
+            val a = items[page % items.size]
+            val isCurrent = page == pager.currentPage
             Box(Modifier.fillMaxSize().clipToBounds().pressable(0.985f, onLongClick = { onLongPress(a) }) { open(a.stub(), "hero") }) {
                 if (layout.isTablet) {
                     // Wide screens: ambient blurred backdrop + crisp full vertical poster on the right, so characters are never brutally cropped.
@@ -678,7 +719,7 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
                                     alpha = 1f - (offset.absoluteValue * 1.2f).coerceIn(0f, 1f)
                                     translationX = offset * 48.dp.toPx()
                                 }
-                                .sharedPoster("poster/hero/${a.id}", posterShape)
+                                .then(if (isCurrent) Modifier.sharedPoster("poster/hero/${a.id}", posterShape) else Modifier)
                                 .height(posterH).aspectRatio(0.7f)
                                 .shadow(28.dp, posterShape, ambientColor = Nf.Violet, spotColor = Color.Black)
                                 .clip(posterShape).border(1.dp, Color(0x26FFFFFF), posterShape),
@@ -718,9 +759,11 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
             }
         }
         Row(Modifier.align(Alignment.BottomStart).padding(start = padH, bottom = 18.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            val activeDot = pager.currentPage % items.size
             repeat(items.size) { i ->
-                val w by animateDpAsState(if (i == pager.currentPage) 22.dp else 6.dp, label = "dot")
-                Box(Modifier.height(4.dp).width(w).clip(CircleShape).background(if (i == pager.currentPage) Nf.Text else Color(0x4DFFFFFF)))
+                val on = i == activeDot
+                val w by animateDpAsState(if (on) 22.dp else 6.dp, label = "dot")
+                Box(Modifier.height(4.dp).width(w).clip(CircleShape).background(if (on) Nf.Text else Color(0x4DFFFFFF)))
             }
         }
     }
@@ -955,6 +998,7 @@ private fun TodayTickerCard(
     padH: androidx.compose.ui.unit.Dp,
     open: OpenAnime,
     onSchedule: () -> Unit,
+    onLongPress: (AnimeStub) -> Unit = {},
 ) {
     val cardShape = RoundedCornerShape(20.dp)
     val chipShape = RoundedCornerShape(14.dp)
@@ -1004,7 +1048,7 @@ private fun TodayTickerCard(
                     .fillMaxWidth()
                     .clip(chipShape)
                     .background(Nf.SurfaceHi)
-                    .pressable(0.97f) { open(stub, "today") }
+                    .pressable(0.97f, onLongClick = { onLongPress(stub) }) { open(stub, "today") }
                     .padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1049,7 +1093,7 @@ private fun TodayTickerCard(
                             .width(222.dp)
                             .clip(chipShape)
                             .background(Nf.SurfaceHi)
-                            .pressable(0.97f) { open(stub, "today") }
+                            .pressable(0.97f, onLongClick = { onLongPress(stub) }) { open(stub, "today") }
                             .padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

@@ -4,10 +4,13 @@ package app.neifur.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -18,12 +21,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.WifiOff
@@ -31,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -48,6 +53,7 @@ import androidx.lifecycle.viewModelScope
 import app.neifur.AnimeStub
 import app.neifur.Container
 import app.neifur.OpenAnime
+import app.neifur.core.runCatchingCancellable
 import app.neifur.core.userMessage
 import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.ListedTitle
@@ -177,12 +183,15 @@ class ScheduleVm(private val c: Container) : ViewModel() {
             c.shikimori.cachedSchedule()?.takeIf { it.isNotEmpty() }?.let { state.value = Load.Ready(it) }
             load()
         }
+        viewModelScope.launch {
+            c.online.collect { if (it && state.value is Load.Error) load() }
+        }
     }
 
     fun load(pull: Boolean = false) {
         if (pull && state.value is Load.Ready) refreshing = true else if (state.value !is Load.Ready) state.value = Load.Loading
         viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 val extra = c.lists.state.value.titles.values
                     .filter { it.airing && (it.status == ListStatus.Watching || it.status == ListStatus.Planned) }
                     .mapNotNull { it.series?.myAnimeListId?.takeIf { id -> id > 0 } }
@@ -202,8 +211,21 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
     val load by vm.state.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
     val zone = remember { ZoneId.systemDefault() }
-    val today = remember { LocalDate.now(zone) }
+    var now by remember { mutableStateOf(ZonedDateTime.now(zone)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            now = ZonedDateTime.now(zone)
+        }
+    }
+    LifecycleResumeEffect(Unit) {
+        now = ZonedDateTime.now(zone)
+        onPauseOrDispose {}
+    }
+    val today = remember(now) { now.toLocalDate() }
     val days = remember(today) { (0L..6L).map { today.plusDays(it) } }
+    val layout = rememberScreenLayout()
+    val padH = layout.horizontalPadding
     val pagerState = rememberPagerState(initialPage = vm.selectedIdx.coerceIn(0, days.lastIndex)) { days.size }
     val stripState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -227,11 +249,15 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
         }
     }
     val activeIdx = pagerState.targetPage.coerceIn(0, days.lastIndex)
+    var lastStripIdx by rememberSaveable { mutableIntStateOf(activeIdx) }
     LaunchedEffect(activeIdx) {
-        stripState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+        if (lastStripIdx != activeIdx) {
+            lastStripIdx = activeIdx
+            stripState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+        }
     }
 
-    val byMalId = remember(lists) {
+    val byMalId = remember(lists.titles) {
         lists.titles.values.mapNotNull { t ->
             val mal = t.series?.myAnimeListId?.takeIf { it > 0 } ?: return@mapNotNull null
             mal to t
@@ -246,7 +272,7 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
     var notice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(notice) { if (notice != null) { kotlinx.coroutines.delay(2800); notice = null } }
 
-    val colorSpec = remember { tween<Color>(240, easing = FastOutSlowInEasing) }
+    val colorSpec = remember { NfMotion.colorSpec<Color>() }
     val dayBgOn = remember { Nf.Violet.copy(alpha = 0.20f).compositeOver(Nf.Surface) }
     val dayBgOff = remember { Nf.Surface.compositeOver(Nf.Ink) }
     val dayBrOn = remember { Nf.Violet.copy(alpha = 0.62f).compositeOver(Nf.Surface) }
@@ -256,48 +282,42 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
     val mineBrOn = remember { Nf.Mint.copy(alpha = 0.55f).compositeOver(Nf.Surface) }
     val mineBrOff = remember { Nf.Line.compositeOver(Nf.Ink) }
 
-    Box(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding().navigationBarsPadding(), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-        // Header
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 20.dp, top = 12.dp, bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.size(42.dp).clip(CircleShape).background(Nf.Surface).border(1.dp, Nf.Line, CircleShape)
-                    .pressable(0.88f, onClick = onBack),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = Nf.Text, modifier = Modifier.size(20.dp))
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Расписание", style = Type.Display.copy(fontSize = 22.sp), color = Nf.Text, maxLines = 1)
-                Text("Онгоинги на неделю по вашему времени", style = Type.Caption, color = Nf.TextMute, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
-            }
-            if (hasAnyMine) {
-                val on = vm.onlyMine
-                val bg by animateColorAsState(if (on) mineBgOn else mineBgOff, colorSpec, label = "mbg")
-                val br by animateColorAsState(if (on) mineBrOn else mineBrOff, colorSpec, label = "mbr")
-                val mineTint by animateColorAsState(if (on) Nf.Mint else Nf.TextDim, colorSpec, label = "mt")
-                Row(
-                    Modifier.height(36.dp).clip(CircleShape).background(bg).border(1.dp, br, CircleShape)
-                        .pressable(0.92f) { vm.onlyMine = !vm.onlyMine }.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        NfTopBar(
+            title = "Расписание",
+            subtitle = "Онгоинги на неделю по вашему времени",
+            onBack = onBack,
+            horizontalPadding = padH,
+            trailing = {
+                AnimatedVisibility(
+                    hasAnyMine,
+                    enter = fadeIn(NfMotion.quickSpec()) + scaleIn(NfMotion.quickSpec(), initialScale = 0.85f) + expandHorizontally(NfMotion.sizeSpec()),
+                    exit = fadeOut(NfMotion.quickSpec()) + scaleOut(NfMotion.quickSpec(), targetScale = 0.85f) + shrinkHorizontally(NfMotion.sizeSpec()),
                 ) {
-                    Icon(Icons.Rounded.Bookmark, null, tint = mineTint, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Мои", style = Type.Label, color = mineTint)
+                    val on = vm.onlyMine
+                    val bg by animateColorAsState(if (on) mineBgOn else mineBgOff, colorSpec, label = "mbg")
+                    val br by animateColorAsState(if (on) mineBrOn else mineBrOff, colorSpec, label = "mbr")
+                    val mineTint by animateColorAsState(if (on) Nf.Mint else Nf.TextDim, colorSpec, label = "mt")
+                    Row(
+                        Modifier.height(36.dp).clip(CircleShape).background(bg).border(1.dp, br, CircleShape)
+                            .pressable(0.92f) { vm.onlyMine = !vm.onlyMine }.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Bookmark, null, tint = mineTint, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Мои", style = Type.Label, color = mineTint)
+                    }
                 }
-            }
-        }
+            },
+        )
 
         // 7-day calendar strip
         LazyRow(
             state = stripState,
-            contentPadding = PaddingValues(horizontal = 20.dp),
+            contentPadding = PaddingValues(horizontal = padH),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(bottom = 14.dp),
+            modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
         ) {
             itemsIndexed(days) { i, day ->
                 val on = i == activeIdx
@@ -318,7 +338,7 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
                         .border(1.dp, br, RoundedCornerShape(18.dp)).pressable(0.92f) {
                             vm.selectedIdx = i
                             scope.launch {
-                                pagerState.animateScrollToPage(i, animationSpec = tween(320, easing = FastOutSlowInEasing))
+                                pagerState.animateScrollToPage(i, animationSpec = tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized))
                             }
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -342,14 +362,23 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
         }
 
         when (val f = load) {
-            Load.Loading -> Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Load.Loading -> Column(Modifier.padding(horizontal = padH), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 repeat(5) { Box(Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(20.dp)).shimmer()) }
             }
-            is Load.Error -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyState("Не получилось загрузить расписание", f.message, Icons.Rounded.WifiOff, action = "Повторить", onAction = vm::load)
+            is Load.Error -> PullToRefreshBox(
+                isRefreshing = vm.refreshing,
+                onRefresh = { vm.load(pull = true) },
+                modifier = Modifier.weight(1f),
+            ) {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = navBarBottomPadding(24.dp)),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    EmptyState("Не получилось загрузить расписание", f.message, Icons.Rounded.WifiOff, action = "Повторить", onAction = vm::load)
+                }
             }
             is Load.Ready -> {
-                val now = remember(activeIdx) { ZonedDateTime.now(zone) }
                 PullToRefreshBox(
                     isRefreshing = vm.refreshing,
                     onRefresh = { vm.load(pull = true) },
@@ -369,7 +398,8 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
                         }
                         if (dayList.isEmpty()) {
                             Column(
-                                Modifier.fillMaxSize().padding(top = 56.dp, start = 32.dp, end = 32.dp),
+                                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                    .padding(top = 56.dp, start = padH, end = padH, bottom = navBarBottomPadding(24.dp)),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Box(Modifier.size(62.dp).clip(CircleShape).background(Nf.Surface), contentAlignment = Alignment.Center) {
@@ -384,7 +414,7 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
                         } else {
                             LazyColumn(
                                 Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+                                contentPadding = PaddingValues(start = padH, end = padH, bottom = navBarBottomPadding(32.dp)),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 item(key = "day-head") {
@@ -397,7 +427,12 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
                                     }
                                 }
                                 items(dayList, key = { it.malId }) { item ->
-                                    ScheduleCard(item, now, onLongClick = { quick = item }) { open(item.stub(), "schedule") }
+                                    ScheduleCard(
+                                        item = item,
+                                        now = now,
+                                        modifier = Modifier.animateItem(),
+                                        onLongClick = { quick = item },
+                                    ) { open(item.stub(), "schedule") }
                                 }
                             }
                         }
@@ -407,18 +442,10 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
         }
     }
 
-        var lastNotice by remember { mutableStateOf("") }
-        if (notice != null) lastNotice = notice!!
-        AnimatedVisibility(
-            notice != null, Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp, vertical = 22.dp),
-            enter = fadeIn(), exit = fadeOut(),
-        ) {
-            Text(
-                lastNotice, style = Type.Label, color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Nf.SurfaceHi).border(1.dp, Nf.Line, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            )
-        }
+        NfToast(
+            message = notice,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp).padding(bottom = navBarBottomPadding(16.dp)),
+        )
     }
 
     quick?.let { item ->
@@ -432,7 +459,13 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ScheduleCard(item: ScheduleItem, now: ZonedDateTime, onLongClick: () -> Unit = {}, onClick: () -> Unit) {
+private fun ScheduleCard(
+    item: ScheduleItem,
+    now: ZonedDateTime,
+    modifier: Modifier = Modifier,
+    onLongClick: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     val border = when (item.status) {
         ListStatus.Watching -> Nf.Mint.copy(alpha = 0.35f)
         ListStatus.Planned -> Nf.Violet.copy(alpha = 0.3f)
@@ -440,7 +473,7 @@ private fun ScheduleCard(item: ScheduleItem, now: ZonedDateTime, onLongClick: ()
     }
     val (rel, aired) = formatRelativeAir(item.airAt, now)
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Nf.Surface)
+        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Nf.Surface)
             .border(1.dp, border, RoundedCornerShape(20.dp)).pressable(0.98f, onLongClick = onLongClick, onClick = onClick)
             .padding(11.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -8,19 +8,23 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
@@ -33,23 +37,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import app.neifur.BuildConfig
 import app.neifur.alerts.EpisodeAlerts
 import app.neifur.container
 import app.neifur.ui.Nf
+import app.neifur.ui.NfMotion
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val ALERTS_RU_LOCALE = Locale.forLanguageTag("ru")
+private val TIME_TODAY_FMT = DateTimeFormatter.ofPattern("'в' HH:mm", ALERTS_RU_LOCALE)
+private val TIME_DATE_FMT = DateTimeFormatter.ofPattern("d MMM 'в' HH:mm", ALERTS_RU_LOCALE)
 
 /**
  * Turns new-episode notifications on or off. Turning on asks Android for permission first (13+); a refusal leaves
@@ -59,14 +74,13 @@ import java.util.Locale
 fun rememberAlertsSwitch(onDenied: () -> Unit = {}): (Boolean) -> Unit {
     val ctx = LocalContext.current
     val c = ctx.container
-    val scope = rememberCoroutineScope()
-    fun apply(on: Boolean) = scope.launch {
+    fun apply(on: Boolean) = c.scope.launch {
         c.prefs.setAlerts(on)
         EpisodeAlerts.schedule(ctx, on)
         if (on) EpisodeAlerts.checkNow(ctx)
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) apply(true) else { scope.launch { c.prefs.dismissAlertsOffer() }; onDenied() }
+        if (granted) apply(true) else { c.scope.launch { c.prefs.dismissAlertsOffer() }; onDenied() }
     }
     return { on ->
         if (on && Build.VERSION.SDK_INT >= 33 && !EpisodeAlerts.permitted(ctx)) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -119,16 +133,21 @@ private fun openSystemSettings(ctx: android.content.Context) {
 }
 
 /** The "Уведомления" block of Settings. */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AlertsSettings(signedIn: Boolean) {
     val ctx = LocalContext.current
     val c = ctx.container
     val scope = rememberCoroutineScope()
-    val on by c.prefs.alerts.collectAsStateWithLifecycle(false)
+    val on by c.alertsState.collectAsStateWithLifecycle()
     val myStudio by c.prefs.alertsMyStudio.collectAsStateWithLifecycle(false)
     val planned by c.prefs.alertsPlanned.collectAsStateWithLifecycle(false)
     val checked by c.prefs.alertsChecked.collectAsStateWithLifecycle(0L)
+    val workInfos by remember(ctx) {
+        WorkManager.getInstance(ctx).getWorkInfosForUniqueWorkFlow(EpisodeAlerts.WORK_NOW)
+    }.collectAsStateWithLifecycle(emptyList())
+    val checking = remember(workInfos) {
+        workInfos.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+    }
     val permitted = rememberPermitted()
     val autostart = rememberAutostart()
     var denied by remember { mutableStateOf(false) }
@@ -136,8 +155,9 @@ fun AlertsSettings(signedIn: Boolean) {
     val toggle = rememberAlertsSwitch(onDenied = { denied = true })
     val active = on && signedIn
 
+    val padH = app.neifur.ui.rememberScreenLayout().horizontalPadding
     Column(
-        Modifier.padding(horizontal = 20.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Nf.Surface)
+        Modifier.padding(horizontal = padH).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Nf.Surface)
             .border(1.dp, Color(0x0DFFFFFF), RoundedCornerShape(24.dp)).padding(18.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -210,6 +230,10 @@ fun AlertsSettings(signedIn: Boolean) {
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Nf.Ink), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Bookmark, null, tint = if (planned) Nf.Violet else Nf.TextDim, modifier = Modifier.size(19.dp))
+                    }
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Онгоинги из «Запланировано»", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Text)
                         Text("Сообщать и о том, что вы собираетесь смотреть", style = Type.Caption, color = Nf.TextMute, modifier = Modifier.padding(top = 2.dp))
@@ -221,8 +245,15 @@ fun AlertsSettings(signedIn: Boolean) {
                     )
                 }
 
-                var checking by remember { mutableStateOf(false) }
-                LaunchedEffect(checking) { if (checking) { delay(2400L); checking = false } }
+                val refreshSpin = if (checking) {
+                    val inf = rememberInfiniteTransition(label = "chk-rot")
+                    inf.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
+                        label = "chk-deg",
+                    ).value
+                } else 0f
                 Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         when {
@@ -236,14 +267,19 @@ fun AlertsSettings(signedIn: Boolean) {
                     // Debug builds: a long press pretends the newest episodes are new, to see the notifications.
                     Row(
                         Modifier.clip(CircleShape).background(Nf.Ink).border(1.dp, if (checking) Nf.Mint.copy(alpha = 0.5f) else Nf.Line, CircleShape)
-                            .combinedClickable(
-                                onClick = { checking = true; EpisodeAlerts.checkNow(ctx) },
-                                onLongClick = if (BuildConfig.DEBUG) ({ checking = true; EpisodeAlerts.checkNow(ctx, demo = true) }) else null,
+                            .pressable(
+                                scale = 0.94f,
+                                onLongClick = if (BuildConfig.DEBUG) ({ EpisodeAlerts.checkNow(ctx, demo = true) }) else null,
+                                onClick = { EpisodeAlerts.checkNow(ctx) },
                             )
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.Refresh, null, tint = if (checking) Nf.Mint else Nf.TextDim, modifier = Modifier.size(15.dp))
+                        Icon(
+                            Icons.Rounded.Refresh, null,
+                            tint = if (checking) Nf.Mint else Nf.TextDim,
+                            modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = refreshSpin },
+                        )
                         Spacer(Modifier.width(5.dp))
                         Text(if (checking) "Проверяем" else "Проверить", style = Type.Label.copy(fontSize = 12.5.sp), color = if (checking) Nf.Mint else Nf.TextDim)
                     }
@@ -255,8 +291,12 @@ fun AlertsSettings(signedIn: Boolean) {
 
 @Composable
 private fun RowScope.ModeTile(icon: ImageVector, title: String, caption: String, selected: Boolean, tint: Color, onClick: () -> Unit) {
-    val bg by animateColorAsState(if (selected) tint.copy(alpha = 0.13f) else Nf.Ink, label = "mt")
-    val br by animateColorAsState(if (selected) tint.copy(alpha = 0.55f) else Nf.Line, label = "mtb")
+    val bgOn = remember(tint) { tint.copy(alpha = 0.13f).compositeOver(Nf.Surface) }
+    val bgOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
+    val brOn = remember(tint) { tint.copy(alpha = 0.55f).compositeOver(Nf.Surface) }
+    val brOff = remember { Nf.Line.compositeOver(Nf.Surface) }
+    val bg by animateColorAsState(if (selected) bgOn else bgOff, NfMotion.colorSpec(), label = "mt")
+    val br by animateColorAsState(if (selected) brOn else brOff, NfMotion.colorSpec(), label = "mtb")
     Column(
         Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(bg).border(1.dp, br, RoundedCornerShape(16.dp))
             .pressable(0.97f, onClick = onClick).padding(horizontal = 12.dp, vertical = 12.dp),
@@ -269,9 +309,10 @@ private fun RowScope.ModeTile(icon: ImageVector, title: String, caption: String,
 }
 
 private fun timeOf(ms: Long): String {
-    val zone = java.time.ZoneId.systemDefault()
-    val today = java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate() == java.time.LocalDate.now(zone)
-    return SimpleDateFormat(if (today) "'в' HH:mm" else "d MMM 'в' HH:mm", Locale.forLanguageTag("ru")).format(Date(ms))
+    val zone = ZoneId.systemDefault()
+    val zdt = Instant.ofEpochMilli(ms).atZone(zone)
+    val today = zdt.toLocalDate() == LocalDate.now(zone)
+    return zdt.format(if (today) TIME_TODAY_FMT else TIME_DATE_FMT)
 }
 
 /**
@@ -282,12 +323,11 @@ private fun timeOf(ms: Long): String {
 fun AlertsOffer(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val c = ctx.container
-    val scope = rememberCoroutineScope()
     var shown by remember { mutableStateOf(true) }
     val toggle = rememberAlertsSwitch()
     fun close(then: suspend () -> Unit) {
         shown = false
-        scope.launch { delay(320); then() }
+        c.scope.launch { delay(320); then() }
     }
     AnimatedVisibility(shown, modifier, enter = fadeIn(), exit = shrinkVertically() + fadeOut()) {
         Column(

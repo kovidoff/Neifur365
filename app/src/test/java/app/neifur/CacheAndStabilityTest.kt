@@ -3,6 +3,7 @@ package app.neifur
 import app.neifur.core.CoalescedCache
 import app.neifur.core.normalizePosterDiskKey
 import app.neifur.core.runCatchingCancellable
+import app.neifur.ui.screens.normalizeMirrorHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -108,5 +109,14 @@ class CacheAndStabilityTest {
         val err = runCatchingCancellable { throw IllegalStateException("boom") }
         assertFalse(err.isSuccess)
         assertEquals("boom", err.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun normalizeMirrorHostStripsSchemePathAndRejectsInvalidInput() {
+        assertEquals("smotret-anime.app", normalizeMirrorHost(" https://Smotret-Anime.APP/catalog/ "))
+        assertEquals("anime365.ru", normalizeMirrorHost("http://anime365.ru."))
+        assertNull(normalizeMirrorHost(""))
+        assertNull(normalizeMirrorHost("localhost"))
+        assertNull(normalizeMirrorHost("bad host.ru"))
     }
 }

@@ -11,11 +11,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -50,10 +50,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -66,11 +65,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
@@ -107,7 +105,7 @@ private const val PAGE = 30
 
 class CatalogVm(private val c: Container) : ViewModel() {
     val lists = c.lists.state
-    val recentSearches = c.prefs.recentSearches
+    val recentSearches = c.recentSearchesState
     var query by mutableStateOf(CatalogQuery())
         private set
     var queryVersion by mutableIntStateOf(0)
@@ -115,6 +113,10 @@ class CatalogVm(private val c: Container) : ViewModel() {
     var items by mutableStateOf<List<Series>>(emptyList())
         private set
     var loading by mutableStateOf(true)
+        private set
+    var reloading by mutableStateOf(false)
+        private set
+    var loadingMore by mutableStateOf(false)
         private set
     var refreshing by mutableStateOf(false)
         private set
@@ -146,7 +148,12 @@ class CatalogVm(private val c: Container) : ViewModel() {
     private val randomSeen = HashSet<Long>()
     private val triedOffsets = HashSet<Int>()
 
-    init { reload(0) }
+    init {
+        reload(0)
+        viewModelScope.launch {
+            c.online.collect { if (it && error != null) retry() }
+        }
+    }
 
     private fun listedMalIds(): Set<Long> =
         lists.value.titles.values.mapNotNullTo(HashSet()) { it.series?.myAnimeListId?.takeIf { id -> id > 0L } }
@@ -246,7 +253,7 @@ class CatalogVm(private val c: Container) : ViewModel() {
                 randomSeen.clear()
                 triedOffsets.clear()
                 randomPoolQuery = snap
-                if (items.isNotEmpty() && !loading) {
+                if (items.isNotEmpty() && !loading && !reloading) {
                     randomPool.addAll(items)
                     triedOffsets.add(0)
                 }
@@ -316,9 +323,14 @@ class CatalogVm(private val c: Container) : ViewModel() {
 
     private fun reload(debounce: Long, pull: Boolean = false) {
         job?.cancel()
-        val isPull = pull && items.isNotEmpty()
+        val hasItems = items.isNotEmpty()
+        val isPull = pull && hasItems
+        val isFilterReload = !pull && hasItems
         end = false; nextOffset = 0
-        if (isPull) refreshing = true else loading = true
+        refreshing = isPull
+        reloading = isFilterReload
+        loading = !hasItems
+        loadingMore = false
         error = null; moreError = null
         job = viewModelScope.launch {
             if (debounce > 0) delay(debounce)
@@ -332,15 +344,16 @@ class CatalogVm(private val c: Container) : ViewModel() {
                     }
                 }
             loading = false
+            reloading = false
             refreshing = false
         }
     }
 
     fun loadMore() {
-        if (loading || end || job?.isActive == true) return
+        if (loading || reloading || loadingMore || end || job?.isActive == true) return
         moreError = null
         job = viewModelScope.launch {
-            loading = true
+            loadingMore = true
             runCatching { fetch(nextOffset) }
                 .onSuccess { more ->
                     val known = items.mapTo(HashSet()) { it.id }
@@ -352,7 +365,7 @@ class CatalogVm(private val c: Container) : ViewModel() {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     moreError = it.userMessage()
                 }
-            loading = false
+            loadingMore = false
         }
     }
 }
@@ -441,9 +454,9 @@ fun CatalogScreen(
 ) {
     val vm = nfViewModel { CatalogVm(it) }
     val lists by vm.lists.collectAsStateWithLifecycle()
-    val recentSearches by vm.recentSearches.collectAsStateWithLifecycle(emptyList())
-    val marks = remember(lists) { lists.titles.mapValues { it.value.status } }
-    val marksByMal = remember(lists) {
+    val recentSearches by vm.recentSearches.collectAsStateWithLifecycle()
+    val marks = remember(lists.titles) { lists.titles.mapValues { it.value.status } }
+    val marksByMal = remember(lists.titles) {
         lists.titles.values.mapNotNull { t -> t.series?.myAnimeListId?.takeIf { it > 0L }?.let { it to t } }.toMap()
     }
     val q = vm.query
@@ -459,7 +472,7 @@ fun CatalogScreen(
     val grid = rememberLazyGridState()
     val searchFocus = remember { FocusRequester() }
     val focus = LocalFocusManager.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberNfHaptics()
     var handledQueryVersion by rememberSaveable { mutableIntStateOf(vm.queryVersion) }
 
     LaunchedEffect(pendingQuery) {
@@ -512,7 +525,7 @@ fun CatalogScreen(
                     .background(Nf.Violet.copy(alpha = 0.14f))
                     .border(1.dp, Nf.Violet.copy(alpha = 0.42f), CircleShape)
                     .pressable(0.92f) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.tick()
                         focus.clearFocus()
                         vm.rollRandom()
                     }
@@ -551,22 +564,15 @@ fun CatalogScreen(
                     onSearch = { vm.rememberSearch(); focus.clearFocus() },
                     modifier = Modifier.width(360.dp),
                 )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                FilterChipsRow(
+                    q = q,
+                    hasFilters = hasFilters,
+                    onClearAll = { vm.clearFilters() },
+                    onClearStudio = { vm.update(q.copy(studioId = null, studioName = null)) },
+                    onOpenSheet = { sheet = it },
+                    contentPadding = PaddingValues(0.dp),
                     modifier = Modifier.weight(1f),
-                ) {
-                    if (hasFilters) item { FilterResetPill { vm.clearFilters() } }
-                    if (q.studioId != null) item {
-                        FilterPill("Студия: ${q.studioName ?: q.studioId} ×", true) {
-                            vm.update(q.copy(studioId = null, studioName = null))
-                        }
-                    }
-                    item { FilterPill(kinds.first { it.first == q.kind }.second, q.kind != null) { sheet = "kind" } }
-                    item { FilterPill(statuses.first { it.first == q.airing }.second, q.airing) { sheet = "status" } }
-                    if (q.studioId == null) item { FilterPill(genrePillLabel(q.genreIds), q.genreIds.isNotEmpty()) { sheet = "genre" } }
-                    if (q.studioId == null) item { FilterPill(q.season ?: "Сезон", q.season != null) { sheet = "season" } }
-                    item { FilterPill(q.year?.toString() ?: "Год", q.year != null) { sheet = "year" } }
-                }
+                )
             }
             AnimatedVisibility(showRecent, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                 RecentSearchesBar(
@@ -600,24 +606,18 @@ fun CatalogScreen(
                 )
             }
 
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = padH), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            FilterChipsRow(
+                q = q,
+                hasFilters = hasFilters,
+                onClearAll = { vm.clearFilters() },
+                onClearStudio = { vm.update(q.copy(studioId = null, studioName = null)) },
+                onOpenSheet = { sheet = it },
+                contentPadding = PaddingValues(horizontal = padH),
                 modifier = Modifier.padding(vertical = 12.dp),
-            ) {
-                if (hasFilters) item { FilterResetPill { vm.clearFilters() } }
-                if (q.studioId != null) item {
-                    FilterPill("Студия: ${q.studioName ?: q.studioId} ×", true) {
-                        vm.update(q.copy(studioId = null, studioName = null))
-                    }
-                }
-                item { FilterPill(kinds.first { it.first == q.kind }.second, q.kind != null) { sheet = "kind" } }
-                item { FilterPill(statuses.first { it.first == q.airing }.second, q.airing) { sheet = "status" } }
-                if (q.studioId == null) item { FilterPill(genrePillLabel(q.genreIds), q.genreIds.isNotEmpty()) { sheet = "genre" } }
-                if (q.studioId == null) item { FilterPill(q.season ?: "Сезон", q.season != null) { sheet = "season" } }
-                item { FilterPill(q.year?.toString() ?: "Год", q.year != null) { sheet = "year" } }
-            }
+            )
         }
 
+        val gridAlpha by animateFloatAsState(if (vm.reloading) 0.45f else 1f, NfMotion.quickSpec(), label = "cg-alpha")
         Box(Modifier.fillMaxSize().imePadding()) {
             PullToRefreshBox(
                 isRefreshing = vm.refreshing,
@@ -625,62 +625,84 @@ fun CatalogScreen(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 when {
-                    vm.error != null -> EmptyState("Не получилось загрузить", vm.error, Icons.Rounded.WifiOff, Modifier.padding(top = 40.dp), "Повторить", vm::retry)
-                    !vm.loading && vm.items.isEmpty() -> EmptyState(
-                        "Ничего не нашлось",
-                        "Попробуйте другое название или уберите фильтры",
-                        Icons.Rounded.SearchOff,
-                        Modifier.padding(top = 40.dp),
-                        action = if (hasFilters || q.search.isNotBlank()) "Сбросить фильтры" else null,
-                        onAction = if (hasFilters || q.search.isNotBlank()) ({ vm.clearFilters(clearSearch = true) }) else null,
-                    )
-                    else -> LazyVerticalGrid(
-                        GridCells.Fixed(cols), state = grid,
-                        contentPadding = PaddingValues(start = padH, end = padH, top = 4.dp, bottom = 120.dp),
-                        horizontalArrangement = Arrangement.spacedBy(if (layout.isTablet) 14.dp else 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    vm.error != null -> Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        if (vm.items.isEmpty()) items(cols * 4) { PosterCardSkeleton(width = null) }
-                        else {
-                            items(vm.items, key = { it.id }, contentType = { "card" }) { a ->
-                                val listedMatch = if (a.id > 0L) null else marksByMal[a.myAnimeListId]
-                                PosterCard(
-                                    a.stub(), "catalog",
-                                    onClick = {
-                                        if (q.search.isNotBlank()) vm.rememberSearch()
-                                        focus.clearFocus()
-                                        open(a.stub(), "catalog")
-                                    },
-                                    modifier = Modifier.animateItem(), width = null,
-                                    listStatus = marks[a.id] ?: listedMatch?.status,
-                                    onLongClick = {
-                                        if (q.search.isNotBlank()) vm.rememberSearch()
-                                        focus.clearFocus()
-                                        quick = if (a.id > 0L) a else if (listedMatch != null) a.copy(id = listedMatch.entry.seriesId) else a
-                                    },
-                                )
-                            }
-                            if (vm.loading) item(span = { GridItemSpan(cols) }) {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(Modifier.size(24.dp), color = Nf.Violet, strokeWidth = 2.5.dp)
-                                }
-                            } else if (vm.moreError != null) item(span = { GridItemSpan(cols) }) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(18.dp))
-                                        .background(Nf.Surface).border(1.dp, Nf.Line, RoundedCornerShape(18.dp))
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.Rounded.WifiOff, null, tint = Nf.TextMute, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(vm.moreError.orEmpty(), style = Type.Caption, color = Nf.TextDim, modifier = Modifier.weight(1f), maxLines = 2)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        "Повторить", style = Type.Label, color = Nf.Text,
-                                        modifier = Modifier.clip(CircleShape).background(Nf.SurfaceHi).pressable(0.94f) { vm.loadMore() }.padding(horizontal = 12.dp, vertical = 7.dp),
+                        EmptyState("Не получилось загрузить", vm.error, Icons.Rounded.WifiOff, Modifier.padding(bottom = bottomBarContentPadding(24.dp)), "Повторить", vm::retry)
+                    }
+                    !vm.loading && !vm.reloading && vm.items.isEmpty() -> Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        EmptyState(
+                            "Ничего не нашлось",
+                            "Попробуйте другое название или уберите фильтры",
+                            Icons.Rounded.SearchOff,
+                            Modifier.padding(bottom = bottomBarContentPadding(24.dp)),
+                            action = if (hasFilters || q.search.isNotBlank()) "Сбросить фильтры" else null,
+                            onAction = if (hasFilters || q.search.isNotBlank()) ({ vm.clearFilters(clearSearch = true) }) else null,
+                        )
+                    }
+                    else -> Box(Modifier.fillMaxSize()) {
+                        LazyVerticalGrid(
+                            GridCells.Fixed(cols), state = grid,
+                            contentPadding = PaddingValues(start = padH, end = padH, top = 4.dp, bottom = bottomBarContentPadding()),
+                            horizontalArrangement = Arrangement.spacedBy(if (layout.isTablet) 14.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = gridAlpha },
+                        ) {
+                            if (vm.items.isEmpty()) items(cols * 4) { PosterCardSkeleton(width = null) }
+                            else {
+                                items(vm.items, key = { it.id }, contentType = { "card" }) { a ->
+                                    val listedMatch = if (a.id > 0L) null else marksByMal[a.myAnimeListId]
+                                    PosterCard(
+                                        a.stub(), "catalog",
+                                        onClick = {
+                                            if (q.search.isNotBlank()) vm.rememberSearch()
+                                            focus.clearFocus()
+                                            open(a.stub(), "catalog")
+                                        },
+                                        modifier = Modifier.animateItem(), width = null,
+                                        listStatus = marks[a.id] ?: listedMatch?.status,
+                                        onLongClick = {
+                                            if (q.search.isNotBlank()) vm.rememberSearch()
+                                            focus.clearFocus()
+                                            quick = if (a.id > 0L) a else if (listedMatch != null) a.copy(id = listedMatch.entry.seriesId) else a
+                                        },
                                     )
                                 }
+                                if (vm.loadingMore) item(span = { GridItemSpan(cols) }) {
+                                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(Modifier.size(24.dp), color = Nf.Violet, strokeWidth = 2.5.dp)
+                                    }
+                                } else if (vm.moreError != null) item(span = { GridItemSpan(cols) }) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(18.dp))
+                                            .background(Nf.Surface).border(1.dp, Nf.Line, RoundedCornerShape(18.dp))
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Rounded.WifiOff, null, tint = Nf.TextMute, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(vm.moreError.orEmpty(), style = Type.Caption, color = Nf.TextDim, modifier = Modifier.weight(1f), maxLines = 2)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            "Повторить", style = Type.Label, color = Nf.Text,
+                                            modifier = Modifier.clip(CircleShape).background(Nf.SurfaceHi).pressable(0.94f) { vm.loadMore() }.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
                             }
+                        }
+                        if (vm.reloading) {
+                            LinearProgressIndicator(
+                                color = Nf.Violet,
+                                trackColor = Nf.Line.copy(alpha = 0.4f),
+                                modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                            )
                         }
                     }
                 }
@@ -688,19 +710,10 @@ fun CatalogScreen(
         }
     }
 
-        var lastNotice by remember { mutableStateOf("") }
-        if (notice != null) lastNotice = notice!!
-        AnimatedVisibility(
-            notice != null, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 96.dp),
-            enter = fadeIn(), exit = fadeOut(),
-        ) {
-            Text(
-                lastNotice, style = Type.Label, color = Nf.Text, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Nf.SurfaceHi).border(1.dp, Nf.Line, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            )
-        }
+        NfToast(
+            message = notice,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp).padding(bottom = bottomBarContentPadding(6.dp)),
+        )
     }
 
     quick?.let { a ->
@@ -725,7 +738,7 @@ fun CatalogScreen(
             listStatus = vm.randomPick?.let { marks[it.id] ?: marksByMal[it.myAnimeListId]?.status },
             onToggleHideListed = vm::toggleRandomHideListed,
             onRollAgain = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
                 vm.rollRandom()
             },
             onOpen = { s ->
@@ -754,6 +767,35 @@ fun CatalogScreen(
 }
 
 @Composable
+private fun FilterChipsRow(
+    q: CatalogQuery,
+    hasFilters: Boolean,
+    onClearAll: () -> Unit,
+    onClearStudio: () -> Unit,
+    onOpenSheet: (String) -> Unit,
+    contentPadding: PaddingValues,
+    modifier: Modifier = Modifier,
+) {
+    LazyRow(
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier,
+    ) {
+        if (hasFilters) item(key = "reset") { Box(Modifier.animateItem()) { FilterResetPill(onClearAll) } }
+        if (q.studioId != null) item(key = "studio") {
+            Box(Modifier.animateItem()) {
+                FilterPill("Студия: ${q.studioName ?: q.studioId} ×", true, onClearStudio)
+            }
+        }
+        item(key = "kind") { Box(Modifier.animateItem()) { FilterPill(kinds.first { it.first == q.kind }.second, q.kind != null) { onOpenSheet("kind") } } }
+        item(key = "status") { Box(Modifier.animateItem()) { FilterPill(statuses.first { it.first == q.airing }.second, q.airing) { onOpenSheet("status") } } }
+        if (q.studioId == null) item(key = "genre") { Box(Modifier.animateItem()) { FilterPill(genrePillLabel(q.genreIds), q.genreIds.isNotEmpty()) { onOpenSheet("genre") } } }
+        if (q.studioId == null) item(key = "season") { Box(Modifier.animateItem()) { FilterPill(q.season ?: "Сезон", q.season != null) { onOpenSheet("season") } } }
+        item(key = "year") { Box(Modifier.animateItem()) { FilterPill(q.year?.toString() ?: "Год", q.year != null) { onOpenSheet("year") } } }
+    }
+}
+
+@Composable
 private fun CatalogSearchBox(
     value: String,
     focused: Boolean,
@@ -763,7 +805,7 @@ private fun CatalogSearchBox(
     onSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val border by animateColorAsState(if (focused || value.isNotEmpty()) Nf.Violet.copy(alpha = 0.55f) else Nf.Line, label = "csb")
+    val border by animateColorAsState(if (focused || value.isNotEmpty()) Nf.Violet.copy(alpha = 0.55f) else Nf.Line, NfMotion.colorSpec(), label = "csb")
     Row(
         modifier.height(50.dp).clip(CircleShape).background(Nf.Surface)
             .border(1.dp, border, CircleShape).padding(horizontal = 16.dp),
@@ -781,10 +823,16 @@ private fun CatalogSearchBox(
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged { onFocusChange(it.isFocused) },
             )
         }
-        if (value.isNotEmpty()) Icon(
-            Icons.Rounded.Close, "Очистить", tint = Nf.TextDim,
-            modifier = Modifier.size(30.dp).clip(CircleShape).clickable { onValue("") }.padding(5.dp),
-        )
+        AnimatedVisibility(
+            value.isNotEmpty(),
+            enter = fadeIn(NfMotion.quickSpec()) + scaleIn(NfMotion.quickSpec(), initialScale = 0.8f),
+            exit = fadeOut(NfMotion.quickSpec()) + scaleOut(NfMotion.quickSpec(), targetScale = 0.8f),
+        ) {
+            Icon(
+                Icons.Rounded.Close, "Очистить", tint = Nf.TextDim,
+                modifier = Modifier.size(30.dp).clip(CircleShape).pressable(0.88f) { onValue("") }.padding(5.dp),
+            )
+        }
     }
 }
 
@@ -822,7 +870,7 @@ private fun RecentSearchesBar(
                 "Очистить",
                 style = Type.Caption,
                 color = Nf.TextDim,
-                modifier = Modifier.clip(CircleShape).clickable(onClick = onClearAll).padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.clip(CircleShape).pressable(0.92f, onClick = onClearAll).padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -850,7 +898,7 @@ private fun RecentSearchesBar(
                     Spacer(Modifier.width(4.dp))
                     Icon(
                         Icons.Rounded.Close, "Удалить запрос", tint = Nf.TextMute,
-                        modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onRemove(term) }.padding(4.dp),
+                        modifier = Modifier.size(22.dp).clip(CircleShape).pressable(0.86f) { onRemove(term) }.padding(4.dp),
                     )
                 }
             }
@@ -873,22 +921,15 @@ private fun RandomAnimeSheet(
     onOpen: (Series) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val diceAngle by animateFloatAsState(
         targetValue = spinCount * 360f,
         animationSpec = tween(durationMillis = 420, easing = FluidEasing),
         label = "dice",
     )
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Nf.Surface,
-        contentColor = Nf.Text,
-        dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(40.dp, 4.dp).clip(CircleShape).background(Nf.Line)) },
-    ) {
+    NfBottomSheet(onDismissRequest = onDismiss) { dismiss ->
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(
-                Modifier.widthIn(max = 560.dp).fillMaxWidth().navigationBarsPadding()
+                Modifier.widthIn(max = 560.dp).fillMaxWidth()
                     .padding(horizontal = 20.dp).padding(top = 4.dp, bottom = 22.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1093,14 +1134,18 @@ private fun RandomAnimeSheet(
 
 @Composable
 private fun FilterPill(text: String, active: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (active) Nf.Violet.copy(alpha = 0.18f) else Nf.Surface, NfMotion.colorSpec(), label = "fpbg")
+    val br by animateColorAsState(if (active) Nf.Violet.copy(alpha = 0.45f) else Nf.Line, NfMotion.colorSpec(), label = "fpbr")
+    val fg by animateColorAsState(if (active) Nf.Violet else Nf.TextDim, NfMotion.colorSpec(), label = "fpfg")
+    val ic by animateColorAsState(if (active) Nf.Violet else Nf.TextMute, NfMotion.colorSpec(), label = "fpic")
     Row(
-        Modifier.clip(CircleShape).background(if (active) Nf.Violet.copy(alpha = 0.18f) else Nf.Surface)
-            .border(1.dp, if (active) Nf.Violet.copy(alpha = 0.45f) else Nf.Line, CircleShape)
-            .clickable(onClick = onClick).padding(start = 14.dp, end = 9.dp, top = 8.dp, bottom = 8.dp),
+        Modifier.height(36.dp).clip(CircleShape).background(bg)
+            .border(1.dp, br, CircleShape)
+            .pressable(0.94f, onClick = onClick).padding(start = 14.dp, end = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, style = Type.Label, color = if (active) Nf.Violet else Nf.TextDim)
-        Icon(Icons.Rounded.KeyboardArrowDown, null, tint = if (active) Nf.Violet else Nf.TextMute, modifier = Modifier.size(18.dp))
+        Text(text, style = Type.Label, color = fg)
+        Icon(Icons.Rounded.KeyboardArrowDown, null, tint = ic, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -1111,13 +1156,13 @@ fun <T> OptionSheet(title: String, options: List<Pair<T, String>>, selected: T, 
         val idx = options.indexOfFirst { it.first == selected }
         if (idx > 2) listState.scrollToItem((idx - 2).coerceAtLeast(0))
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Nf.Surface, contentColor = Nf.Text) {
+    NfBottomSheet(onDismissRequest = onDismiss) { dismiss ->
         Text(title, style = Type.Section, color = Nf.Text, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
         LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 28.dp, top = 6.dp)) {
             items(options) { (value, label) ->
                 val on = value == selected
                 Row(
-                    Modifier.fillMaxWidth().clickable { onPick(value); onDismiss() }.padding(horizontal = 24.dp, vertical = 14.dp),
+                    Modifier.fillMaxWidth().pressable(0.98f) { onPick(value); dismiss() }.padding(horizontal = 24.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(label, style = Type.Title, color = if (on) Nf.Violet else Nf.Text, modifier = Modifier.weight(1f))
@@ -1135,12 +1180,12 @@ private fun MultiGenreSheet(
     onApply: (Set<Int>) -> Unit,
 ) {
     var draft by remember(selected) { mutableStateOf(selected) }
-    val dismiss = {
+    val applyAndClose = {
         if (draft != selected) onApply(draft)
         onDismiss()
     }
-    ModalBottomSheet(onDismissRequest = dismiss, containerColor = Nf.Surface, contentColor = Nf.Text) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+    NfBottomSheet(onDismissRequest = applyAndClose) { dismiss ->
+        Column(Modifier.fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1153,7 +1198,7 @@ private fun MultiGenreSheet(
                         color = Nf.TextDim,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable { draft = emptySet(); onApply(emptySet()); onDismiss() }
+                            .pressable(0.92f) { draft = emptySet(); onApply(emptySet()); dismiss() }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                     Spacer(Modifier.width(6.dp))
@@ -1165,7 +1210,10 @@ private fun MultiGenreSheet(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(Nf.Mint)
-                        .pressable(0.94f, onClick = dismiss)
+                        .pressable(0.94f) {
+                            if (draft != selected) onApply(draft)
+                            dismiss()
+                        }
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                 )
             }
@@ -1181,8 +1229,8 @@ private fun MultiGenreSheet(
             ) {
                 A365Genres.forEach { (id, name) ->
                     val on = id in draft
-                    val bg by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.22f) else Nf.Ink, label = "mgbg")
-                    val br by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.65f) else Nf.Line, label = "mgbr")
+                    val bg by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.22f) else Nf.Ink, NfMotion.colorSpec(), label = "mgbg")
+                    val br by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.65f) else Nf.Line, NfMotion.colorSpec(), label = "mgbr")
                     Row(
                         Modifier
                             .clip(CircleShape)

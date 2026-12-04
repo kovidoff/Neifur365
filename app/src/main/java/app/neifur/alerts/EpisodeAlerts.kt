@@ -81,7 +81,7 @@ object EpisodeAlerts {
     private const val GROUP = "app.neifur.NEW_EPISODES"
     private const val SUMMARY_ID = 365
     private const val WORK = "new-episodes"
-    private const val WORK_NOW = "new-episodes-now"
+    internal const val WORK_NOW = "new-episodes-now"
     const val EXTRA_SERIES = "open_series"
     private val checkMutex = Mutex()
 

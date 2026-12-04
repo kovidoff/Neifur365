@@ -11,7 +11,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -19,8 +19,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,9 +30,9 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
@@ -70,11 +68,9 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,8 +87,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,6 +102,7 @@ import androidx.lifecycle.viewModelScope
 import app.neifur.BuildConfig
 import app.neifur.Container
 import app.neifur.alerts.EpisodeAlerts
+import app.neifur.core.runCatchingCancellable
 import app.neifur.data.a365.AccountState
 import app.neifur.data.a365.ChannelSpeed
 import app.neifur.data.a365.ListStatus
@@ -116,12 +115,20 @@ import app.neifur.nfViewModel
 import app.neifur.ui.*
 import coil3.SingletonImageLoader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal fun normalizeMirrorHost(raw: String): String? {
+    val h = raw.trim().removePrefix("https://").removePrefix("http://").substringBefore('/').trimEnd('.').lowercase()
+    return if (h.isBlank() || !h.contains('.') || h.contains(' ')) null else h
+}
+
+data class SettingsNotice(val text: String, val isError: Boolean = false)
 
 /** Subpages under the Settings hub, keeping the main tab concise and easy to scan. */
 enum class SettingsSection(val route: String, val title: String, val subtitle: String) {
@@ -160,10 +167,16 @@ class SettingsVm(private val c: Container) : ViewModel() {
     /** Address in use, for "open on the site" links. */
     var base by mutableStateOf<String?>(null)
         private set
+    private var mirrorsJob: Job? = null
 
     init {
-        checkMirrors()
-        viewModelScope.launch { base = runCatching { c.a365.baseUrl() }.getOrNull() }
+        viewModelScope.launch {
+            c.prefs.mirror.collect { host ->
+                base = runCatchingCancellable {
+                    host?.let { "https://$it" } ?: c.a365.baseUrl()
+                }.getOrNull()
+            }
+        }
     }
 
     // --- video channel (where the account's video links come from): shared with the player and startup ---
@@ -178,11 +191,22 @@ class SettingsVm(private val c: Container) : ViewModel() {
     fun removeStudio(key: String) = viewModelScope.launch { c.prefs.removeFavouriteStudio(key) }
     fun clearPicks() = viewModelScope.launch { c.prefs.clearPicks() }
 
+    fun ensureMirrorsChecked() {
+        if (mirrors == null && !mirrorsBusy) checkMirrors()
+    }
+
     fun checkMirrors() {
+        mirrorsJob?.cancel()
         mirrorsBusy = true
-        viewModelScope.launch {
-            runCatching { c.a365.ensureMirrorWorking(); mirrors = c.a365.probeAll().withActive(c.prefs.mirror.first()) }
-            mirrorsBusy = false
+        mirrorsJob = viewModelScope.launch {
+            try {
+                runCatchingCancellable {
+                    if (c.prefs.mirror.first() == null) c.a365.ensureMirrorWorking()
+                    mirrors = c.a365.probeAll().withActive(c.prefs.mirror.first())
+                }
+            } finally {
+                mirrorsBusy = false
+            }
         }
     }
 
@@ -204,14 +228,21 @@ class SettingsVm(private val c: Container) : ViewModel() {
         if (c.prefs.mirror.first() == null) checkMirrors()
     }
 
-    fun addMirror() {
-        val h = mirrorInput.trim().removePrefix("https://").removePrefix("http://").substringBefore('/').trimEnd('.').lowercase()
-        if (h.isBlank() || !h.contains('.')) return
+    var mirrorError by mutableStateOf<String?>(null)
+
+    fun addMirror(): Boolean {
+        val h = normalizeMirrorHost(mirrorInput)
+        if (h == null) {
+            mirrorError = "Введите домен, например anime365.ru"
+            return false
+        }
+        mirrorError = null
         viewModelScope.launch {
             c.prefs.setCustomMirrors((c.prefs.customMirrors.first() + h).distinct())
             mirrorInput = ""
             checkMirrors()
         }
+        return true
     }
 
     fun logout() = c.account.logout()
@@ -230,7 +261,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
     val downloads = c.downloads.state
     val alerts = c.prefs.alerts.eager(false)
     val alertsMyStudio = c.prefs.alertsMyStudio.eager(false)
-    var backupNotice by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<SettingsNotice?>(null)
     fun setSeekStep(v: Int) = viewModelScope.launch { c.prefs.setSeekStep(v) }
     fun setHoldBoost(on: Boolean) = viewModelScope.launch { c.prefs.setHoldBoost(on) }
     fun setSideGestures(on: Boolean) = viewModelScope.launch { c.prefs.setSideGestures(on) }
@@ -244,7 +275,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
     fun showWelcome() = viewModelScope.launch { c.prefs.beginOnboarding() }
 
     fun exportBackup(ctx: android.content.Context, uri: Uri) = viewModelScope.launch {
-        runCatching {
+        runCatchingCancellable {
             val json = c.prefs.exportBackupJson()
             withContext(Dispatchers.IO) {
                 ctx.contentResolver.openOutputStream(uri)?.use { out ->
@@ -252,14 +283,14 @@ class SettingsVm(private val c: Container) : ViewModel() {
                 } ?: error("Не удалось открыть файл для записи")
             }
         }.onSuccess {
-            backupNotice = "Резервная копия настроек сохранена"
+            notice = SettingsNotice("Резервная копия настроек сохранена")
         }.onFailure {
-            backupNotice = "Не удалось сохранить: ${it.message ?: "ошибка"}"
+            notice = SettingsNotice("Не удалось сохранить: ${it.message ?: "ошибка"}", isError = true)
         }
     }
 
     fun importBackup(ctx: android.content.Context, uri: Uri) = viewModelScope.launch {
-        runCatching {
+        runCatchingCancellable {
             val raw = withContext(Dispatchers.IO) {
                 ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: error("Не удалось прочитать файл")
@@ -271,9 +302,9 @@ class SettingsVm(private val c: Container) : ViewModel() {
                 if (res.picks > 0) add("${res.picks} привязок")
                 if (res.favorites > 0) add("${res.favorites} избр.")
             }.joinToString(", ")
-            backupNotice = if (details.isNotEmpty()) "Настройки восстановлены ($details)" else "Настройки восстановлены"
+            notice = SettingsNotice(if (details.isNotEmpty()) "Настройки восстановлены ($details)" else "Настройки восстановлены")
         }.onFailure {
-            backupNotice = "Файл не подходит: проверьте резервную копию Neifur 365"
+            notice = SettingsNotice("Файл не подходит: проверьте резервную копию Neifur 365", isError = true)
         }
     }
 
@@ -333,14 +364,15 @@ fun SettingsScreen(
     val (connLine, connWarn) = connectionSummary(activeMirror, anyMirrorWorking, if (signedIn) activeChannel else null)
     val titleCount = remember(history) { history.distinctBy { it.animeId }.size }
 
+    val padH = rememberScreenLayout().horizontalPadding
     Box(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 720.dp).fillMaxSize(),
             state = listState,
-            contentPadding = PaddingValues(bottom = 128.dp),
+            contentPadding = PaddingValues(bottom = bottomBarContentPadding(24.dp)),
         ) {
         item(key = "header") {
-            Text("Настройки", style = Type.Display, color = Nf.Text, modifier = Modifier.padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 4.dp))
+            Text("Настройки", style = Type.Display, color = Nf.Text, modifier = Modifier.padding(start = padH, top = 14.dp, end = padH, bottom = 4.dp))
         }
 
         item(key = "account") { Spacer(Modifier.height(10.dp)); AccountCard(vm, onOpenGenre) { confirmLogout = true } }
@@ -406,13 +438,13 @@ fun SettingsScreen(
     }
     }
 
-    if (confirmLogout) AlertDialog(
-        onDismissRequest = { confirmLogout = false },
-        containerColor = Nf.SurfaceHi, titleContentColor = Nf.Text, textContentColor = Nf.TextDim,
-        title = { Text("Выйти из аккаунта?", style = Type.Section) },
-        text = { Text("Смотреть видео можно будет после нового входа. История на телефоне сохранится.", style = Type.Body) },
-        confirmButton = { TextButton({ vm.logout(); confirmLogout = false }) { Text("Выйти", color = Nf.Red, style = Type.Label) } },
-        dismissButton = { TextButton({ confirmLogout = false }) { Text("Отмена", color = Nf.Text, style = Type.Label) } },
+    if (confirmLogout) NfDialog(
+        title = "Выйти из аккаунта?",
+        message = "Смотреть видео можно будет после нового входа. История на телефоне сохранится.",
+        confirmText = "Выйти",
+        destructive = true,
+        onConfirm = { vm.logout(); confirmLogout = false },
+        onDismiss = { confirmLogout = false },
     )
 }
 
@@ -445,6 +477,7 @@ fun SettingsSectionScreen(
     val pickCount by vm.pickCount.collectAsStateWithLifecycle()
     var confirmHistory by remember { mutableStateOf(false) }
     var confirmPicks by remember { mutableStateOf(false) }
+    val padH = rememberScreenLayout().horizontalPadding
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) vm.exportBackup(ctx, uri)
@@ -453,40 +486,31 @@ fun SettingsSectionScreen(
         if (uri != null) vm.importBackup(ctx, uri)
     }
 
-    LaunchedEffect(vm.backupNotice) {
-        if (vm.backupNotice != null) {
+    LaunchedEffect(vm.notice) {
+        if (vm.notice != null) {
             kotlinx.coroutines.delay(3400)
-            vm.backupNotice = null
+            vm.notice = null
         }
     }
 
     if (section == SettingsSection.Data) LaunchedEffect(Unit) { vm.measureCache(ctx) }
-    if (section == SettingsSection.Connection) LaunchedEffect(acc) { if (acc is AccountState.SignedIn) vm.loadChannels() }
+    if (section == SettingsSection.Connection) {
+        LaunchedEffect(Unit) { vm.ensureMirrorsChecked() }
+        LaunchedEffect(acc) { if (acc is AccountState.SignedIn) vm.loadChannels() }
+    }
 
-    Box(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding().navigationBarsPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
-            Modifier.widthIn(max = 720.dp).fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 44.dp),
-        ) {
-        item(key = "sub-header") {
-            Row(
-                Modifier.padding(start = 16.dp, end = 20.dp, top = 12.dp, bottom = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    Box(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+            NfTopBar(
+                title = section.title,
+                subtitle = section.subtitle,
+                onBack = onBack,
+                horizontalPadding = padH,
+            )
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(top = 6.dp, bottom = navBarBottomPadding(24.dp)),
             ) {
-                Box(
-                    Modifier.size(42.dp).clip(CircleShape).background(Nf.Surface).border(1.dp, Nf.Line, CircleShape)
-                        .pressable(0.88f, onClick = onBack),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = Nf.Text, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(section.title, style = Type.Display.copy(fontSize = 22.sp), color = Nf.Text, maxLines = 1)
-                    Text(section.subtitle, style = Type.Caption, color = Nf.TextMute, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-                }
-            }
-        }
 
         when (section) {
             SettingsSection.Player -> {
@@ -507,8 +531,8 @@ fun SettingsSectionScreen(
                             val subBrOff = remember { Nf.Line.compositeOver(Nf.Surface) }
                             listOf(0.8 to "80%", 1.0 to "100%", 1.25 to "125%", 1.5 to "150%").forEachIndexed { i, (v, pct) ->
                                 val on = kotlin.math.abs(subScale - v) < 0.01
-                                val bg by animateColorAsState(if (on) subBgOn else subBgOff, tween(220, easing = FastOutSlowInEasing), label = "sz")
-                                val br by animateColorAsState(if (on) subBrOn else subBrOff, tween(220, easing = FastOutSlowInEasing), label = "szb")
+                                val bg by animateColorAsState(if (on) subBgOn else subBgOff, NfMotion.colorSpec(), label = "sz")
+                                val br by animateColorAsState(if (on) subBrOn else subBrOff, NfMotion.colorSpec(), label = "szb")
                                 Column(
                                     Modifier.weight(1f).height(58.dp).pressable(0.95f) { vm.setSubScale(v) }
                                         .clip(RoundedCornerShape(14.dp)).background(bg)
@@ -608,7 +632,7 @@ fun SettingsSectionScreen(
                             ActionRow(
                                 Icons.Rounded.RestartAlt, "Выбор по тайтлам",
                                 "Запомнено для $pickCount ${plural(pickCount, "тайтла", "тайтлов", "тайтлов")}",
-                                "Сбросить", enabled = true,
+                                "Сбросить", enabled = true, actionIcon = Icons.Rounded.RestartAlt,
                             ) { confirmPicks = true }
                         }
                     }
@@ -732,44 +756,31 @@ fun SettingsSectionScreen(
                 }
             }
         }
-    }
-
-        var lastBackupNotice by remember { mutableStateOf("") }
-        vm.backupNotice?.let { lastBackupNotice = it }
-        AnimatedVisibility(
-            vm.backupNotice != null,
-            Modifier.align(Alignment.BottomCenter).padding(20.dp),
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-        ) {
-            Text(
-                lastBackupNotice,
-                style = Type.Label,
-                color = Nf.Text,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Nf.SurfaceHi)
-                    .border(1.dp, Nf.Line, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 18.dp, vertical = 13.dp),
-            )
         }
+        }
+
+        NfToast(
+            message = vm.notice?.text,
+            isError = vm.notice?.isError == true,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp).padding(bottom = navBarBottomPadding(16.dp)),
+        )
     }
 
-    if (confirmHistory) AlertDialog(
-        onDismissRequest = { confirmHistory = false },
-        containerColor = Nf.SurfaceHi, titleContentColor = Nf.Text, textContentColor = Nf.TextDim,
-        title = { Text("Очистить историю?", style = Type.Section) },
-        text = { Text("Пропадут «Продолжить просмотр» и позиции в сериях на этом телефоне. Списки на Anime 365 не изменятся.", style = Type.Body) },
-        confirmButton = { TextButton({ vm.clearHistory(); confirmHistory = false }) { Text("Очистить", color = Nf.Red, style = Type.Label) } },
-        dismissButton = { TextButton({ confirmHistory = false }) { Text("Отмена", color = Nf.Text, style = Type.Label) } },
+    if (confirmHistory) NfDialog(
+        title = "Очистить историю?",
+        message = "Пропадут «Продолжить просмотр» и позиции в сериях на этом телефоне. Списки на Anime 365 не изменятся.",
+        confirmText = "Очистить",
+        destructive = true,
+        onConfirm = { vm.clearHistory(); confirmHistory = false },
+        onDismiss = { confirmHistory = false },
     )
-    if (confirmPicks) AlertDialog(
-        onDismissRequest = { confirmPicks = false },
-        containerColor = Nf.SurfaceHi, titleContentColor = Nf.Text, textContentColor = Nf.TextDim,
-        title = { Text("Сбросить выбор студий?", style = Type.Section) },
-        text = { Text("Тайтлы снова будут включаться по настройке «Как вы смотрите», любимые студии останутся.", style = Type.Body) },
-        confirmButton = { TextButton({ vm.clearPicks(); confirmPicks = false }) { Text("Сбросить", color = Nf.Red, style = Type.Label) } },
-        dismissButton = { TextButton({ confirmPicks = false }) { Text("Отмена", color = Nf.Text, style = Type.Label) } },
+    if (confirmPicks) NfDialog(
+        title = "Сбросить выбор студий?",
+        message = "Тайтлы снова будут включаться по настройке «Как вы смотрите», любимые студии останутся.",
+        confirmText = "Сбросить",
+        destructive = true,
+        onConfirm = { vm.clearPicks(); confirmPicks = false },
+        onDismiss = { confirmPicks = false },
     )
 }
 
@@ -981,13 +992,19 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onLogou
     val lists by vm.lists.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
     var signIn by remember { mutableStateOf(false) }
+    val padH = rememberScreenLayout().horizontalPadding
     // The account sits on a soft violet wash: it's the first thing on the page and the heart of Neifur 365.
     Column(
-        Modifier.padding(horizontal = 20.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp))
+        Modifier.padding(horizontal = padH).fillMaxWidth().clip(RoundedCornerShape(26.dp))
             .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.16f), Nf.Pink.copy(alpha = 0.07f), Nf.Surface)))
             .border(1.dp, Nf.Violet.copy(alpha = 0.22f), RoundedCornerShape(26.dp)).padding(18.dp)
     ) {
-        AnimatedContent(state, label = "acc", transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) }) { s ->
+        AnimatedContent(
+            targetState = state,
+            contentKey = { it::class },
+            label = "acc",
+            transitionSpec = { fadeIn(tween(NfMotion.Medium)) togetherWith fadeOut(tween(NfMotion.Fast)) },
+        ) { s ->
             when (s) {
                 AccountState.Unknown -> Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(46.dp).clip(CircleShape).shimmer())
@@ -1163,23 +1180,40 @@ private fun MirrorsCard(vm: SettingsVm) {
             else list.forEach { m -> MirrorRow(m, auto, onPick = { vm.pickMirror(m.host) }, onRemove = { vm.removeMirror(m.host) }) }
         }
         Spacer(Modifier.height(10.dp))
+        val inputBorder by animateColorAsState(
+            when {
+                vm.mirrorError != null -> Nf.Red.copy(alpha = 0.6f)
+                vm.mirrorInput.isNotBlank() -> Nf.Violet.copy(alpha = 0.5f)
+                else -> Nf.Line
+            },
+            NfMotion.colorSpec(), label = "m-in-br",
+        )
         Row(
-            Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp)).background(Nf.Ink).border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
+            Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp)).background(Nf.Ink).border(1.dp, inputBorder, RoundedCornerShape(14.dp))
                 .padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.weight(1f)) {
                 if (vm.mirrorInput.isEmpty()) Text("Добавить свой адрес", style = Type.Label, color = Nf.TextMute)
                 BasicTextField(
-                    vm.mirrorInput, { vm.mirrorInput = it }, singleLine = true, textStyle = Type.Body.copy(color = Nf.Text),
-                    cursorBrush = SolidColor(Nf.Violet), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(),
+                    value = vm.mirrorInput,
+                    onValueChange = { vm.mirrorInput = it; vm.mirrorError = null },
+                    singleLine = true,
+                    textStyle = Type.Body.copy(color = Nf.Text),
+                    cursorBrush = SolidColor(Nf.Violet),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (vm.addMirror()) focus.clearFocus() }),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-            AnimatedVisibility(vm.mirrorInput.isNotBlank(), enter = fadeIn(), exit = fadeOut()) {
-                Box(Modifier.size(38.dp).clip(CircleShape).background(Nf.Violet.copy(alpha = 0.2f)).pressable(0.88f) { focus.clearFocus(); vm.addMirror() }, contentAlignment = Alignment.Center) {
+            AnimatedVisibility(vm.mirrorInput.isNotBlank(), enter = fadeIn(NfMotion.quickSpec()), exit = fadeOut(NfMotion.quickSpec())) {
+                Box(Modifier.size(38.dp).clip(CircleShape).background(Nf.Violet.copy(alpha = 0.2f)).pressable(0.88f) { if (vm.addMirror()) focus.clearFocus() }, contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.Add, "Добавить", tint = Nf.Violet, modifier = Modifier.size(20.dp))
                 }
             }
+        }
+        AnimatedVisibility(vm.mirrorError != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Text(vm.mirrorError.orEmpty(), style = Type.Caption, color = Nf.Red, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
         }
         val ctx = LocalContext.current
         Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1190,7 +1224,7 @@ private fun MirrorsCard(vm: SettingsVm) {
             vm.mirrors?.firstOrNull { it.active }?.let { m ->
                 Text(
                     "Открыть сайт", style = Type.Label, color = Nf.Violet,
-                    modifier = Modifier.clip(CircleShape).clickable { openUrl(ctx, "https://${m.host}") }.padding(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.clip(CircleShape).pressable(0.94f) { openUrl(ctx, "https://${m.host}") }.padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }
         }
@@ -1303,17 +1337,18 @@ private fun ChannelRow(
     ch: VideoChannel, active: Boolean, auto: Boolean, byApp: Boolean, speed: ChannelSpeed?, measuring: Boolean, switching: Boolean,
     fastest: Boolean, onPick: () -> Unit,
 ) {
-    val bg by animateColorAsState(if (active) Nf.Violet.copy(alpha = 0.12f) else Color.Transparent, label = "ch")
+    val bg by animateColorAsState(if (active) Nf.Violet.copy(alpha = 0.12f) else Nf.Ink.copy(alpha = 0f), NfMotion.colorSpec(), label = "ch")
     val dot by animateColorAsState(
         when {
             speed == null -> Nf.Line
             speed.works -> Nf.Mint
             else -> Nf.Red
         },
+        NfMotion.colorSpec(),
         label = "chd",
     )
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(bg).clickable(onClick = onPick)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(bg).pressable(0.98f, enabled = !switching, onClick = onPick)
             .padding(start = 10.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1345,7 +1380,7 @@ private fun ChannelRow(
 
 @Composable
 private fun MirrorRow(m: MirrorStatus, auto: Boolean, onPick: () -> Unit, onRemove: () -> Unit) {
-    val bg by animateColorAsState(if (m.active) Nf.Violet.copy(alpha = 0.12f) else Color.Transparent, label = "mr")
+    val bg by animateColorAsState(if (m.active) Nf.Violet.copy(alpha = 0.12f) else Nf.Ink.copy(alpha = 0f), NfMotion.colorSpec(), label = "mr")
     val (dot, label) = when (m.health) {
         MirrorHealth.Ok -> Nf.Mint to "${m.millis} мс"
         MirrorHealth.Slow -> Nf.Amber to "медленно · ${m.millis / 100 / 10.0} с"
@@ -1353,7 +1388,7 @@ private fun MirrorRow(m: MirrorStatus, auto: Boolean, onPick: () -> Unit, onRemo
         MirrorHealth.Down -> Nf.Red to "не отвечает"
     }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(bg).clickable(enabled = m.ok, onClick = onPick)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(bg).pressable(0.98f, enabled = m.ok, onClick = onPick)
             .padding(start = 10.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1367,10 +1402,11 @@ private fun MirrorRow(m: MirrorStatus, auto: Boolean, onPick: () -> Unit, onRemo
             Text(if (m.active) (if (auto) "Используется · выбран автоматически" else "Используется · выбран вами") else label,
                 style = Type.Caption, color = if (m.active) Nf.Violet else if (m.ok) Nf.TextMute else dot.copy(alpha = 0.85f))
         }
+        if (m.active) Icon(Icons.Rounded.Check, null, tint = Nf.Violet, modifier = Modifier.padding(end = 6.dp).size(18.dp))
         if (m.origin == MirrorOrigin.Custom) Icon(
             Icons.Rounded.Close, "Удалить адрес", tint = Nf.TextMute,
-            modifier = Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onRemove).padding(9.dp),
-        ) else if (m.active) Icon(Icons.Rounded.Check, null, tint = Nf.Violet, modifier = Modifier.padding(end = 8.dp).size(18.dp))
+            modifier = Modifier.size(36.dp).clip(CircleShape).pressable(0.88f, onClick = onRemove).padding(9.dp),
+        )
     }
 }
 
@@ -1378,7 +1414,7 @@ private fun MirrorRow(m: MirrorStatus, auto: Boolean, onPick: () -> Unit, onRemo
 @Composable
 private fun RowScope.QualityTile(height: Int, caption: String, bars: Int, selected: Int, onPick: (Int) -> Unit) {
     val on = height == selected
-    val tileSpec = tween<Color>(220, easing = FastOutSlowInEasing)
+    val tileSpec = NfMotion.colorSpec<Color>()
     val bgOn = remember { Nf.Violet.copy(alpha = 0.16f).compositeOver(Nf.Surface) }
     val bgOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
     val brOn = remember { Nf.Violet.copy(alpha = 0.6f).compositeOver(Nf.Surface) }
@@ -1411,7 +1447,7 @@ private fun RowScope.QualityTile(height: Int, caption: String, bars: Int, select
 @Composable
 private fun RowScope.StepTile(sec: Int, icon: ImageVector, caption: String, selected: Int, onPick: (Int) -> Unit) {
     val on = sec == selected
-    val tileSpec = tween<Color>(220, easing = FastOutSlowInEasing)
+    val tileSpec = NfMotion.colorSpec<Color>()
     val bgOn = remember { Nf.Violet.copy(alpha = 0.16f).compositeOver(Nf.Surface) }
     val bgOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
     val brOn = remember { Nf.Violet.copy(alpha = 0.6f).compositeOver(Nf.Surface) }
@@ -1449,7 +1485,7 @@ internal fun NeifurSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val colorSpec = tween<Color>(240, easing = FastOutSlowInEasing)
+    val colorSpec = NfMotion.colorSpec<Color>()
     val trackBorderOff = remember { Nf.Line.compositeOver(Nf.Surface) }
     val trackBg by animateColorAsState(if (checked) Nf.Mint else Nf.Ink, colorSpec, label = "swTrack")
     val trackBr by animateColorAsState(if (checked) Nf.Mint else trackBorderOff, colorSpec, label = "swBorder")
@@ -1489,7 +1525,7 @@ internal fun NeifurSwitch(
 /** A setting that is either on or off: icon, what it does, and a switch. The whole row toggles it. */
 @Composable
 private fun ToggleRow(icon: ImageVector, title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    val colorSpec = tween<Color>(240, easing = FastOutSlowInEasing)
+    val colorSpec = NfMotion.colorSpec<Color>()
     val boxOn = remember { Nf.Mint.copy(alpha = 0.14f).compositeOver(Nf.Surface) }
     val boxOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
     val borderOn = remember { Nf.Mint.copy(alpha = 0.36f).compositeOver(Nf.Surface) }
@@ -1520,7 +1556,7 @@ private fun ToggleRow(icon: ImageVector, title: String, hint: String, checked: B
 @Composable
 private fun RowScope.KindTile(key: String, icon: ImageVector, tint: Color, label: String, selected: String, onPick: (String) -> Unit) {
     val on = key == selected
-    val tileSpec = tween<Color>(220, easing = FastOutSlowInEasing)
+    val tileSpec = NfMotion.colorSpec<Color>()
     val bgOn = remember(tint) { tint.copy(alpha = 0.16f).compositeOver(Nf.Surface) }
     val bgOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
     val brOn = remember(tint) { tint.copy(alpha = 0.6f).compositeOver(Nf.Surface) }
@@ -1551,7 +1587,7 @@ private fun StudioChip(key: String, name: String, onRemove: () -> Unit) {
         Text(name, style = Type.Label, color = Nf.Text, maxLines = 1)
         Icon(
             Icons.Rounded.Close, "Убрать $name", tint = Nf.TextMute,
-            modifier = Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onRemove).padding(8.dp),
+            modifier = Modifier.size(32.dp).clip(CircleShape).pressable(0.88f, onClick = onRemove).padding(8.dp),
         )
     }
 }
@@ -1569,13 +1605,13 @@ private fun Badge(text: String, color: Color) = Text(
 // --- building blocks -----------------------------------------------------------------------------------
 
 @Composable
-private fun SectionLabel(text: String) =
-    Text(text.uppercase(), style = Type.Overline, color = Nf.TextMute, modifier = Modifier.padding(start = 26.dp, top = 26.dp, bottom = 10.dp))
+private fun SectionLabel(text: String, padH: Dp = rememberScreenLayout().horizontalPadding) =
+    Text(text.uppercase(), style = Type.Overline, color = Nf.TextMute, modifier = Modifier.padding(start = padH + 6.dp, top = 26.dp, bottom = 10.dp))
 
 @Composable
-private fun Card(padding: androidx.compose.ui.unit.Dp = 18.dp, content: @Composable ColumnScope.() -> Unit) {
+private fun Card(padding: Dp = 18.dp, padH: Dp = rememberScreenLayout().horizontalPadding, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.padding(horizontal = 20.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Nf.Surface)
+        Modifier.padding(horizontal = padH).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Nf.Surface)
             .border(1.dp, Color(0x0DFFFFFF), RoundedCornerShape(24.dp)).padding(padding),
         content = content,
     )
@@ -1589,7 +1625,7 @@ private fun SettingTitle(title: String, hint: String?) {
 }
 
 @Composable
-private fun Divider(inset: androidx.compose.ui.unit.Dp = 0.dp) =
+private fun Divider(inset: Dp = 0.dp) =
     Box(Modifier.padding(start = inset, top = 16.dp, bottom = 16.dp).fillMaxWidth().height(1.dp).background(Nf.Line.copy(alpha = 0.6f)))
 
 /** Segmented control whose highlight slides between options. */
@@ -1599,14 +1635,27 @@ private fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onPick: (
     var w by remember { mutableIntStateOf(0) }
     val index = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
     val inner = 4.dp
-    val seg = with(density) { ((w - (inner * 2).roundToPx()) / options.size).toDp() }
-    val x by animateDpAsState(seg * index, spring(dampingRatio = 0.8f, stiffness = 500f), label = "segx")
+    val innerPx = with(density) { (inner * 2).roundToPx() }
+    val seg = with(density) { ((w - innerPx).coerceAtLeast(0) / options.size).toDp() }
+    val indicatorX = remember { Animatable(0f) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(w, index) {
+        if (w <= 0) return@LaunchedEffect
+        val segPx = (w - innerPx).coerceAtLeast(0) / options.size.toFloat()
+        val targetPx = segPx * index
+        if (!initialized) {
+            initialized = true
+            indicatorX.snapTo(targetPx)
+        } else {
+            indicatorX.animateTo(targetPx, NfMotion.SpringSnappy)
+        }
+    }
     Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(14.dp)).background(Nf.Ink).border(1.dp, Nf.Line, RoundedCornerShape(14.dp)).onSizeChanged { w = it.width }.padding(inner)) {
-        if (w > 0) Box(Modifier.offset { IntOffset(x.roundToPx(), 0) }.width(seg).fillMaxHeight().clip(RoundedCornerShape(11.dp)).background(Nf.Violet.copy(alpha = 0.24f)))
+        if (w > 0 && initialized) Box(Modifier.offset { IntOffset(kotlin.math.round(indicatorX.value).toInt(), 0) }.width(seg).fillMaxHeight().clip(RoundedCornerShape(11.dp)).background(Nf.Violet.copy(alpha = 0.24f)))
         Row(Modifier.fillMaxSize()) {
             options.forEachIndexed { i, (v, label) ->
-                val c by animateColorAsState(if (i == index) Nf.Text else Nf.TextDim, label = "segc")
-                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(11.dp)).clickable { onPick(v) }, contentAlignment = Alignment.Center) {
+                val c by animateColorAsState(if (i == index) Nf.Text else Nf.TextDim, NfMotion.colorSpec(), label = "segc")
+                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(11.dp)).pressable(0.96f) { onPick(v) }, contentAlignment = Alignment.Center) {
                     Text(label, style = Type.Label.copy(fontSize = 12.5.sp), color = c, maxLines = 1, softWrap = false)
                 }
             }
@@ -1615,7 +1664,15 @@ private fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onPick: (
 }
 
 @Composable
-private fun ActionRow(icon: ImageVector, title: String, value: String, action: String, enabled: Boolean, onClick: () -> Unit) {
+private fun ActionRow(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    action: String,
+    enabled: Boolean,
+    actionIcon: ImageVector = Icons.Rounded.DeleteOutline,
+    onClick: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Nf.Ink), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = Nf.TextDim, modifier = Modifier.size(19.dp))
@@ -1630,7 +1687,7 @@ private fun ActionRow(icon: ImageVector, title: String, value: String, action: S
                 .pressable(0.92f, enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.DeleteOutline, null, tint = if (enabled) Nf.Red else Nf.TextMute, modifier = Modifier.size(16.dp))
+            Icon(actionIcon, null, tint = if (enabled) Nf.Red else Nf.TextMute, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
             Text(action, style = Type.Label, color = if (enabled) Nf.Red else Nf.TextMute)
         }
