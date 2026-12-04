@@ -144,6 +144,9 @@ internal fun ListEditorContent(
     val scrollState = rememberScrollState()
     val epFocus = remember { FocusRequester() }
     val epBringIntoView = remember { BringIntoViewRequester() }
+    var closing by remember { mutableStateOf(false) }
+    var shownStatus by remember { mutableStateOf(status) }
+    if (!closing) shownStatus = status
 
     LaunchedEffect(watched) {
         if (!pendingWatchedFlush) {
@@ -204,15 +207,15 @@ internal fun ListEditorContent(
             .padding(bottom = 18.dp),
     ) {
         Column(Modifier.padding(horizontal = 22.dp)) {
-            Text(if (status == null) "Добавить в список" else "Мой список", style = Type.Display, color = Nf.Text)
+            Text(if (shownStatus == null) "Добавить в список" else "Мой список", style = Type.Display, color = Nf.Text)
             Text(title, style = Type.Caption, color = Nf.TextMute, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
         }
 
         StatusTileGrid(
-            selected = status,
+            selected = shownStatus,
             modifier = Modifier.padding(horizontal = 16.dp).padding(top = 16.dp),
         ) { s ->
-            if (s == status) return@StatusTileGrid
+            if (closing || s == status) return@StatusTileGrid
             haptics.tick()
             val w = quickWatchedFor(s, localWatched, total, aired, isMovie)
             localWatched = w
@@ -222,7 +225,7 @@ internal fun ListEditorContent(
             commitNow(nextStatus = s, nextWatched = w)
         }
 
-        AnimatedVisibility(status != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        AnimatedVisibility(shownStatus != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Column {
                 if (!isMovie) {
                     Label("Просмотрено серий")
@@ -297,7 +300,7 @@ internal fun ListEditorContent(
                             ) {
                                 Text(
                                     "$localWatched", style = Type.Title.copy(fontSize = 30.sp, lineHeight = 34.sp),
-                                    color = statusColor(status), modifier = Modifier.alignByBaseline(),
+                                    color = statusColor(shownStatus), modifier = Modifier.alignByBaseline(),
                                 )
                                 Text(
                                     when {
@@ -354,6 +357,8 @@ internal fun ListEditorContent(
                 Row(
                     Modifier.padding(horizontal = 16.dp).padding(top = 18.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
                         .pressable(0.97f) {
+                            if (closing) return@pressable
+                            closing = true
                             haptics.confirm()
                             pendingWatchedFlush = false
                             onChange(null, 0, null)

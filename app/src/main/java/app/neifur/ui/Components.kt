@@ -10,6 +10,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -56,14 +58,17 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -321,16 +326,29 @@ fun NfBottomSheet(
     content: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    var dismissed by remember { mutableStateOf(false) }
+    fun finishDismiss() {
+        if (!dismissed) {
+            dismissed = true
+            onDismissRequest()
+        }
+    }
     val dismiss: () -> Unit = {
-        scope.launch { sheetState.hide() }.invokeOnCompletion {
-            if (!sheetState.isVisible) onDismissRequest()
+        scope.launch {
+            try {
+                sheetState.hide()
+            } finally {
+                finishDismiss()
+            }
         }
     }
     ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
+        onDismissRequest = ::finishDismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = containerColor,
         contentColor = Nf.Text,
+        scrimColor = Color(0x9905050A),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(40.dp, 4.dp).clip(CircleShape).background(Nf.Line))
         },
@@ -415,6 +433,13 @@ fun NfDialog(
     }
 }
 
+private data class ToastSnapshot(
+    val message: String,
+    val actionLabel: String?,
+    val onAction: (() -> Unit)?,
+    val isError: Boolean,
+)
+
 @Composable
 fun NfToast(
     message: String?,
@@ -423,34 +448,55 @@ fun NfToast(
     isError: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    var snapshot by remember { mutableStateOf<ToastSnapshot?>(null) }
+    if (message != null) {
+        snapshot = ToastSnapshot(message, actionLabel, onAction, isError)
+    }
     AnimatedVisibility(
         visible = message != null,
-        enter = fadeIn(tween(NfMotion.Fast)) + slideInVertically(tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized)) { it / 2 },
-        exit = fadeOut(tween(NfMotion.Fast)) + slideOutVertically(tween(NfMotion.Fast)) { it / 2 },
+        enter = fadeIn(tween(NfMotion.Fast, easing = NfMotion.EaseStandard)) +
+            slideInVertically(tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized)) { it / 2 } +
+            scaleIn(tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized), initialScale = 0.94f),
+        exit = fadeOut(tween(NfMotion.Fast, easing = NfMotion.EaseStandard)) +
+            slideOutVertically(tween(NfMotion.Fast, easing = NfMotion.EaseStandard)) { it / 3 } +
+            scaleOut(tween(NfMotion.Fast, easing = NfMotion.EaseStandard), targetScale = 0.96f),
         modifier = modifier,
     ) {
-        val last = remember { androidx.compose.runtime.mutableStateOf("") }
-        if (message != null) last.value = message
-        val borderTint = if (isError) Nf.Red.copy(alpha = 0.5f) else Nf.Line
+        val current = snapshot ?: return@AnimatedVisibility
+        val borderTint = if (current.isError) Nf.Red.copy(alpha = 0.5f) else Nf.Line
+        val shape = RoundedCornerShape(18.dp)
         Row(
-            Modifier.clip(RoundedCornerShape(16.dp)).background(Nf.SurfaceHi).border(1.dp, borderTint, RoundedCornerShape(16.dp))
+            Modifier
+                .shadow(16.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+                .clip(shape)
+                .background(Nf.SurfaceHi)
+                .border(1.dp, borderTint, shape)
                 .padding(horizontal = 16.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                if (current.isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
                 null,
-                tint = if (isError) Nf.Red else Nf.Mint,
+                tint = if (current.isError) Nf.Red else Nf.Mint,
                 modifier = Modifier.size(17.dp),
             )
-            Text(last.value, style = Type.Label, color = Nf.Text, modifier = Modifier.weight(1f, fill = false))
-            if (actionLabel != null && onAction != null) {
+            Text(
+                current.message,
+                style = Type.Label,
+                color = Nf.Text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            val actLabel = current.actionLabel
+            val act = current.onAction
+            if (actLabel != null && act != null) {
                 Text(
-                    actionLabel,
+                    actLabel,
                     style = Type.Label,
                     color = Nf.Violet,
-                    modifier = Modifier.clip(CircleShape).pressable(0.94f, onClick = onAction).padding(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.clip(CircleShape).pressable(0.94f, enabled = message != null, dimDisabled = false, onClick = act).padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
         }

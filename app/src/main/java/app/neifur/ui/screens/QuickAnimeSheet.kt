@@ -5,7 +5,7 @@ package app.neifur.ui.screens
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -133,19 +133,49 @@ fun QuickAnimeSheet(
     val isFav = remember(favorites, activeStub.id, stub.id) { favorites.any { it.id == activeStub.id || it.id == stub.id } }
 
     var openFullEditor by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+
+    // Freeze sheet layout while sliding shut so optimistic list updates never collapse/clip the bottom mid-dismiss.
+    var shownStatus by remember { mutableStateOf(currentStatus) }
+    var shownFav by remember { mutableStateOf(isFav) }
+    var shownSeriesId by remember { mutableStateOf(seriesId) }
+    var shownResolving by remember { mutableStateOf(resolving) }
+    if (!closing) {
+        shownStatus = currentStatus
+        shownFav = isFav
+        shownSeriesId = seriesId
+        shownResolving = resolving
+    }
+
+    fun closeThen(after: () -> Unit = {}) {
+        if (closing) return
+        closing = true
+        scope.launch {
+            try {
+                sheetState.hide()
+            } finally {
+                onDismiss()
+                after()
+            }
+        }
+    }
 
     NfBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) { dismiss ->
         AnimatedContent(
-            targetState = openFullEditor && seriesId != null,
+            targetState = openFullEditor && shownSeriesId != null,
+            contentAlignment = Alignment.BottomCenter,
             transitionSpec = {
                 val dir = if (targetState) 1 else -1
-                (slideInHorizontally(tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized)) { dir * it / 4 } + fadeIn(tween(NfMotion.Fast))) togetherWith
-                    (slideOutHorizontally(tween(NfMotion.Fast)) { -dir * it / 4 } + fadeOut(tween(120)))
+                ((slideInHorizontally(tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized)) { dir * it / 4 } + fadeIn(tween(NfMotion.Fast))) togetherWith
+                    (slideOutHorizontally(tween(NfMotion.Fast)) { -dir * it / 4 } + fadeOut(tween(120))))
+                    .using(SizeTransform(clip = false) { _, _ -> NfMotion.sizeSpec() })
             },
             label = "quick-editor",
         ) { full ->
-            if (full && seriesId != null) {
+            val sid = shownSeriesId
+            if (full && sid != null) {
                 ListEditorContent(
                     title = activeStub.title,
                     record = listed?.let { ListRecord(it.status, it.entry.watched, it.entry.score, it.entry.comment) } ?: ListRecord(null, 0, null),
@@ -156,7 +186,7 @@ fun QuickAnimeSheet(
                     onDismissAnimated = dismiss,
                     onChange = { st, w, sc ->
                         c.scope.launch {
-                            c.lists.set(seriesId, st, w, sc, series = activeSeries ?: listed?.series, title = activeStub.title)
+                            c.lists.set(sid, st, w, sc, series = activeSeries ?: listed?.series, title = activeStub.title)
                                 .onFailure { onNotice(it.userMessage()) }
                         }
                     },
@@ -164,7 +194,6 @@ fun QuickAnimeSheet(
             } else {
                 Column(
                     Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                        .animateContentSize(NfMotion.sizeSpec())
                         .padding(bottom = 18.dp),
                 ) {
                     // Preview header: poster + title + meta + current list pill
@@ -186,13 +215,13 @@ fun QuickAnimeSheet(
                                 val meta = listOfNotNull(stub.year?.toString(), kindLabel(stub.kind).takeIf { it.isNotBlank() }).joinToString(" · ")
                                 if (meta.isNotBlank()) Text(meta, style = Type.Caption, color = Nf.TextMute, maxLines = 1)
                             }
-                            if (currentStatus != null) {
-                                val sc = statusColor(currentStatus)
+                            shownStatus?.let { st ->
+                                val sc = statusColor(st)
                                 Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Box(Modifier.size(7.dp).clip(CircleShape).background(sc))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        "В списке «${currentStatus.title}»",
+                                        "В списке «${st.title}»",
                                         style = Type.Caption, color = sc, maxLines = 1,
                                     )
                                 }
@@ -201,7 +230,7 @@ fun QuickAnimeSheet(
                     }
 
                     // One-tap list status picker (for signed-in Anime 365 titles)
-                    if (signedIn && resolving) {
+                    if (signedIn && shownResolving) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -216,29 +245,30 @@ fun QuickAnimeSheet(
                             Spacer(Modifier.width(10.dp))
                             Text("Ищем тайтл на Anime 365…", style = Type.Label, color = Nf.TextDim)
                         }
-                    } else if (signedIn && seriesId != null) {
+                    } else if (signedIn && sid != null) {
                         Column(Modifier.padding(horizontal = 16.dp).padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatusTileGrid(selected = currentStatus) { st ->
+                            StatusTileGrid(selected = shownStatus) { st ->
+                                if (closing) return@StatusTileGrid
                                 haptics.tick()
-                                if (st == currentStatus) {
-                                    dismiss()
+                                if (st == shownStatus) {
+                                    closeThen()
                                 } else {
                                     val w = quickWatchedFor(st, currentWatched, total, listed?.aired, isMovie)
-                                    dismiss()
-                                    onNotice("В «${st.title}» · ${activeStub.title}")
+                                    closeThen { onNotice("В «${st.title}» · ${activeStub.title}") }
                                     c.scope.launch {
-                                        c.lists.set(seriesId, st, w, currentScore, series = activeSeries ?: listed?.series, title = activeStub.title)
+                                        c.lists.set(sid, st, w, currentScore, series = activeSeries ?: listed?.series, title = activeStub.title)
                                             .onFailure { onNotice(it.userMessage()) }
                                     }
                                 }
                             }
 
-                            if (currentStatus != null) {
+                            if (shownStatus != null) {
                                 Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(
                                         Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(14.dp)).background(Nf.SurfaceHi)
                                             .border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
                                             .pressable(0.96f) {
+                                                if (closing) return@pressable
                                                 haptics.tick()
                                                 openFullEditor = true
                                             }.padding(horizontal = 12.dp),
@@ -252,11 +282,11 @@ fun QuickAnimeSheet(
                                         Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(14.dp)).background(Nf.Red.copy(alpha = 0.12f))
                                             .border(1.dp, Nf.Red.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
                                             .pressable(0.96f) {
+                                                if (closing) return@pressable
                                                 haptics.confirm()
-                                                dismiss()
-                                                onNotice("Убрано из списка · ${activeStub.title}")
+                                                closeThen { onNotice("Убрано из списка · ${activeStub.title}") }
                                                 c.scope.launch {
-                                                    c.lists.set(seriesId, null, 0, null)
+                                                    c.lists.set(sid, null, 0, null)
                                                         .onFailure { onNotice(it.userMessage()) }
                                                 }
                                             }.padding(horizontal = 12.dp),
@@ -279,13 +309,14 @@ fun QuickAnimeSheet(
                     } else if (!signedIn) {
                         Box(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp)) {
                             QuickActionRow(
-                                icon = if (isFav) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                tint = if (isFav) Nf.Violet else Nf.TextDim,
-                                title = if (isFav) "Убрать из избранного" else "В избранное на телефоне",
+                                icon = if (shownFav) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                tint = if (shownFav) Nf.Violet else Nf.TextDim,
+                                title = if (shownFav) "Убрать из избранного" else "В избранное на телефоне",
                             ) {
+                                if (closing) return@QuickActionRow
                                 haptics.confirm()
-                                dismiss()
-                                onNotice(if (isFav) "Убрано из избранного" else "Добавлено в избранное")
+                                val nextNotice = if (shownFav) "Убрано из избранного" else "Добавлено в избранное"
+                                closeThen { onNotice(nextNotice) }
                                 c.scope.launch { c.prefs.toggleFavorite(activeStub.saved()) }
                             }
                         }
@@ -295,26 +326,30 @@ fun QuickAnimeSheet(
                     Column(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (onForgetHistory != null) {
                             QuickActionRow(Icons.Rounded.HistoryToggleOff, Nf.Amber, "Убрать из истории просмотра") {
+                                if (closing) return@QuickActionRow
                                 haptics.confirm()
-                                dismiss()
-                                onForgetHistory()
-                                onNotice("Убрано из «Продолжить просмотр»")
+                                closeThen {
+                                    onForgetHistory()
+                                    onNotice("Убрано из «Продолжить просмотр»")
+                                }
                             }
                         }
-                        if (seriesId != null) {
+                        if (sid != null) {
                             QuickActionRow(Icons.Rounded.Share, Nf.TextDim, "Поделиться ссылкой") {
+                                if (closing) return@QuickActionRow
                                 haptics.tick()
-                                dismiss()
-                                c.scope.launch {
-                                    val base = runCatching { c.a365.baseUrl() }.getOrDefault("https://anime365.ru")
-                                    shareTitle(ctx, activeStub.title, "$base/catalog/$seriesId")
+                                closeThen {
+                                    c.scope.launch {
+                                        val base = runCatching { c.a365.baseUrl() }.getOrDefault("https://anime365.ru")
+                                        shareTitle(ctx, activeStub.title, "$base/catalog/$sid")
+                                    }
                                 }
                             }
                         }
                         QuickActionRow(Icons.AutoMirrored.Rounded.OpenInNew, Nf.TextDim, "Открыть страницу аниме") {
+                            if (closing) return@QuickActionRow
                             haptics.tick()
-                            dismiss()
-                            onOpen()
+                            closeThen { onOpen() }
                         }
                     }
                 }
