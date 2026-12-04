@@ -10,7 +10,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
-import app.neifur.MainActivity
+import app.neifur.AppActivity
 import app.neifur.R
 import app.neifur.container
 import kotlinx.coroutines.CoroutineScope
@@ -124,7 +124,7 @@ class DownloadService : Service() {
         }
         val open = PendingIntent.getActivity(
             this, 1,
-            Intent(this, MainActivity::class.java)
+            Intent(this, AppActivity::class.java)
                 .putExtra(EXTRA_OPEN_DOWNLOADS, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,

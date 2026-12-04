@@ -23,7 +23,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import app.neifur.Container
-import app.neifur.MainActivity
+import app.neifur.AppActivity
 import app.neifur.R
 import app.neifur.container
 import app.neifur.core.runCatchingCancellable
@@ -261,7 +261,7 @@ object EpisodeAlerts {
     }
 
     private fun openTitle(ctx: Context, seriesId: Long): PendingIntent {
-        val i = Intent(ctx, MainActivity::class.java)
+        val i = Intent(ctx, AppActivity::class.java)
             .putExtra(EXTRA_SERIES, seriesId.toString())
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(ctx, notifId(seriesId), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

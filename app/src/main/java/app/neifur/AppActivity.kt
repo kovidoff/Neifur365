@@ -63,7 +63,7 @@ import app.neifur.ui.screens.SettingsSectionScreen
 import app.neifur.ui.screens.WelcomeScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-class MainActivity : ComponentActivity() {
+class AppActivity : ComponentActivity() {
     private val reseatRunnable = Runnable {
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             hide(androidx.core.view.WindowInsetsCompat.Type.navigationBars())

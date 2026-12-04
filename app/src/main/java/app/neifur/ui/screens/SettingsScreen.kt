@@ -15,13 +15,17 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -82,14 +86,17 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -104,6 +111,8 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import app.neifur.AppIcon
+import app.neifur.AppIconManager
 import app.neifur.BuildConfig
 import app.neifur.Container
 import app.neifur.alerts.EpisodeAlerts
@@ -142,6 +151,7 @@ enum class SettingsSection(val route: String, val title: String, val subtitle: S
     Player("player", "Плеер", "Качество видео, субтитры, перемотка и жесты"),
     Translation("translation", "Перевод и студии", "Язык по умолчанию и любимые студии"),
     Alerts("alerts", "Уведомления", "Выход новых серий из ваших списков"),
+    AppIcon("app_icon", "Иконка приложения", "Вид ярлыка на рабочем столе"),
     Connection("connection", "Подключение и ссылки", "Адреса сайта, каналы видео и открытие ссылок"),
     Data("data", "Память и данные", "Скачанные серии, история и кэш обложек"),
     Support("support", "Поддержка", "Помочь развитию Neifur 365"),
@@ -354,10 +364,12 @@ fun SettingsScreen(
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val channel by vm.channel.collectAsStateWithLifecycle()
     var alertsPermitted by remember { mutableStateOf(EpisodeAlerts.permitted(ctx)) }
+    var activeIcon by remember { mutableStateOf(AppIconManager.current(ctx)) }
     var confirmLogout by remember { mutableStateOf(false) }
 
     LifecycleResumeEffect(Unit) {
         alertsPermitted = EpisodeAlerts.permitted(ctx)
+        activeIcon = AppIconManager.current(ctx)
         vm.measureCache(ctx)
         onPauseOrDispose {}
     }
@@ -408,6 +420,19 @@ fun SettingsScreen(
         item(key = "group-app") {
             SectionLabel("Приложение")
             Card(padding = 6.dp) {
+                NavRow(
+                    icon = Icons.Rounded.Image, tint = Nf.Violet, title = SettingsSection.AppIcon.title,
+                    summary = activeIcon.title,
+                    leading = {
+                        AdaptiveIconPreview(
+                            icon = activeIcon,
+                            size = 40.dp,
+                            shape = RoundedCornerShape(13.dp),
+                            borderAlpha = 0.22f,
+                        )
+                    },
+                ) { onOpenSection(SettingsSection.AppIcon) }
+                RowDivider()
                 NavRow(
                     icon = Icons.Rounded.Public, tint = Nf.Violet, title = SettingsSection.Connection.title,
                     summary = connLine, summaryColor = if (connWarn) Nf.Red else Nf.TextMute,
@@ -487,9 +512,17 @@ fun SettingsSectionScreen(
     val wifiOnlyDownloads by vm.wifiOnlyDownloads.collectAsStateWithLifecycle()
     val studios by vm.studios.collectAsStateWithLifecycle()
     val pickCount by vm.pickCount.collectAsStateWithLifecycle()
+    var activeIcon by remember { mutableStateOf(AppIconManager.current(ctx)) }
     var confirmHistory by remember { mutableStateOf(false) }
     var confirmPicks by remember { mutableStateOf(false) }
     val padH = rememberScreenLayout().horizontalPadding
+
+    if (section == SettingsSection.AppIcon) {
+        LifecycleResumeEffect(Unit) {
+            activeIcon = AppIconManager.current(ctx)
+            onPauseOrDispose {}
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) vm.exportBackup(ctx, uri)
@@ -768,6 +801,24 @@ fun SettingsSectionScreen(
                 }
             }
 
+            SettingsSection.AppIcon -> {
+                item(key = "app_icon") {
+                    AppIconSection(
+                        active = activeIcon,
+                        onPick = { picked ->
+                            if (picked != activeIcon) {
+                                if (AppIconManager.apply(ctx, picked)) {
+                                    activeIcon = picked
+                                    vm.notice = SettingsNotice("Иконка «${picked.title}» применена")
+                                } else {
+                                    vm.notice = SettingsNotice("Не удалось сменить иконку", isError = true)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+
             SettingsSection.Support -> {
                 item(key = "support") {
                     SupportSection(onCopied = { vm.notice = SettingsNotice("Ссылка скопирована") })
@@ -800,6 +851,196 @@ fun SettingsSectionScreen(
         onConfirm = { vm.clearPicks(); confirmPicks = false },
         onDismiss = { confirmPicks = false },
     )
+}
+
+private enum class IconPreviewShape(val label: String, val shape: Shape) {
+    Squircle("Сквиркл", RoundedCornerShape(percent = 28)),
+    Circle("Круг", CircleShape),
+    Square("Квадрат", RoundedCornerShape(percent = 18)),
+}
+
+/** Mimics Android's 72dp/108dp adaptive icon viewport crop across launcher mask shapes. */
+@Composable
+private fun AdaptiveIconPreview(
+    icon: AppIcon,
+    size: Dp,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+    borderAlpha: Float = 0.12f,
+) {
+    Box(modifier.size(size).clip(shape).background(Nf.Ink)) {
+        Image(
+            painter = painterResource(icon.bgRes),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.matchParentSize().graphicsLayer { scaleX = 1.5f; scaleY = 1.5f },
+        )
+        Image(
+            painter = painterResource(icon.fgRes),
+            contentDescription = icon.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.matchParentSize().graphicsLayer { scaleX = 1.5f; scaleY = 1.5f },
+        )
+        Box(Modifier.matchParentSize().border(1.dp, Color.White.copy(alpha = borderAlpha), shape))
+    }
+}
+
+@Composable
+private fun AppIconSection(active: AppIcon, onPick: (AppIcon) -> Unit) {
+    val haptics = rememberNfHaptics()
+    val padH = rememberScreenLayout().horizontalPadding
+    var previewShape by remember { mutableStateOf(IconPreviewShape.Squircle) }
+
+    Column(Modifier.fillMaxWidth()) {
+        Card {
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Nf.Violet.copy(alpha = 0.18f),
+                                Nf.Pink.copy(alpha = 0.08f),
+                                Nf.Ink,
+                            ),
+                        ),
+                    )
+                    .border(1.dp, Nf.Line, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 16.dp, vertical = 22.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    AnimatedContent(
+                        targetState = active,
+                        transitionSpec = {
+                            (fadeIn(tween(220)) + scaleIn(tween(240, easing = NfMotion.EaseEmphasized), initialScale = 0.9f)) togetherWith
+                                (fadeOut(tween(150)) + scaleOut(tween(180), targetScale = 0.94f))
+                        },
+                        label = "icon-showcase",
+                    ) { shown ->
+                        AdaptiveIconPreview(
+                            icon = shown,
+                            size = 84.dp,
+                            shape = previewShape.shape,
+                            borderAlpha = 0.18f,
+                        )
+                    }
+                    Text(
+                        "Neifur 365",
+                        style = Type.Caption.copy(fontSize = 11.5.sp),
+                        color = Nf.Text,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                    Text(
+                        active.title,
+                        style = Type.Title.copy(fontSize = 17.sp),
+                        color = Nf.Text,
+                        modifier = Modifier.padding(top = 14.dp),
+                    )
+                    Text(
+                        active.tagline,
+                        style = Type.Caption,
+                        color = Nf.TextMute,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Segmented(
+                options = IconPreviewShape.entries.map { it to it.label },
+                selected = previewShape,
+                onPick = {
+                    if (it != previewShape) {
+                        haptics.tick()
+                        previewShape = it
+                    }
+                },
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Card {
+            SettingTitle("Коллекция иконок", "Все варианты адаптивные и поддерживают тематические значки Android")
+            AppIcon.entries.chunked(3).forEachIndexed { rowIdx, row ->
+                if (rowIdx > 0) Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { icon ->
+                        val selected = icon == active
+                        val bg by animateColorAsState(
+                            if (selected) Nf.Violet.copy(alpha = 0.14f).compositeOver(Nf.Ink) else Nf.Ink,
+                            NfMotion.colorSpec(),
+                            label = "icon-tile-bg",
+                        )
+                        val br by animateColorAsState(
+                            if (selected) Nf.Violet.copy(alpha = 0.72f) else Nf.Line,
+                            NfMotion.colorSpec(),
+                            label = "icon-tile-br",
+                        )
+                        val badgeScale by animateFloatAsState(
+                            if (selected) 1f else 0f,
+                            NfMotion.SpringSnappy,
+                            label = "icon-tile-check",
+                        )
+                        Column(
+                            Modifier.weight(1f)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(bg)
+                                .border(1.dp, br, RoundedCornerShape(18.dp))
+                                .pressable(0.94f) {
+                                    haptics.tick()
+                                    onPick(icon)
+                                }
+                                .padding(top = 12.dp, bottom = 10.dp, start = 6.dp, end = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(Modifier.padding(2.dp), contentAlignment = Alignment.TopEnd) {
+                                AdaptiveIconPreview(
+                                    icon = icon,
+                                    size = 58.dp,
+                                    shape = previewShape.shape,
+                                    borderAlpha = if (selected) 0.22f else 0.12f,
+                                )
+                                if (badgeScale > 0.01f) {
+                                    Box(
+                                        Modifier.offset(x = 4.dp, y = (-4).dp)
+                                            .size(20.dp)
+                                            .graphicsLayer {
+                                                scaleX = badgeScale
+                                                scaleY = badgeScale
+                                                alpha = badgeScale.coerceIn(0f, 1f)
+                                            }
+                                            .clip(CircleShape)
+                                            .background(Nf.Violet)
+                                            .border(1.5.dp, Nf.Ink, CircleShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Rounded.Check, null, tint = Nf.Ink, modifier = Modifier.size(12.dp))
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                icon.shortTitle,
+                                style = Type.Caption.copy(fontSize = 11.5.sp),
+                                color = if (selected) Nf.Text else Nf.TextDim,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Text(
+            "Рабочий стол обновит иконку через 1–3 секунды. На некоторых оболочках ярлык может переместиться на свободное место.",
+            style = Type.Caption,
+            color = Nf.TextMute,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = padH + 8.dp, vertical = 14.dp),
+        )
+    }
 }
 
 @Composable
@@ -1007,6 +1248,7 @@ private fun NavRow(
     summary: String,
     summaryColor: Color = Nf.TextMute,
     badge: Color? = null,
+    leading: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Row(
@@ -1014,13 +1256,17 @@ private fun NavRow(
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(13.dp))
-                .background(tint.copy(alpha = 0.14f))
-                .border(1.dp, tint.copy(alpha = 0.22f), RoundedCornerShape(13.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
+        if (leading != null) {
+            leading()
+        } else {
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(13.dp))
+                    .background(tint.copy(alpha = 0.14f))
+                    .border(1.dp, tint.copy(alpha = 0.22f), RoundedCornerShape(13.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
+            }
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
