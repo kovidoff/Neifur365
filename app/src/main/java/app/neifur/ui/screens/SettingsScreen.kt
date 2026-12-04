@@ -2,6 +2,8 @@
 
 package app.neifur.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -41,9 +43,11 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -89,6 +93,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -130,6 +135,8 @@ internal fun normalizeMirrorHost(raw: String): String? {
 
 data class SettingsNotice(val text: String, val isError: Boolean = false)
 
+private const val BOOSTY_URL = "https://boosty.to/kovidoff"
+
 /** Subpages under the Settings hub, keeping the main tab concise and easy to scan. */
 enum class SettingsSection(val route: String, val title: String, val subtitle: String) {
     Player("player", "Плеер", "Качество видео, субтитры, перемотка и жесты"),
@@ -137,6 +144,7 @@ enum class SettingsSection(val route: String, val title: String, val subtitle: S
     Alerts("alerts", "Уведомления", "Выход новых серий из ваших списков"),
     Connection("connection", "Подключение и ссылки", "Адреса сайта, каналы видео и открытие ссылок"),
     Data("data", "Память и данные", "Скачанные серии, история и кэш обложек"),
+    Support("support", "Поддержка", "Помочь развитию Neifur 365"),
     ;
 
     companion object {
@@ -410,6 +418,11 @@ fun SettingsScreen(
                     icon = Icons.Rounded.FolderOpen, tint = Nf.Amber, title = SettingsSection.Data.title,
                     summary = dataSummary(vm.cacheBytes, titleCount, downloads.totalBytes),
                 ) { onOpenSection(SettingsSection.Data) }
+                RowDivider()
+                NavRow(
+                    icon = Icons.Rounded.Favorite, tint = Nf.Pink, title = "Поддержать проект",
+                    summary = "Boosty · добровольная поддержка автора",
+                ) { onOpenSection(SettingsSection.Support) }
             }
         }
 
@@ -754,6 +767,12 @@ fun SettingsSectionScreen(
                     }
                 }
             }
+
+            SettingsSection.Support -> {
+                item(key = "support") {
+                    SupportSection(onCopied = { vm.notice = SettingsNotice("Ссылка скопирована") })
+                }
+            }
         }
         }
         }
@@ -781,6 +800,83 @@ fun SettingsSectionScreen(
         onConfirm = { vm.clearPicks(); confirmPicks = false },
         onDismiss = { confirmPicks = false },
     )
+}
+
+@Composable
+private fun SupportSection(onCopied: () -> Unit) {
+    val ctx = LocalContext.current
+    val haptics = rememberNfHaptics()
+    val padH = rememberScreenLayout().horizontalPadding
+    Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.padding(horizontal = padH).fillMaxWidth().clip(RoundedCornerShape(26.dp))
+                .background(Brush.linearGradient(listOf(Nf.Pink.copy(alpha = 0.16f), Nf.Violet.copy(alpha = 0.10f), Nf.Surface)))
+                .border(1.dp, Nf.Pink.copy(alpha = 0.26f), RoundedCornerShape(26.dp))
+                .padding(22.dp),
+        ) {
+            Box(
+                Modifier.size(56.dp).clip(RoundedCornerShape(18.dp))
+                    .background(Brush.linearGradient(listOf(Nf.Pink.copy(alpha = 0.26f), Nf.Violet.copy(alpha = 0.18f))))
+                    .border(1.dp, Nf.Pink.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Favorite, null, tint = Nf.Pink, modifier = Modifier.size(26.dp))
+            }
+            Text(
+                "Поддержать Neifur 365",
+                style = Type.Display.copy(fontSize = 19.sp),
+                color = Nf.Text,
+                modifier = Modifier.padding(top = 18.dp),
+            )
+            Text(
+                "Приложение делается с душой, без рекламы и трекеров. Если Neifur 365 радует каждый день, вы можете поддержать автора донатом на Boosty — это помогает выпускать новые обновления.",
+                style = Type.Body,
+                color = Nf.TextDim,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Row(
+                Modifier.padding(top = 20.dp).fillMaxWidth().height(50.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(listOf(Nf.Pink, Nf.Violet)))
+                    .pressable(0.96f) { haptics.confirm(); openUrl(ctx, BOOSTY_URL) }
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.Rounded.Favorite, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Поддержать на Boosty", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Ink)
+                Spacer(Modifier.width(8.dp))
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = Nf.Ink, modifier = Modifier.size(17.dp))
+            }
+            Row(
+                Modifier.padding(top = 10.dp).fillMaxWidth().height(42.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Nf.Ink.copy(alpha = 0.55f))
+                    .border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
+                    .pressable(0.97f) {
+                        haptics.tick()
+                        ctx.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("Boosty", BOOSTY_URL))
+                        onCopied()
+                    }
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.Rounded.ContentCopy, null, tint = Nf.TextDim, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(7.dp))
+                Text("boosty.to/kovidoff", style = Type.Label, color = Nf.TextDim)
+            }
+        }
+        Text(
+            "Все функции приложения всегда остаются бесплатными для всех. Спасибо, что вы с нами!",
+            style = Type.Caption,
+            color = Nf.TextMute,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = padH + 10.dp, vertical = 18.dp),
+        )
+    }
 }
 
 // --- live summaries for the hub ------------------------------------------------------------------------

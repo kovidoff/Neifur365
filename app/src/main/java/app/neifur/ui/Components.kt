@@ -302,9 +302,11 @@ fun EmptyState(
     }
 }
 
+private val BOTTOM_BAR_CLEARANCE = 84.dp
+
 @Composable
-fun bottomBarContentPadding(extra: Dp = 92.dp): Dp =
-    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + extra
+fun bottomBarContentPadding(extra: Dp = 16.dp): Dp =
+    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + BOTTOM_BAR_CLEARANCE + extra
 
 @Composable
 fun navBarBottomPadding(extra: Dp = 24.dp): Dp =
