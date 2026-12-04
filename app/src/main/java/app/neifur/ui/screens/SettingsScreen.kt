@@ -167,6 +167,8 @@ class SettingsVm(private val c: Container) : ViewModel() {
     /** Address in use, for "open on the site" links. */
     var base by mutableStateOf<String?>(null)
         private set
+    var mirrorError by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<SettingsNotice?>(null)
     private var mirrorsJob: Job? = null
 
     init {
@@ -228,8 +230,6 @@ class SettingsVm(private val c: Container) : ViewModel() {
         if (c.prefs.mirror.first() == null) checkMirrors()
     }
 
-    var mirrorError by mutableStateOf<String?>(null)
-
     fun addMirror(): Boolean {
         val h = normalizeMirrorHost(mirrorInput)
         if (h == null) {
@@ -261,7 +261,6 @@ class SettingsVm(private val c: Container) : ViewModel() {
     val downloads = c.downloads.state
     val alerts = c.prefs.alerts.eager(false)
     val alertsMyStudio = c.prefs.alertsMyStudio.eager(false)
-    var notice by mutableStateOf<SettingsNotice?>(null)
     fun setSeekStep(v: Int) = viewModelScope.launch { c.prefs.setSeekStep(v) }
     fun setHoldBoost(on: Boolean) = viewModelScope.launch { c.prefs.setHoldBoost(on) }
     fun setSideGestures(on: Boolean) = viewModelScope.launch { c.prefs.setSideGestures(on) }

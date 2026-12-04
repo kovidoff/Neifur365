@@ -201,15 +201,29 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
         private set
     var notice by mutableStateOf<String?>(null)
     var askSignIn by mutableStateOf(false)
+    /**
+     * Whether this title is under way, known from the phone alone (a saved studio, or history) before anything
+     * loads, so the page reserves the right block from the first frame. Null until checked.
+     */
+    var startedHint by mutableStateOf<Boolean?>(null)
+        private set
+    /** Shikimori's details (duration, age rating, next episode) are still on their way. */
+    var extrasPending by mutableStateOf(true)
+        private set
 
     private var pickKey: String? = null
     private var trJob: Job? = null
     private var loadJob: Job? = null
     private val trLock = Any()
+    private val loaded = HashSet<Long>()
+    private val translations = ArrayList<Translation>()
 
     val signedIn: Boolean get() = c.account.state.value is AccountState.SignedIn
     val account = c.account.state
     val lists = c.lists.state
+    /** The kind a new title's picker opens on: the viewer's setting. */
+    val preferredKind = c.prefs.preferredKind
+    val downloads = c.downloads.state
 
     /** Maps a Shikimori genre to an Anime 365 catalog genre ID when a matching filter exists. */
     fun resolveGenreId(g: Genre): Int? {
@@ -274,17 +288,6 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
             }
         }
     }
-
-    /**
-     * Whether this title is under way, known from the phone alone (a saved studio, or history) before anything
-     * loads, so the page reserves the right block from the first frame. Null until checked.
-     */
-    var startedHint by mutableStateOf<Boolean?>(null)
-        private set
-
-    /** Shikimori's details (duration, age rating, next episode) are still on their way. */
-    var extrasPending by mutableStateOf(true)
-        private set
 
     private fun hydrateFromCaches() {
         val reqMal = requestedId.removePrefix("mal:").toLongOrNull()?.takeIf { requestedId.startsWith("mal:") }
@@ -562,9 +565,6 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
         }
     }
 
-    private val loaded = HashSet<Long>()
-    private val translations = ArrayList<Translation>()
-
     private suspend fun fetch(eps: List<Episode>) {
         val (missing, isFirstShortFetch) = synchronized(trLock) {
             eps.map { it.id }.filterNot { it in loaded } to loaded.isEmpty()
@@ -653,9 +653,6 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
         viewModelScope.launch { c.prefs.toggleFavorite(s.saved()) }
     }
 
-    /** The kind a new title's picker opens on: the viewer's setting. */
-    val preferredKind = c.prefs.preferredKind
-
     /** First play of a title: the studio chosen in the picker becomes the title's, and episode [index] starts. */
     fun start(context: Context, s: Studio, index: Int) {
         select(s)
@@ -671,8 +668,6 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
         c.session = PlaySession(s, r.episodes, index, pickKey ?: r.studio?.key, r.studio?.author)
         context.startActivity(Intent(context, PlayerActivity::class.java))
     }
-
-    val downloads = c.downloads.state
 
     fun download(ep: Episode) {
         if (!signedIn) { askSignIn = true; return }
