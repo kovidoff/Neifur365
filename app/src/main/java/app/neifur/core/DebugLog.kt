@@ -85,6 +85,26 @@ internal fun formatDebugTime(timeMs: Long, withDate: Boolean = false): String {
     return SimpleDateFormat(pattern, Locale.US).format(Date(timeMs))
 }
 
+/** Maps exceptions into readable text that stays immune to R8 class-name minification. */
+internal fun describeDebugError(err: Throwable): String {
+    val msg = err.message?.takeIf { it.isNotBlank() }?.let { sanitizeDebugText(it, 180) }
+    val core = when (err) {
+        is HttpError -> "HTTP ${err.code}"
+        is ApiError -> if (msg != null) "ApiError: $msg" else "ApiError"
+        is java.net.SocketTimeoutException -> "Timeout"
+        is java.net.UnknownHostException -> "DNS / no internet"
+        is java.net.ConnectException -> "Connection failed"
+        is javax.net.ssl.SSLException -> "SSL error"
+        is java.io.InterruptedIOException -> "IO timeout"
+        is java.io.IOException -> if (msg != null) "IO error: $msg" else "IO error"
+        else -> {
+            val cls = err.javaClass.simpleName.takeIf { it.length > 3 } ?: "Error"
+            if (msg != null) "$cls: $msg" else cls
+        }
+    }
+    return sanitizeDebugText(core, 240)
+}
+
 internal fun buildDebugReport(
     summary: DebugSummary,
     crash: SavedCrash?,
@@ -158,12 +178,7 @@ object DebugLog {
     fun w(tag: String, msg: String) = append(DebugLevel.Warn, tag, msg)
 
     fun e(tag: String, msg: String, err: Throwable? = null) {
-        val full = if (err != null) {
-            val detail = err.message?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
-            "$msg (${err.javaClass.simpleName}$detail)"
-        } else {
-            msg
-        }
+        val full = if (err != null) "$msg (${describeDebugError(err)})" else msg
         append(DebugLevel.Error, tag, full)
     }
 

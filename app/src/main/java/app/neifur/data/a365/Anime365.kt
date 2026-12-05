@@ -340,7 +340,12 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         val t0 = System.currentTimeMillis()
         val call = runCatching { http.newCall(req).await() }
             .onFailure {
-                app.neifur.core.DebugLog.w("A365", "${req.method} ${req.url.host}${req.url.encodedPath} failed: ${it.javaClass.simpleName}")
+                if (it !is kotlinx.coroutines.CancellationException) {
+                    app.neifur.core.DebugLog.w(
+                        "A365",
+                        "${req.method} ${req.url.host}${req.url.encodedPath} failed: ${app.neifur.core.describeDebugError(it)}",
+                    )
+                }
                 if (dumpDir != null) android.util.Log.w("A365", "${req.method} ${req.url.encodedPath} failed: $it")
             }
             .getOrThrow()

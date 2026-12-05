@@ -4,9 +4,14 @@ import app.neifur.core.DebugEvent
 import app.neifur.core.DebugLevel
 import app.neifur.core.DebugLog
 import app.neifur.core.DebugSummary
+import app.neifur.core.HttpError
 import app.neifur.core.SavedCrash
 import app.neifur.core.buildDebugReport
+import app.neifur.core.describeDebugError
 import app.neifur.core.sanitizeDebugText
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -96,5 +101,15 @@ class DebugLogTest {
         assertTrue(report.contains("HTTP 502 (120 ms)"))
         assertFalse(report.contains("leak123"))
         assertFalse(report.contains("token=xyz"))
+    }
+
+    @Test
+    fun describeDebugErrorHandlesNetworkAndObfuscatedExceptions() {
+        assertEquals("HTTP 502", describeDebugError(HttpError(502, "bad gateway")))
+        assertEquals("Timeout", describeDebugError(SocketTimeoutException("read timed out")))
+        assertEquals("DNS / no internet", describeDebugError(UnknownHostException("host")))
+        assertEquals("SSL error", describeDebugError(SSLException("handshake failed")))
+        val g1 = object : RuntimeException("token=secret123") {}
+        assertTrue(describeDebugError(g1).startsWith("Error: token=<redacted>"))
     }
 }

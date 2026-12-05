@@ -76,8 +76,8 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Verified
@@ -167,7 +167,7 @@ enum class SettingsSection(val route: String, val title: String, val subtitle: S
     Connection("connection", "Подключение и ссылки", "Адреса сайта, каналы видео и открытие ссылок"),
     Data("data", "Память и данные", "Скачанные серии, история и кэш обложек"),
     Support("support", "Поддержка", "Помочь развитию Neifur 365"),
-    Debug("debug", "Дебаг", "Меню разработчика и тестеров"),
+    Debug("debug", "Дебаг", "Меню тестирования"),
     ;
 
     companion object {
@@ -1182,11 +1182,11 @@ private fun DebugSection(
                         .border(1.dp, Nf.Amber.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Terminal, null, tint = Nf.Amber, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.WarningAmber, null, tint = Nf.Amber, modifier = Modifier.size(23.dp))
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
-                    "DEV · QA",
+                    "DEBUG",
                     style = Type.Overline.copy(fontSize = 10.5.sp),
                     color = Nf.Amber,
                     modifier = Modifier.clip(CircleShape)
@@ -1196,13 +1196,13 @@ private fun DebugSection(
                 )
             }
             Text(
-                "Закрытое меню для тестеров",
+                "Служебное меню",
                 style = Type.Title.copy(fontSize = 16.5.sp),
                 color = Nf.Text,
                 modifier = Modifier.padding(top = 14.dp),
             )
             Text(
-                "Служебный раздел для разработчика и тестеров. Если вы попали сюда случайно и не знаете, зачем нужны эти пункты — просто вернитесь назад и ничего не нажимайте. Журнал хранится только локально и автоматически вырезает токены и личные данные.",
+                "Раздел для тестирования приложения и сбора логов. Если вы попали сюда случайно и не знаете, зачем эти инструменты — просто вернитесь назад и ничего не нажимайте. Логи хранятся только на устройстве и автоматически очищаются от токенов и личных данных.",
                 style = Type.Caption,
                 color = Nf.TextDim,
                 modifier = Modifier.padding(top = 6.dp),
@@ -1322,7 +1322,7 @@ private fun DebugSection(
 
         Spacer(Modifier.height(12.dp))
         Card {
-            SettingTitle("Инструменты тестера", "Ручные проверки без пересборки приложения")
+            SettingTitle("Инструменты тестера", "Ручные проверки уведомлений и отладки")
             DebugActionRow(
                 icon = Icons.Rounded.NotificationsActive,
                 tint = Nf.Mint,
@@ -1355,16 +1355,37 @@ private fun DebugSection(
                 onWelcome()
             }
             Divider()
-            ActionRow(
-                icon = Icons.Rounded.DeleteOutline,
-                title = "Очистить журнал",
-                value = if (events.isEmpty() && lastCrash == null) "Пусто" else "${events.size} событий" + if (lastCrash != null) " + сбой" else "",
-                action = "Очистить",
-                enabled = events.isNotEmpty() || lastCrash != null,
-            ) {
-                haptics.tick()
-                DebugLog.clear()
-                onNotice("Журнал и сбой очищены", false)
+            val canClear = events.isNotEmpty() || lastCrash != null
+            val clearSummary = when {
+                events.isEmpty() && lastCrash == null -> "Пусто"
+                events.isEmpty() -> "Есть сохранённый сбой"
+                else -> "${events.size} ${plural(events.size, "событие", "события", "событий")}" +
+                    if (lastCrash != null) " + сбой" else ""
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Nf.Ink), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.DeleteOutline, null, tint = Nf.TextDim, modifier = Modifier.size(19.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Очистить журнал", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Text)
+                    Text(clearSummary, style = Type.Caption, color = Nf.TextMute)
+                }
+                Row(
+                    Modifier.clip(CircleShape)
+                        .background(if (canClear) Nf.Red.copy(alpha = 0.12f) else Nf.Ink)
+                        .pressable(0.92f, enabled = canClear) {
+                            haptics.tick()
+                            DebugLog.clear()
+                            onNotice("Журнал и сбой очищены", false)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, null, tint = if (canClear) Nf.Red else Nf.TextMute, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Очистить", style = Type.Label, color = if (canClear) Nf.Red else Nf.TextMute)
+                }
             }
         }
 
