@@ -26,11 +26,12 @@ android {
     }
 
     // Release signing comes from local.properties locally or CI env vars in GitHub Actions (never committed).
-    val releaseStorePath = localProps.getProperty("release.storeFile") ?: System.getenv("RELEASE_STORE_FILE")
-    val releaseStorePass = localProps.getProperty("release.storePassword") ?: System.getenv("RELEASE_STORE_PASSWORD")
-    val releaseKeyAlias = localProps.getProperty("release.keyAlias") ?: System.getenv("RELEASE_KEY_ALIAS")
-    val releaseKeyPass = localProps.getProperty("release.keyPassword")
-        ?: System.getenv("RELEASE_KEY_PASSWORD")
+    fun nonBlank(v: String?): String? = v?.trim()?.takeIf { it.isNotEmpty() }
+    val releaseStorePath = nonBlank(localProps.getProperty("release.storeFile")) ?: nonBlank(System.getenv("RELEASE_STORE_FILE"))
+    val releaseStorePass = nonBlank(localProps.getProperty("release.storePassword")) ?: nonBlank(System.getenv("RELEASE_STORE_PASSWORD"))
+    val releaseKeyAlias = nonBlank(localProps.getProperty("release.keyAlias")) ?: nonBlank(System.getenv("RELEASE_KEY_ALIAS"))
+    val releaseKeyPass = nonBlank(localProps.getProperty("release.keyPassword"))
+        ?: nonBlank(System.getenv("RELEASE_KEY_PASSWORD"))
         ?: releaseStorePass
     val releaseStore = releaseStorePath?.let(::file)?.takeIf { it.exists() }
     signingConfigs {
