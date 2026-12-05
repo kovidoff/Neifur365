@@ -25,14 +25,22 @@ android {
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
-    // Release signing comes from local.properties (never committed). Without it, release falls back to the debug key.
-    val releaseStore = localProps.getProperty("release.storeFile")?.let(::file)?.takeIf { it.exists() }
+    // Release signing comes from local.properties locally or CI env vars in GitHub Actions (never committed).
+    val releaseStorePath = localProps.getProperty("release.storeFile") ?: System.getenv("RELEASE_STORE_FILE")
+    val releaseStorePass = localProps.getProperty("release.storePassword") ?: System.getenv("RELEASE_STORE_PASSWORD")
+    val releaseKeyAlias = localProps.getProperty("release.keyAlias") ?: System.getenv("RELEASE_KEY_ALIAS")
+    val releaseKeyPass = localProps.getProperty("release.keyPassword")
+        ?: System.getenv("RELEASE_KEY_PASSWORD")
+        ?: releaseStorePass
+    val releaseStore = releaseStorePath?.let(::file)?.takeIf { it.exists() }
     signingConfigs {
-        if (releaseStore != null) create("release") {
-            storeFile = releaseStore
-            storePassword = localProps.getProperty("release.storePassword")
-            keyAlias = localProps.getProperty("release.keyAlias")
-            keyPassword = localProps.getProperty("release.storePassword")
+        if (releaseStore != null && !releaseStorePass.isNullOrBlank() && !releaseKeyAlias.isNullOrBlank()) {
+            create("release") {
+                storeFile = releaseStore
+                storePassword = releaseStorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+            }
         }
     }
 
