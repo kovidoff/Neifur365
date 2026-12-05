@@ -8,6 +8,7 @@ import android.os.Build
 import app.neifur.AnimeStub
 import app.neifur.core.ApiError
 import app.neifur.core.AppJson
+import app.neifur.core.DebugLog
 import app.neifur.core.userMessage
 import app.neifur.data.Prefs
 import app.neifur.data.a365.Anime365
@@ -920,6 +921,7 @@ class DownloadManager(
                 subFinal?.let { runCatching { it.delete() } }
             }
             if (stillCurrent) {
+                DebugLog.e("Downloads", "Download failed (ep=${ep.id})", e)
                 _state.update { st ->
                     if (ep.id !in st.active) st
                     else st.copy(

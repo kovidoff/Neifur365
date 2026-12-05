@@ -550,6 +550,7 @@ class PlayerActivity : ComponentActivity() {
                 watchOpening(ep.id, start)
             }.onFailure {
                 if (it is kotlinx.coroutines.CancellationException) throw it
+                app.neifur.core.DebugLog.e("Player", "Episode load failed", it)
                 reconnecting = false
                 if (!fromRecover && resumeAt != null && player.loaded) {
                     // Keep the currently playing stream alive instead of showing a full-screen error over active video.
@@ -763,6 +764,7 @@ class PlayerActivity : ComponentActivity() {
     private fun recover() {
         if (reconnects >= 3) { player.stop(); error = "Поток оборвался. Проверьте соединение"; reconnecting = false; return }
         reconnects++
+        app.neifur.core.DebugLog.w("Player", "Stream error/reconnect #$reconnects")
         reconnecting = true
         val at = player.position
         recoverJob?.cancel()

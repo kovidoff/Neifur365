@@ -4,9 +4,11 @@ package app.neifur.ui.screens
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -42,7 +44,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoDelete
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -69,8 +73,10 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
@@ -98,6 +104,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -116,6 +123,11 @@ import app.neifur.AppIconManager
 import app.neifur.BuildConfig
 import app.neifur.Container
 import app.neifur.alerts.EpisodeAlerts
+import app.neifur.core.DebugLevel
+import app.neifur.core.DebugLog
+import app.neifur.core.DebugSummary
+import app.neifur.core.buildDebugReport
+import app.neifur.core.formatDebugTime
 import app.neifur.core.runCatchingCancellable
 import app.neifur.data.a365.AccountState
 import app.neifur.data.a365.ChannelSpeed
@@ -155,6 +167,7 @@ enum class SettingsSection(val route: String, val title: String, val subtitle: S
     Connection("connection", "Подключение и ссылки", "Адреса сайта, каналы видео и открытие ссылок"),
     Data("data", "Память и данные", "Скачанные серии, история и кэш обложек"),
     Support("support", "Поддержка", "Помочь развитию Neifur 365"),
+    Debug("debug", "Дебаг", "Меню разработчика и тестеров"),
     ;
 
     companion object {
@@ -167,6 +180,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
 
     val account = c.account.state
     val lists = c.lists.state
+    val online = c.online
     fun refreshLists() = c.lists.refresh(countAiredNow = true)
     var mirrors by mutableStateOf<List<MirrorStatus>?>(null)
         private set
@@ -352,6 +366,7 @@ fun SettingsScreen(
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(scrollTopSignal) { if (scrollTopSignal > 0) listState.animateScrollToItem(0) }
     val ctx = LocalContext.current
+    val haptics = rememberNfHaptics()
     val acc by vm.account.collectAsStateWithLifecycle()
     val quality by vm.quality.collectAsStateWithLifecycle()
     val kind by vm.preferredKind.collectAsStateWithLifecycle()
@@ -453,7 +468,7 @@ fun SettingsScreen(
 
         item(key = "about") {
             Column(Modifier.fillMaxWidth().padding(top = 30.dp, start = 28.dp, end = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                // Hidden for testing: five quick taps on the wordmark bring the welcome flow back.
+                // Hidden entry: five quick taps on the wordmark open the tester/developer Debug screen.
                 var taps by remember { mutableIntStateOf(0) }
                 var lastTap by remember { mutableLongStateOf(0L) }
                 Wordmark(
@@ -461,7 +476,11 @@ fun SettingsScreen(
                         val now = System.currentTimeMillis()
                         taps = if (now - lastTap < 600) taps + 1 else 1
                         lastTap = now
-                        if (taps >= 5) { taps = 0; vm.showWelcome() }
+                        if (taps >= 5) {
+                            taps = 0
+                            haptics.confirm()
+                            onOpenSection(SettingsSection.Debug)
+                        }
                     },
                 )
                 Text("Версия ${BuildConfig.VERSION_NAME}", style = Type.Caption, color = Nf.TextMute, modifier = Modifier.padding(top = 4.dp))
@@ -541,6 +560,10 @@ fun SettingsSectionScreen(
     if (section == SettingsSection.Data) LaunchedEffect(Unit) { vm.measureCache(ctx) }
     if (section == SettingsSection.Connection) {
         LaunchedEffect(Unit) { vm.ensureMirrorsChecked() }
+        LaunchedEffect(acc) { if (acc is AccountState.SignedIn) vm.loadChannels() }
+    }
+    if (section == SettingsSection.Debug) {
+        LaunchedEffect(Unit) { vm.measureCache(ctx) }
         LaunchedEffect(acc) { if (acc is AccountState.SignedIn) vm.loadChannels() }
     }
 
@@ -824,6 +847,20 @@ fun SettingsSectionScreen(
                     SupportSection(onCopied = { vm.notice = SettingsNotice("Ссылка скопирована") })
                 }
             }
+
+            SettingsSection.Debug -> {
+                item(key = "debug") {
+                    DebugSection(
+                        vm = vm,
+                        activeIcon = activeIcon,
+                        onWelcome = {
+                            vm.showWelcome()
+                            onBack()
+                        },
+                        onNotice = { msg, err -> vm.notice = SettingsNotice(msg, err) },
+                    )
+                }
+            }
         }
         }
         }
@@ -1040,6 +1077,422 @@ private fun AppIconSection(active: AppIcon, onPick: (AppIcon) -> Unit) {
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(horizontal = padH + 8.dp, vertical = 14.dp),
         )
+    }
+}
+
+private enum class DebugLogFilter(val label: String) {
+    All("Все"),
+    Issues("Ошибки"),
+}
+
+@Composable
+private fun DebugSection(
+    vm: SettingsVm,
+    activeIcon: AppIcon,
+    onWelcome: () -> Unit,
+    onNotice: (String, Boolean) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val haptics = rememberNfHaptics()
+    val padH = rememberScreenLayout().horizontalPadding
+    val events by DebugLog.events.collectAsStateWithLifecycle()
+    val lastCrash by DebugLog.lastCrash.collectAsStateWithLifecycle()
+    val online by vm.online.collectAsStateWithLifecycle()
+    val channel by vm.channel.collectAsStateWithLifecycle()
+    val downloads by vm.downloads.collectAsStateWithLifecycle()
+
+    var filter by remember { mutableStateOf(DebugLogFilter.All) }
+    var showAllEvents by remember { mutableStateOf(false) }
+    var expandCrash by remember { mutableStateOf(false) }
+
+    val activeMirror = vm.mirrors?.firstOrNull { it.active }?.host
+        ?: vm.base?.removePrefix("https://")
+        ?: "Авто"
+    val activeChannel = channel.setup?.let { s -> s.channels.firstOrNull { it.id == s.current }?.label }
+        ?: "Не загружен"
+    val deviceName = remember {
+        listOf(Build.MANUFACTURER, Build.MODEL)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" ")
+            .ifBlank { "Android" }
+    }
+    val summary = remember(activeMirror, activeChannel, activeIcon, online, vm.cacheBytes, downloads.totalBytes) {
+        DebugSummary(
+            versionName = BuildConfig.VERSION_NAME,
+            versionCode = BuildConfig.VERSION_CODE,
+            buildType = if (BuildConfig.DEBUG) "debug" else "release",
+            device = deviceName,
+            androidVersion = Build.VERSION.RELEASE ?: "?",
+            apiLevel = Build.VERSION.SDK_INT,
+            mirror = activeMirror,
+            channel = activeChannel,
+            iconTitle = "${activeIcon.title} (${activeIcon.id})",
+            online = online,
+            cacheSize = vm.cacheBytes?.let(::formatBytes) ?: "—",
+            downloadsSize = formatBytes(downloads.totalBytes),
+        )
+    }
+
+    val filtered = remember(events, filter) {
+        val base = when (filter) {
+            DebugLogFilter.All -> events
+            DebugLogFilter.Issues -> events.filter { it.level != DebugLevel.Info }
+        }
+        base.asReversed()
+    }
+    val visibleEvents = if (showAllEvents) filtered else filtered.take(25)
+
+    fun copyReport() {
+        val text = buildDebugReport(summary, lastCrash, events)
+        ctx.getSystemService(ClipboardManager::class.java)
+            ?.setPrimaryClip(ClipData.newPlainText("Neifur 365 Debug Report", text))
+        onNotice("Отчёт скопирован", false)
+    }
+
+    fun shareReport() {
+        runCatching {
+            val text = buildDebugReport(summary, lastCrash, events)
+            val file = DebugLog.writeReportFile(ctx, text)
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "Neifur 365 ${BuildConfig.VERSION_NAME} Debug Report")
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(Intent.createChooser(send, "Отправить отчёт"))
+        }.onFailure {
+            onNotice("Не удалось экспортировать отчёт", true)
+        }
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        // Warning banner clearly marking this area for developers and QA testers.
+        Column(
+            Modifier.padding(horizontal = padH).fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                .background(Brush.linearGradient(listOf(Nf.Amber.copy(alpha = 0.16f), Nf.Violet.copy(alpha = 0.08f), Nf.Surface)))
+                .border(1.dp, Nf.Amber.copy(alpha = 0.34f), RoundedCornerShape(24.dp))
+                .padding(20.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                        .background(Nf.Amber.copy(alpha = 0.18f))
+                        .border(1.dp, Nf.Amber.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Terminal, null, tint = Nf.Amber, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "DEV · QA",
+                    style = Type.Overline.copy(fontSize = 10.5.sp),
+                    color = Nf.Amber,
+                    modifier = Modifier.clip(CircleShape)
+                        .background(Nf.Amber.copy(alpha = 0.15f))
+                        .border(1.dp, Nf.Amber.copy(alpha = 0.32f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+            Text(
+                "Закрытое меню для тестеров",
+                style = Type.Title.copy(fontSize = 16.5.sp),
+                color = Nf.Text,
+                modifier = Modifier.padding(top = 14.dp),
+            )
+            Text(
+                "Служебный раздел для разработчика и тестеров. Если вы попали сюда случайно и не знаете, зачем нужны эти пункты — просто вернитесь назад и ничего не нажимайте. Журнал хранится только локально и автоматически вырезает токены и личные данные.",
+                style = Type.Caption,
+                color = Nf.TextDim,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
+        if (lastCrash != null) {
+            val crash = lastCrash!!
+            Spacer(Modifier.height(12.dp))
+            Column(
+                Modifier.padding(horizontal = padH).fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                    .background(Brush.linearGradient(listOf(Nf.Red.copy(alpha = 0.16f), Nf.Surface)))
+                    .border(1.dp, Nf.Red.copy(alpha = 0.36f), RoundedCornerShape(24.dp))
+                    .padding(18.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(Nf.Red.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.BugReport, null, tint = Nf.Red, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Последний сбой", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Text)
+                        Text(formatDebugTime(crash.timeMs, withDate = true), style = Type.Caption, color = Nf.Red.copy(alpha = 0.9f))
+                    }
+                    Row(
+                        Modifier.clip(CircleShape)
+                            .background(Nf.Ink.copy(alpha = 0.7f))
+                            .border(1.dp, Nf.Red.copy(alpha = 0.32f), CircleShape)
+                            .pressable(0.94f) {
+                                haptics.tick()
+                                val text = "${formatDebugTime(crash.timeMs, withDate = true)}\n${crash.summary}\n${crash.trace}"
+                                ctx.getSystemService(ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText("Crash Trace", text))
+                                onNotice("Стек сбоя скопирован", false)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, null, tint = Nf.TextDim, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Стек", style = Type.Caption, color = Nf.Text)
+                    }
+                }
+                Text(
+                    crash.summary,
+                    style = Type.Label,
+                    color = Nf.Text,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+                Text(
+                    crash.trace,
+                    style = Type.Caption.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp),
+                    color = Nf.TextDim,
+                    maxLines = if (expandCrash) Int.MAX_VALUE else 6,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 8.dp).fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Nf.Ink)
+                        .border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
+                        .pressable(0.99f) { expandCrash = !expandCrash }
+                        .padding(12.dp),
+                )
+                Text(
+                    if (expandCrash) "Свернуть стек" else "Нажмите, чтобы развернуть полный стек",
+                    style = Type.Caption,
+                    color = Nf.TextMute,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Card {
+            SettingTitle("Отчёт для баг-репорта", "Сводка устройства, последний сбой и журнал без личных данных")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.weight(1f).height(46.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(Brush.horizontalGradient(listOf(Nf.Violet, Nf.Pink)))
+                        .pressable(0.95f) { haptics.confirm(); shareReport() }
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Share, null, tint = Nf.Ink, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("Отправить .txt", style = Type.Label, color = Nf.Ink, maxLines = 1)
+                }
+                Row(
+                    Modifier.weight(1f).height(46.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(Nf.SurfaceHi)
+                        .border(1.dp, Nf.Line, RoundedCornerShape(15.dp))
+                        .pressable(0.95f) { haptics.tick(); copyReport() }
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, null, tint = Nf.TextDim, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("Скопировать", style = Type.Label, color = Nf.Text, maxLines = 1)
+                }
+            }
+            Divider()
+            DebugInfoRow("Сборка", "${summary.versionName} (${summary.versionCode}) · ${summary.buildType}")
+            DebugInfoRow("Устройство", summary.device)
+            DebugInfoRow("Android", "${summary.androidVersion} (API ${summary.apiLevel})")
+            DebugInfoRow("Сеть", if (online) "Онлайн" else "Офлайн", valueColor = if (online) Nf.Mint else Nf.Amber)
+            DebugInfoRow("Зеркало", summary.mirror)
+            DebugInfoRow("Видеоканал", summary.channel)
+            DebugInfoRow("Иконка", activeIcon.title)
+            DebugInfoRow("Кэш / Загрузки", "${summary.cacheSize} / ${summary.downloadsSize}")
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Card {
+            SettingTitle("Инструменты тестера", "Ручные проверки без пересборки приложения")
+            DebugActionRow(
+                icon = Icons.Rounded.NotificationsActive,
+                tint = Nf.Mint,
+                title = "Проверить новые серии",
+                subtitle = "Запустить реальную фоновую проверку сейчас",
+            ) {
+                haptics.tick()
+                EpisodeAlerts.checkNow(ctx, demo = false)
+                onNotice("Проверка новых серий запущена", false)
+            }
+            Divider()
+            DebugActionRow(
+                icon = Icons.Rounded.BugReport,
+                tint = Nf.Amber,
+                title = "Тестовое уведомление",
+                subtitle = "Имитировать выход серии для проверки пуша",
+            ) {
+                haptics.tick()
+                EpisodeAlerts.checkNow(ctx, demo = true)
+                onNotice("Тестовая проверка отправлена в очередь", false)
+            }
+            Divider()
+            DebugActionRow(
+                icon = Icons.Rounded.AutoAwesome,
+                tint = Nf.Violet,
+                title = "Экран приветствия",
+                subtitle = "Показать онбординг первого запуска",
+            ) {
+                haptics.tick()
+                onWelcome()
+            }
+            Divider()
+            ActionRow(
+                icon = Icons.Rounded.DeleteOutline,
+                title = "Очистить журнал",
+                value = if (events.isEmpty() && lastCrash == null) "Пусто" else "${events.size} событий" + if (lastCrash != null) " + сбой" else "",
+                action = "Очистить",
+                enabled = events.isNotEmpty() || lastCrash != null,
+            ) {
+                haptics.tick()
+                DebugLog.clear()
+                onNotice("Журнал и сбой очищены", false)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Card {
+            SettingTitle("Журнал событий", "В памяти: ${events.size} из ${DebugLog.MAX_EVENTS}")
+            Segmented(
+                options = DebugLogFilter.entries.map { it to it.label },
+                selected = filter,
+                onPick = {
+                    if (it != filter) {
+                        haptics.tick()
+                        filter = it
+                        showAllEvents = false
+                    }
+                },
+            )
+            Spacer(Modifier.height(12.dp))
+            if (visibleEvents.isEmpty()) {
+                Text(
+                    if (filter == DebugLogFilter.Issues) "Предупреждений и ошибок пока нет" else "Журнал пуст",
+                    style = Type.Caption,
+                    color = Nf.TextMute,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    visibleEvents.forEach { ev ->
+                        val lvlColor = when (ev.level) {
+                            DebugLevel.Info -> Nf.TextMute
+                            DebugLevel.Warn -> Nf.Amber
+                            DebugLevel.Error -> Nf.Red
+                        }
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Nf.Ink)
+                                .border(1.dp, Nf.Line.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    ev.level.code,
+                                    style = Type.Caption.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
+                                    color = lvlColor,
+                                    modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                                        .background(lvlColor.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Text(ev.tag, style = Type.Label.copy(fontSize = 12.sp), color = Nf.Text)
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    formatDebugTime(ev.timeMs),
+                                    style = Type.Caption.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
+                                    color = Nf.TextMute,
+                                )
+                            }
+                            Text(
+                                ev.message,
+                                style = Type.Caption.copy(fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, lineHeight = 16.sp),
+                                color = Nf.TextDim,
+                                modifier = Modifier.padding(top = 5.dp),
+                            )
+                        }
+                    }
+                }
+                if (filtered.size > 25 && !showAllEvents) {
+                    Box(
+                        Modifier.padding(top = 10.dp).fillMaxWidth().height(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Nf.Ink)
+                            .border(1.dp, Nf.Line, RoundedCornerShape(12.dp))
+                            .pressable(0.96f) { showAllEvents = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Показать все (${filtered.size})", style = Type.Label, color = Nf.TextDim)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DebugInfoRow(label: String, value: String, valueColor: Color = Nf.TextDim) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = Type.Caption, color = Nf.TextMute)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            style = Type.Caption.copy(fontSize = 12.5.sp),
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DebugActionRow(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).pressable(0.97f, onClick = onClick)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(tint.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.Title.copy(fontSize = 15.sp), color = Nf.Text)
+            Text(subtitle, style = Type.Caption, color = Nf.TextMute)
+        }
+        Icon(Icons.Rounded.ChevronRight, null, tint = Nf.TextMute, modifier = Modifier.size(20.dp))
     }
 }
 

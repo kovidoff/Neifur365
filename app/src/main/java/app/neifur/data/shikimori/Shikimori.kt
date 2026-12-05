@@ -244,6 +244,7 @@ class ShikimoriApi(
     }
 
     private fun noteRateLimit(attempt: Int): Long {
+        app.neifur.core.DebugLog.w("Shiki", "429 rate-limit (attempt $attempt)")
         val backoff = 900L * attempt
         rateLimitUntilMs = maxOf(rateLimitUntilMs, System.currentTimeMillis() + backoff)
         return backoff

@@ -247,6 +247,7 @@ class NeifurApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        app.neifur.core.DebugLog.install(this)
         container = Container(this)
         // Keeps the hourly new-episode check alive across updates and reboots (WorkManager restores it itself).
         container.scope.launch { if (container.prefs.alerts.first()) app.neifur.alerts.EpisodeAlerts.schedule(this@NeifurApp, true) }

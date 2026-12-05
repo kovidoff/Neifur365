@@ -130,6 +130,7 @@ object AppIconManager {
 
     fun apply(ctx: Context, target: AppIcon): Boolean {
         val pm = ctx.packageManager
+        app.neifur.core.DebugLog.i("Icons", "Apply launcher icon -> ${target.id}")
         return runCatching {
             iconTransitionPlan(target).forEach { (icon, enable) ->
                 val desired = if (enable) {

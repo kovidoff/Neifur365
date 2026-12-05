@@ -198,6 +198,7 @@ object EpisodeAlerts {
         // Titles that left the followed lists stop being remembered.
         val followed = entries.map { it.seriesId }.toSet()
         c.prefs.saveAlertsSeen(seen.filterKeys { it in followed }, System.currentTimeMillis())
+        app.neifur.core.DebugLog.i("Alerts", "Checked ${entries.size} titles -> ${alerts.size} alerts (demo=$demo)")
         alerts
     }
 

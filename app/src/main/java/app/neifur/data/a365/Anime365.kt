@@ -328,6 +328,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
                 }
             }
             val next = resolveMirror(exclude = first, forceReprobe = false)
+            app.neifur.core.DebugLog.i("A365", "Mirror failover: $first -> $next")
             return block("https://$next")
         }
     }
@@ -338,13 +339,22 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
     private suspend fun text(req: Request, allow4xx: Boolean = false): String = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
         val call = runCatching { http.newCall(req).await() }
-            .onFailure { if (dumpDir != null) android.util.Log.w("A365", "${req.method} ${req.url.encodedPath} failed: $it") }
+            .onFailure {
+                app.neifur.core.DebugLog.w("A365", "${req.method} ${req.url.host}${req.url.encodedPath} failed: ${it.javaClass.simpleName}")
+                if (dumpDir != null) android.util.Log.w("A365", "${req.method} ${req.url.encodedPath} failed: $it")
+            }
             .getOrThrow()
         call.use { r ->
             val body = r.body?.string().orEmpty()
             if (dumpDir != null) android.util.Log.d("A365", "${req.method} ${req.url.encodedPath} → ${r.code} in ${System.currentTimeMillis() - t0} ms")
-            if (isHtmlResponse(body) && isMirrorBlockedBody(body)) throw MirrorBlockedException("Cloudflare challenge on ${req.url.host}")
-            if (!r.isSuccessful && !(allow4xx && r.code in 400..499)) throw HttpError(r.code, body.take(300))
+            if (isHtmlResponse(body) && isMirrorBlockedBody(body)) {
+                app.neifur.core.DebugLog.w("A365", "Cloudflare challenge on ${req.url.host}")
+                throw MirrorBlockedException("Cloudflare challenge on ${req.url.host}")
+            }
+            if (!r.isSuccessful && !(allow4xx && r.code in 400..499)) {
+                app.neifur.core.DebugLog.w("A365", "${req.method} ${req.url.host}${req.url.encodedPath} -> HTTP ${r.code} (${System.currentTimeMillis() - t0} ms)")
+                throw HttpError(r.code, body.take(300))
+            }
             // Debug builds keep the last copy of each site page, to check the parsers against real markup.
             if (dumpDir != null && !req.url.encodedPath.startsWith("/api")) runCatching {
                 val name = (req.url.encodedPath.trim('/').ifEmpty { "index" } + "_" + req.url.query.orEmpty()).replace(Regex("[^\\w.-]"), "_").take(80)
