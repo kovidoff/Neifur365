@@ -67,6 +67,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
@@ -163,6 +164,7 @@ enum class SettingsSection(val route: String, val title: String, val subtitle: S
     Player("player", "Плеер", "Качество видео, субтитры, перемотка и жесты"),
     Translation("translation", "Перевод и студии", "Язык по умолчанию и любимые студии"),
     Alerts("alerts", "Уведомления", "Выход новых серий из ваших списков"),
+    Appearance("appearance", "Оформление", "Тема, цвета, Главная и иконка"),
     AppIcon("app_icon", "Иконка приложения", "Вид ярлыка на рабочем столе"),
     Connection("connection", "Подключение и ссылки", "Адреса сайта, каналы видео и открытие ссылок"),
     Data("data", "Память и данные", "Скачанные серии, история и кэш обложек"),
@@ -196,6 +198,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
     val subScale = c.prefs.subScaleFlow.eager(1.0)
     val studios = c.prefs.favouriteStudios.eager(emptyList())
     val pickCount = c.prefs.pickCount.eager(0)
+    val appearance = c.appearanceState
     /** Address in use, for "open on the site" links. */
     var base by mutableStateOf<String?>(null)
         private set
@@ -304,6 +307,10 @@ class SettingsVm(private val c: Container) : ViewModel() {
     fun setWifiOnlyDownloads(on: Boolean) = viewModelScope.launch { c.prefs.setWifiOnlyDownloads(on) }
     fun clearHistory() = viewModelScope.launch { c.prefs.clearHistory() }
     fun showWelcome() = viewModelScope.launch { c.prefs.beginOnboarding() }
+    fun updateAppearance(transform: (AppearanceSettings) -> AppearanceSettings) = viewModelScope.launch {
+        c.prefs.updateAppearance(transform)
+    }
+    fun resetAppearance() = viewModelScope.launch { c.prefs.setAppearance(AppearanceSettings()) }
 
     fun exportBackup(ctx: android.content.Context, uri: Uri) = viewModelScope.launch {
         runCatchingCancellable {
@@ -378,6 +385,7 @@ fun SettingsScreen(
     val alertsMyStudio by vm.alertsMyStudio.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val channel by vm.channel.collectAsStateWithLifecycle()
+    val appearance by vm.appearance.collectAsStateWithLifecycle()
     var alertsPermitted by remember { mutableStateOf(EpisodeAlerts.permitted(ctx)) }
     var activeIcon by remember { mutableStateOf(AppIconManager.current(ctx)) }
     var confirmLogout by remember { mutableStateOf(false) }
@@ -436,17 +444,27 @@ fun SettingsScreen(
             SectionLabel("Приложение")
             Card(padding = 6.dp) {
                 NavRow(
-                    icon = Icons.Rounded.Image, tint = Nf.Violet, title = SettingsSection.AppIcon.title,
-                    summary = activeIcon.title,
+                    icon = Icons.Rounded.Palette, tint = Nf.Violet, title = SettingsSection.Appearance.title,
+                    summary = appearanceSummary(appearance),
                     leading = {
-                        AdaptiveIconPreview(
-                            icon = activeIcon,
-                            size = 40.dp,
-                            shape = RoundedCornerShape(13.dp),
-                            borderAlpha = 0.22f,
-                        )
+                        Box(
+                            Modifier.size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            Nf.Violet.copy(alpha = 0.24f),
+                                            Nf.AccentEnd.copy(alpha = 0.16f),
+                                        )
+                                    )
+                                )
+                                .border(1.dp, Nf.Violet.copy(alpha = 0.4f), RoundedCornerShape(13.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Palette, null, tint = Nf.Violet, modifier = Modifier.size(20.dp))
+                        }
                     },
-                ) { onOpenSection(SettingsSection.AppIcon) }
+                ) { onOpenSection(SettingsSection.Appearance) }
                 RowDivider()
                 NavRow(
                     icon = Icons.Rounded.Public, tint = Nf.Violet, title = SettingsSection.Connection.title,
@@ -510,6 +528,7 @@ fun SettingsSectionScreen(
     section: SettingsSection,
     owner: ViewModelStoreOwner,
     onDownloads: () -> Unit = {},
+    onOpenSection: (SettingsSection) -> Unit = {},
     onBack: () -> Unit,
 ) {
     val vm = nfViewModel(owner = owner) { SettingsVm(it) }
@@ -531,12 +550,13 @@ fun SettingsSectionScreen(
     val wifiOnlyDownloads by vm.wifiOnlyDownloads.collectAsStateWithLifecycle()
     val studios by vm.studios.collectAsStateWithLifecycle()
     val pickCount by vm.pickCount.collectAsStateWithLifecycle()
+    val appearance by vm.appearance.collectAsStateWithLifecycle()
     var activeIcon by remember { mutableStateOf(AppIconManager.current(ctx)) }
     var confirmHistory by remember { mutableStateOf(false) }
     var confirmPicks by remember { mutableStateOf(false) }
     val padH = rememberScreenLayout().horizontalPadding
 
-    if (section == SettingsSection.AppIcon) {
+    if (section == SettingsSection.AppIcon || section == SettingsSection.Appearance) {
         LifecycleResumeEffect(Unit) {
             activeIcon = AppIconManager.current(ctx)
             onPauseOrDispose {}
@@ -593,10 +613,10 @@ fun SettingsSectionScreen(
                         Divider()
                         SettingTitle("Размер субтитров", null)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val subBgOn = remember { Nf.Violet.copy(alpha = 0.2f).compositeOver(Nf.Surface) }
-                            val subBgOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
-                            val subBrOn = remember { Nf.Violet.copy(alpha = 0.55f).compositeOver(Nf.Surface) }
-                            val subBrOff = remember { Nf.Line.compositeOver(Nf.Surface) }
+                            val subBgOn = Nf.Violet.copy(alpha = 0.2f).compositeOver(Nf.Surface)
+                            val subBgOff = Nf.Ink.compositeOver(Nf.Surface)
+                            val subBrOn = Nf.Violet.copy(alpha = 0.55f).compositeOver(Nf.Surface)
+                            val subBrOff = Nf.Line.compositeOver(Nf.Surface)
                             listOf(0.8 to "80%", 1.0 to "100%", 1.25 to "125%", 1.5 to "150%").forEachIndexed { i, (v, pct) ->
                                 val on = kotlin.math.abs(subScale - v) < 0.01
                                 val bg by animateColorAsState(if (on) subBgOn else subBgOff, NfMotion.colorSpec(), label = "sz")
@@ -824,6 +844,21 @@ fun SettingsSectionScreen(
                 }
             }
 
+            SettingsSection.Appearance -> {
+                item(key = "appearance") {
+                    AppearanceSection(
+                        appearance = appearance,
+                        activeIcon = activeIcon,
+                        onUpdate = vm::updateAppearance,
+                        onOpenIcons = { onOpenSection(SettingsSection.AppIcon) },
+                        onReset = {
+                            vm.resetAppearance()
+                            vm.notice = SettingsNotice("Оформление сброшено")
+                        },
+                    )
+                }
+            }
+
             SettingsSection.AppIcon -> {
                 item(key = "app_icon") {
                     AppIconSection(
@@ -888,6 +923,532 @@ fun SettingsSectionScreen(
         onConfirm = { vm.clearPicks(); confirmPicks = false },
         onDismiss = { confirmPicks = false },
     )
+}
+
+@Composable
+private fun AppearanceSection(
+    appearance: AppearanceSettings,
+    activeIcon: AppIcon,
+    onUpdate: ((AppearanceSettings) -> AppearanceSettings) -> Unit,
+    onOpenIcons: () -> Unit,
+    onReset: () -> Unit,
+) {
+    val haptics = rememberNfHaptics()
+    val accents = remember {
+        AccentPreset.entries.filter { it != AccentPreset.System || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        // 1. Live miniature app preview reacting immediately to every preference change
+        AppearanceLivePreview(appearance)
+
+        Spacer(Modifier.height(12.dp))
+
+        // 2. Surface & Accent palette
+        Card {
+            SettingTitle("Тема и акцент", "Глубина тёмного фона и основной цвет интерфейса")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ThemeSurface.entries.forEach { surface ->
+                    SurfaceTile(
+                        surface = surface,
+                        selected = appearance.surface == surface,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (appearance.surface != surface) {
+                                haptics.tick()
+                                onUpdate { it.copy(surface = surface) }
+                            }
+                        },
+                    )
+                }
+            }
+
+            Divider()
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                accents.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { preset ->
+                            AccentSwatch(
+                                preset = preset,
+                                selected = appearance.accent == preset,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (appearance.accent != preset) {
+                                        haptics.tick()
+                                        onUpdate { it.copy(accent = preset) }
+                                    }
+                                },
+                            )
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+
+            Divider()
+
+            ToggleRow(
+                Icons.Rounded.AutoAwesome,
+                "Цвет обложки на странице тайтла",
+                "Подстраивает кнопки и теги под палитру постера аниме",
+                appearance.dynamicDetailAccent,
+            ) { on ->
+                haptics.tick()
+                onUpdate { it.copy(dynamicDetailAccent = on) }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // 3. Home Hero Style
+        Card {
+            SettingTitle("Главный экран", "Внешний вид верхней секции с главными онгоингами")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HomeHeroStyle.entries.forEach { style ->
+                    HeroStyleTile(
+                        style = style,
+                        selected = appearance.homeHero == style,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (appearance.homeHero != style) {
+                                haptics.tick()
+                                onUpdate { it.copy(homeHero = style) }
+                            }
+                        },
+                    )
+                }
+            }
+            Text(
+                "В режиме «Без баннера» все главные онгоинги остаются в ряду «Сейчас выходит»",
+                style = Type.Caption,
+                color = Nf.TextMute,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // 4. Navigation & Cards
+        Card {
+            SettingTitle("Навигация и карточки", "Панель вкладок, плотность сетки и отображение обложек")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                NavBarStyle.entries.forEach { bar ->
+                    NavBarStyleTile(
+                        style = bar,
+                        selected = appearance.navBar == bar,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (appearance.navBar != bar) {
+                                haptics.tick()
+                                onUpdate { it.copy(navBar = bar) }
+                            }
+                        },
+                    )
+                }
+            }
+
+            Divider()
+
+            SettingTitle("Сетка обложек", "Количество колонок в Каталоге и Списках")
+            Segmented(
+                options = GridDensity.entries.map { it to it.title },
+                selected = appearance.gridDensity,
+                onPick = { picked ->
+                    if (appearance.gridDensity != picked) {
+                        haptics.tick()
+                        onUpdate { it.copy(gridDensity = picked) }
+                    }
+                },
+            )
+
+            Divider()
+
+            SettingTitle("Вид вкладки «Списки»", "Как показывать тайтлы в разделах списков")
+            Segmented(
+                options = LibraryLayout.entries.map { it to it.title },
+                selected = appearance.libraryLayout,
+                onPick = { picked ->
+                    if (appearance.libraryLayout != picked) {
+                        haptics.tick()
+                        onUpdate { it.copy(libraryLayout = picked) }
+                    }
+                },
+            )
+
+            Divider()
+
+            ToggleRow(
+                Icons.Rounded.Image,
+                "Рейтинг на обложках",
+                "Показывать звёздочку с оценкой поверх постеров",
+                appearance.showPosterScore,
+            ) { on ->
+                haptics.tick()
+                onUpdate { it.copy(showPosterScore = on) }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // 5. App Icon Entry
+        Card(padding = 6.dp) {
+            NavRow(
+                icon = Icons.Rounded.Image,
+                tint = Nf.Violet,
+                title = SettingsSection.AppIcon.title,
+                summary = activeIcon.title,
+                leading = {
+                    AdaptiveIconPreview(
+                        icon = activeIcon,
+                        size = 40.dp,
+                        shape = RoundedCornerShape(13.dp),
+                        borderAlpha = 0.22f,
+                    )
+                },
+            ) {
+                haptics.tick()
+                onOpenIcons()
+            }
+        }
+
+        // 6. Reset Appearance
+        AnimatedVisibility(
+            visible = appearance != AppearanceSettings(),
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            val padH = rememberScreenLayout().horizontalPadding
+            Box(
+                Modifier
+                    .padding(horizontal = padH)
+                    .padding(top = 12.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Nf.Surface)
+                    .border(1.dp, Nf.Line, RoundedCornerShape(18.dp))
+                    .pressable(0.97f) {
+                        haptics.tick()
+                        onReset()
+                    }
+                    .padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.RestartAlt, null, tint = Nf.TextDim, modifier = Modifier.size(18.dp))
+                    Text("Сбросить оформление", style = Type.Label, color = Nf.TextDim)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceLivePreview(appearance: AppearanceSettings) {
+    val palette = LocalNfColors.current
+    val accent = Nf.Violet
+    val accentEnd = Nf.AccentEnd
+    val frameShape = RoundedCornerShape(22.dp)
+    Card {
+        Box(
+            Modifier.fillMaxWidth()
+                .clip(frameShape)
+                .background(palette.ink)
+                .border(1.dp, palette.line, frameShape)
+                .padding(14.dp),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                // Mini top bar
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("neifur", style = Type.Title.copy(fontSize = 13.5.sp), color = palette.text)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "365",
+                        style = Type.Caption.copy(fontSize = 9.5.sp),
+                        color = palette.ink,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Brush.linearGradient(listOf(accent, accentEnd)))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.size(18.dp).clip(CircleShape).background(palette.surface).border(1.dp, palette.line, CircleShape))
+                    Spacer(Modifier.width(5.dp))
+                    Box(Modifier.size(18.dp).clip(CircleShape).background(palette.surface).border(1.dp, palette.line, CircleShape))
+                }
+                Spacer(Modifier.height(10.dp))
+
+                // Mini hero preview matching selected HomeHeroStyle
+                AnimatedContent(
+                    targetState = appearance.homeHero,
+                    transitionSpec = { (fadeIn(tween(200)) + expandVertically()) togetherWith (fadeOut(tween(150)) + shrinkVertically()) },
+                    label = "preview-hero",
+                ) { hero ->
+                    when (hero) {
+                        HomeHeroStyle.Poster -> Column(Modifier.padding(bottom = 10.dp)) {
+                            Box(
+                                Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(14.dp))
+                                    .background(Brush.verticalGradient(listOf(accent.copy(alpha = 0.28f), palette.surfaceHi)))
+                                    .border(1.dp, palette.line, RoundedCornerShape(14.dp))
+                                    .padding(10.dp),
+                            ) {
+                                Column(Modifier.align(Alignment.BottomStart)) {
+                                    Box(Modifier.width(56.dp).height(6.dp).clip(CircleShape).background(palette.text.copy(alpha = 0.85f)))
+                                    Spacer(Modifier.height(5.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.width(34.dp).height(12.dp).clip(CircleShape).background(palette.text))
+                                        Box(Modifier.width(18.dp).height(4.dp).clip(CircleShape).background(accent))
+                                    }
+                                }
+                            }
+                        }
+                        HomeHeroStyle.Showcase -> Column(Modifier.padding(bottom = 10.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(14.dp))
+                                    .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.22f), palette.surface)))
+                                    .border(1.dp, palette.line, RoundedCornerShape(14.dp))
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier.width(36.dp).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+                                        .background(Brush.verticalGradient(listOf(accent.copy(alpha = 0.5f), accentEnd.copy(alpha = 0.35f))))
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(Modifier.fillMaxWidth(0.7f).height(6.dp).clip(CircleShape).background(palette.text.copy(alpha = 0.85f)))
+                                    Box(Modifier.fillMaxWidth(0.42f).height(4.dp).clip(CircleShape).background(palette.textMute))
+                                    Box(Modifier.width(38.dp).height(12.dp).clip(CircleShape).background(palette.text))
+                                }
+                            }
+                        }
+                        HomeHeroStyle.None -> Spacer(Modifier.height(2.dp))
+                    }
+                }
+
+                // Mini continue card + progress bar
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.surface)
+                        .border(1.dp, palette.line.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(width = 24.dp, height = 34.dp).clip(RoundedCornerShape(6.dp)).background(palette.surfaceHi))
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Box(Modifier.fillMaxWidth(0.58f).height(6.dp).clip(CircleShape).background(palette.text.copy(alpha = 0.85f)))
+                        Spacer(Modifier.height(5.dp))
+                        Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(palette.line)) {
+                            Box(Modifier.fillMaxWidth(0.62f).fillMaxHeight().clip(CircleShape).background(accent))
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).background(palette.surfaceHi),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, null, tint = palette.text, modifier = Modifier.size(12.dp))
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Mini bottom navigation bar matching NavBarStyle
+                AnimatedContent(
+                    targetState = appearance.navBar,
+                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+                    label = "preview-nav",
+                ) { bar ->
+                    when (bar) {
+                        NavBarStyle.Floating -> Row(
+                            Modifier.fillMaxWidth().height(26.dp).clip(CircleShape)
+                                .background(palette.glass).border(1.dp, palette.glassBorder, CircleShape).padding(3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.weight(1.8f).fillMaxHeight().clip(CircleShape).background(accent.copy(alpha = 0.24f)))
+                            repeat(3) {
+                                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(palette.textMute.copy(alpha = 0.55f)))
+                                }
+                            }
+                        }
+                        NavBarStyle.Classic -> Row(
+                            Modifier.fillMaxWidth().height(26.dp).clip(RoundedCornerShape(8.dp))
+                                .background(palette.surface).border(1.dp, palette.line.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Box(Modifier.width(24.dp).height(11.dp).clip(CircleShape).background(accent.copy(alpha = 0.26f)))
+                            repeat(3) {
+                                Box(Modifier.width(12.dp).height(6.dp).clip(CircleShape).background(palette.textMute.copy(alpha = 0.45f)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SurfaceTile(surface: ThemeSurface, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val preview = remember(surface) { resolvePalette(surface, AccentPreset.Violet) }
+    val br by animateColorAsState(if (selected) Nf.Violet else Nf.Line, NfMotion.colorSpec(), label = "sf-br")
+    val bg by animateColorAsState(
+        if (selected) Nf.Violet.copy(alpha = 0.14f).compositeOver(Nf.Surface) else Nf.Ink.compositeOver(Nf.Surface),
+        NfMotion.colorSpec(),
+        label = "sf-bg",
+    )
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).background(bg).border(1.dp, br, RoundedCornerShape(16.dp))
+            .pressable(0.95f, onClick = onClick).padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(10.dp))
+                .background(preview.ink).border(1.dp, preview.line, RoundedCornerShape(10.dp))
+                .padding(5.dp),
+        ) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(6.dp)).background(preview.surface))
+                Box(Modifier.width(14.dp).fillMaxHeight().clip(RoundedCornerShape(6.dp)).background(preview.surfaceHi))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(surface.title, style = Type.Label, color = if (selected) Nf.Text else Nf.TextDim, maxLines = 1)
+    }
+}
+
+@Composable
+private fun AccentSwatch(preset: AccentPreset, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val (p, s) = if (preset == AccentPreset.System && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val dyn = androidx.compose.material3.dynamicDarkColorScheme(ctx)
+        normalizeDarkAccent(dyn.primary) to normalizeDarkAccent(dyn.tertiary)
+    } else {
+        preset.primary to preset.secondary
+    }
+    val ringColor by animateColorAsState(if (selected) p else Nf.Line, NfMotion.colorSpec(), label = "ac-ring")
+    Column(
+        modifier.clip(RoundedCornerShape(14.dp)).pressable(0.92f, onClick = onClick).padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.size(42.dp).clip(CircleShape)
+                .border(if (selected) 2.dp else 1.dp, ringColor, CircleShape)
+                .padding(4.dp)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(p, s))),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Icon(Icons.Rounded.Check, null, tint = Nf.Ink, modifier = Modifier.size(16.dp))
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            preset.title,
+            style = Type.Caption.copy(fontSize = 11.sp),
+            color = if (selected) Nf.Text else Nf.TextMute,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun HeroStyleTile(style: HomeHeroStyle, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val br by animateColorAsState(if (selected) Nf.Violet else Nf.Line, NfMotion.colorSpec(), label = "hs-br")
+    val bg by animateColorAsState(
+        if (selected) Nf.Violet.copy(alpha = 0.14f).compositeOver(Nf.Surface) else Nf.Ink.compositeOver(Nf.Surface),
+        NfMotion.colorSpec(),
+        label = "hs-bg",
+    )
+    val accent = Nf.Violet
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).background(bg).border(1.dp, br, RoundedCornerShape(16.dp))
+            .pressable(0.95f, onClick = onClick).padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // Wireframe mini screen
+        Column(
+            Modifier.width(44.dp).height(58.dp).clip(RoundedCornerShape(9.dp))
+                .background(Nf.Ink).border(1.dp, Nf.Line, RoundedCornerShape(9.dp)).padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            when (style) {
+                HomeHeroStyle.Poster -> {
+                    Box(Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(5.dp)).background(accent.copy(alpha = 0.35f)))
+                    Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(4.dp)).background(Nf.SurfaceHi))
+                }
+                HomeHeroStyle.Showcase -> {
+                    Box(Modifier.fillMaxWidth(0.55f).height(4.dp).clip(CircleShape).background(Nf.TextMute))
+                    Row(
+                        Modifier.fillMaxWidth().height(20.dp).clip(RoundedCornerShape(5.dp)).background(Nf.SurfaceHi).padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.width(10.dp).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(accent.copy(alpha = 0.55f)))
+                        Box(Modifier.weight(1f).height(4.dp).clip(CircleShape).background(Nf.TextDim))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        repeat(3) { Box(Modifier.weight(1f).height(14.dp).clip(RoundedCornerShape(3.dp)).background(Nf.SurfaceHi)) }
+                    }
+                }
+                HomeHeroStyle.None -> {
+                    Box(Modifier.fillMaxWidth(0.55f).height(4.dp).clip(CircleShape).background(Nf.TextMute))
+                    Box(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(4.dp)).background(accent.copy(alpha = 0.25f)))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        repeat(3) { Box(Modifier.weight(1f).height(22.dp).clip(RoundedCornerShape(3.dp)).background(Nf.SurfaceHi)) }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(style.title, style = Type.Label.copy(fontSize = 12.sp), color = if (selected) Nf.Text else Nf.TextDim, maxLines = 1)
+    }
+}
+
+@Composable
+private fun NavBarStyleTile(style: NavBarStyle, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val br by animateColorAsState(if (selected) Nf.Violet else Nf.Line, NfMotion.colorSpec(), label = "nb-br")
+    val bg by animateColorAsState(
+        if (selected) Nf.Violet.copy(alpha = 0.14f).compositeOver(Nf.Surface) else Nf.Ink.compositeOver(Nf.Surface),
+        NfMotion.colorSpec(),
+        label = "nb-bg",
+    )
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).background(bg).border(1.dp, br, RoundedCornerShape(16.dp))
+            .pressable(0.95f, onClick = onClick).padding(12.dp),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(10.dp))
+                .background(Nf.Ink).border(1.dp, Nf.Line, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            when (style) {
+                NavBarStyle.Floating -> Row(
+                    Modifier.padding(horizontal = 8.dp, vertical = 5.dp).fillMaxWidth().height(14.dp)
+                        .clip(CircleShape).background(Nf.SurfaceHi).border(1.dp, Nf.Line, CircleShape).padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1.6f).fillMaxHeight().clip(CircleShape).background(Nf.Violet.copy(alpha = 0.45f)))
+                    repeat(3) { Box(Modifier.weight(1f)) }
+                }
+                NavBarStyle.Classic -> Row(
+                    Modifier.fillMaxWidth().height(14.dp).background(Nf.SurfaceHi).padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Box(Modifier.width(14.dp).height(6.dp).clip(CircleShape).background(Nf.Violet.copy(alpha = 0.55f)))
+                    repeat(3) { Box(Modifier.width(8.dp).height(4.dp).clip(CircleShape).background(Nf.TextMute)) }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(style.title, style = Type.Label, color = if (selected) Nf.Text else Nf.TextDim)
+        Text(style.subtitle, style = Type.Caption, color = Nf.TextMute, modifier = Modifier.padding(top = 1.dp))
+    }
 }
 
 private enum class IconPreviewShape(val label: String, val shape: Shape) {
@@ -1284,7 +1845,7 @@ private fun DebugSection(
                 Row(
                     Modifier.weight(1f).height(46.dp)
                         .clip(RoundedCornerShape(15.dp))
-                        .background(Brush.horizontalGradient(listOf(Nf.Violet, Nf.Pink)))
+                        .background(Brush.horizontalGradient(listOf(Nf.Violet, Nf.AccentEnd)))
                         .pressable(0.95f) { haptics.confirm(); shareReport() }
                         .padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -2230,10 +2791,10 @@ private fun MirrorRow(m: MirrorStatus, auto: Boolean, onPick: () -> Unit, onRemo
 private fun RowScope.QualityTile(height: Int, caption: String, bars: Int, selected: Int, onPick: (Int) -> Unit) {
     val on = height == selected
     val tileSpec = NfMotion.colorSpec<Color>()
-    val bgOn = remember { Nf.Violet.copy(alpha = 0.16f).compositeOver(Nf.Surface) }
-    val bgOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
-    val brOn = remember { Nf.Violet.copy(alpha = 0.6f).compositeOver(Nf.Surface) }
-    val brOff = remember { Nf.Line.compositeOver(Nf.Surface) }
+    val bgOn = Nf.Violet.copy(alpha = 0.16f).compositeOver(Nf.Surface)
+    val bgOff = Nf.Ink.compositeOver(Nf.Surface)
+    val brOn = Nf.Violet.copy(alpha = 0.6f).compositeOver(Nf.Surface)
+    val brOff = Nf.Line.compositeOver(Nf.Surface)
     val bg by animateColorAsState(if (on) bgOn else bgOff, tileSpec, label = "qt")
     val br by animateColorAsState(if (on) brOn else brOff, tileSpec, label = "qtb")
     Column(
@@ -2263,12 +2824,12 @@ private fun RowScope.QualityTile(height: Int, caption: String, bars: Int, select
 private fun RowScope.StepTile(sec: Int, icon: ImageVector, caption: String, selected: Int, onPick: (Int) -> Unit) {
     val on = sec == selected
     val tileSpec = NfMotion.colorSpec<Color>()
-    val bgOn = remember { Nf.Violet.copy(alpha = 0.16f).compositeOver(Nf.Surface) }
-    val bgOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
-    val brOn = remember { Nf.Violet.copy(alpha = 0.6f).compositeOver(Nf.Surface) }
-    val brOff = remember { Nf.Line.compositeOver(Nf.Surface) }
-    val boxOn = remember(bgOn) { Nf.Violet.copy(alpha = 0.22f).compositeOver(bgOn) }
-    val boxOff = remember { Nf.Surface }
+    val bgOn = Nf.Violet.copy(alpha = 0.16f).compositeOver(Nf.Surface)
+    val bgOff = Nf.Ink.compositeOver(Nf.Surface)
+    val brOn = Nf.Violet.copy(alpha = 0.6f).compositeOver(Nf.Surface)
+    val brOff = Nf.Line.compositeOver(Nf.Surface)
+    val boxOn = Nf.Violet.copy(alpha = 0.22f).compositeOver(bgOn)
+    val boxOff = Nf.Surface
     val bg by animateColorAsState(if (on) bgOn else bgOff, tileSpec, label = "st")
     val br by animateColorAsState(if (on) brOn else brOff, tileSpec, label = "stb")
     val box by animateColorAsState(if (on) boxOn else boxOff, tileSpec, label = "sti")
@@ -2301,7 +2862,7 @@ internal fun NeifurSwitch(
     enabled: Boolean = true,
 ) {
     val colorSpec = NfMotion.colorSpec<Color>()
-    val trackBorderOff = remember { Nf.Line.compositeOver(Nf.Surface) }
+    val trackBorderOff = Nf.Line.compositeOver(Nf.Surface)
     val trackBg by animateColorAsState(if (checked) Nf.Mint else Nf.Ink, colorSpec, label = "swTrack")
     val trackBr by animateColorAsState(if (checked) Nf.Mint else trackBorderOff, colorSpec, label = "swBorder")
     val thumbColor by animateColorAsState(if (checked) Nf.Ink else Nf.TextDim, colorSpec, label = "swThumbColor")
@@ -2341,10 +2902,10 @@ internal fun NeifurSwitch(
 @Composable
 private fun ToggleRow(icon: ImageVector, title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val colorSpec = NfMotion.colorSpec<Color>()
-    val boxOn = remember { Nf.Mint.copy(alpha = 0.14f).compositeOver(Nf.Surface) }
-    val boxOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
-    val borderOn = remember { Nf.Mint.copy(alpha = 0.36f).compositeOver(Nf.Surface) }
-    val borderOff = remember { Nf.Line.copy(alpha = 0.7f).compositeOver(Nf.Surface) }
+    val boxOn = Nf.Mint.copy(alpha = 0.14f).compositeOver(Nf.Surface)
+    val boxOff = Nf.Ink.compositeOver(Nf.Surface)
+    val borderOn = Nf.Mint.copy(alpha = 0.36f).compositeOver(Nf.Surface)
+    val borderOff = Nf.Line.copy(alpha = 0.7f).compositeOver(Nf.Surface)
     val tint by animateColorAsState(if (checked) Nf.Mint else Nf.TextDim, colorSpec, label = "tg")
     val box by animateColorAsState(if (checked) boxOn else boxOff, colorSpec, label = "tgb")
     val boxBorder by animateColorAsState(if (checked) borderOn else borderOff, colorSpec, label = "tgbb")
@@ -2372,10 +2933,10 @@ private fun ToggleRow(icon: ImageVector, title: String, hint: String, checked: B
 private fun RowScope.KindTile(key: String, icon: ImageVector, tint: Color, label: String, selected: String, onPick: (String) -> Unit) {
     val on = key == selected
     val tileSpec = NfMotion.colorSpec<Color>()
-    val bgOn = remember(tint) { tint.copy(alpha = 0.16f).compositeOver(Nf.Surface) }
-    val bgOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
-    val brOn = remember(tint) { tint.copy(alpha = 0.6f).compositeOver(Nf.Surface) }
-    val brOff = remember { Nf.Line.compositeOver(Nf.Surface) }
+    val bgOn = tint.copy(alpha = 0.16f).compositeOver(Nf.Surface)
+    val bgOff = Nf.Ink.compositeOver(Nf.Surface)
+    val brOn = tint.copy(alpha = 0.6f).compositeOver(Nf.Surface)
+    val brOff = Nf.Line.compositeOver(Nf.Surface)
     val bg by animateColorAsState(if (on) bgOn else bgOff, tileSpec, label = "kt")
     val br by animateColorAsState(if (on) brOn else brOff, tileSpec, label = "ktb")
     Column(

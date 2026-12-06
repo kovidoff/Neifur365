@@ -29,10 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -86,7 +88,14 @@ class AppActivity : ComponentActivity() {
             android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         if (savedInstanceState == null) takeOpenRequest(intent)
-        setContent { NeifurTheme { AppRoot() } }
+        setContent {
+            val appearance by container.appearanceState.collectAsStateWithLifecycle()
+            NeifurTheme(appearance) {
+                val inkArgb = Nf.Ink.toArgb()
+                SideEffect { window.decorView.setBackgroundColor(inkArgb) }
+                AppRoot()
+            }
+        }
     }
 
     /**
@@ -291,6 +300,7 @@ private fun AppRoot() {
                             section,
                             owner = owner,
                             onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
+                            onOpenSection = { s -> nav.navigate("settings/${s.route}") { launchSingleTop = true } },
                             onBack = { nav.popBackStack() },
                         )
                         else LaunchedEffect(Unit) { nav.popBackStack() }
@@ -348,13 +358,14 @@ private fun AppRoot() {
                     }
                 }
 
+                val navBarStyle = LocalAppearance.current.navBar
                 AnimatedVisibility(
                     visible = route == null || tabs.any { it.route == route },
                     enter = slideInVertically(tween(240, easing = NfMotion.EaseEmphasized)) { it } + fadeIn(tween(180)),
                     exit = slideOutVertically(tween(180, easing = NfMotion.EaseStandard)) { it } + fadeOut(tween(140)),
                     modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
-                    BottomBar(activeTab) { target ->
+                    val selectTab: (String) -> Unit = { target ->
                         if (route == target) {
                             when (target) {
                                 "home" -> homeTop++
@@ -365,6 +376,10 @@ private fun AppRoot() {
                         } else {
                             nav.switchTab(target)
                         }
+                    }
+                    when (navBarStyle) {
+                        NavBarStyle.Floating -> BottomBar(activeTab, selectTab)
+                        NavBarStyle.Classic -> ClassicBottomBar(activeTab, selectTab)
                     }
                 }
 
@@ -485,6 +500,65 @@ private fun BottomBar(current: String, onSelect: (String) -> Unit) {
                             Text(tab.label, style = Type.Label, color = Nf.Text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Docked full-width bottom navigation bar without overlapping content corners. */
+@Composable
+private fun ClassicBottomBar(current: String, onSelect: (String) -> Unit) {
+    val sel = tabIndex(current).coerceAtLeast(0)
+    val haptics = rememberNfHaptics()
+    Column(
+        Modifier.fillMaxWidth()
+            .background(Nf.Surface)
+            .navigationBarsPadding(),
+    ) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Nf.Line.copy(alpha = 0.75f)))
+        Row(
+            Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEachIndexed { i, tab ->
+                val selected = i == sel
+                val tint by animateColorAsState(if (selected) Nf.Violet else Nf.TextMute, NfMotion.colorSpec(), label = "c-tint")
+                val pillBg by animateColorAsState(
+                    if (selected) Nf.Violet.copy(alpha = 0.18f) else Color.Transparent,
+                    NfMotion.colorSpec(),
+                    label = "c-pill",
+                )
+                val iconScale by animateFloatAsState(if (selected) 1.04f else 0.94f, NfMotion.SpringSnappy, label = "c-scale")
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                        .clickable(remember { MutableInteractionSource() }, indication = null) {
+                            if (!selected) haptics.tick()
+                            onSelect(tab.route)
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        Modifier.width(52.dp).height(30.dp).clip(CircleShape).background(pillBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            tab.icon,
+                            tab.label,
+                            tint = tint,
+                            modifier = Modifier.size(21.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale },
+                        )
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        tab.label,
+                        style = Type.Caption.copy(fontSize = 11.sp),
+                        color = if (selected) Nf.Text else Nf.TextMute,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

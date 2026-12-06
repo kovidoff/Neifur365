@@ -34,34 +34,50 @@ internal fun screenSizeFor(widthDp: Int): ScreenSize = when {
 }
 
 /**
- * Even column counts on tablets (>= 600 dp) let wide cards split cleanly into 2 columns inside one grid
- * without nested scrolling: 3 on phones, 4 on medium tablets/foldables, 6 on 10–12" landscape, 8 on ultra-wide.
+ * Standard: 3 on phones, 4 on medium tablets/foldables, 6 on 10–12" landscape, 8 on ultra-wide.
+ * Large: 2 on phones, 3 on medium tablets, 4 on 10–12" landscape, 6 on ultra-wide.
  */
-internal fun posterGridColumns(widthDp: Int): Int = when {
-    widthDp >= 1200 -> 8
-    widthDp >= 840 -> 6
-    widthDp >= 600 -> 4
-    else -> 3
+internal fun posterGridColumns(widthDp: Int, density: GridDensity = GridDensity.Standard): Int = when (density) {
+    GridDensity.Standard -> when {
+        widthDp >= 1200 -> 8
+        widthDp >= 840 -> 6
+        widthDp >= 600 -> 4
+        else -> 3
+    }
+    GridDensity.Large -> when {
+        widthDp >= 1200 -> 6
+        widthDp >= 840 -> 4
+        widthDp >= 600 -> 3
+        else -> 2
+    }
 }
 
-internal fun wideGridColumns(widthDp: Int): Int = if (widthDp >= 720) 2 else 1
+internal fun wideGridColumns(widthDp: Int, posterCols: Int = posterGridColumns(widthDp)): Int =
+    if (widthDp >= 720 && posterCols % 2 == 0) 2 else 1
 
-internal fun layoutFor(widthDp: Int, heightDp: Int): ScreenLayout {
+internal fun layoutFor(widthDp: Int, heightDp: Int, density: GridDensity = GridDensity.Standard): ScreenLayout {
     val size = screenSizeFor(widthDp)
     val tablet = size != ScreenSize.Compact
+    val cols = posterGridColumns(widthDp, density)
     return ScreenLayout(
         widthDp = widthDp,
         heightDp = heightDp,
         size = size,
-        posterColumns = posterGridColumns(widthDp),
-        wideColumns = wideGridColumns(widthDp),
+        posterColumns = cols,
+        wideColumns = wideGridColumns(widthDp, cols),
         horizontalPadding = if (tablet) 28.dp else 20.dp,
-        posterCardWidth = if (tablet) 144.dp else 128.dp,
+        posterCardWidth = when (density) {
+            GridDensity.Standard -> if (tablet) 144.dp else 128.dp
+            GridDensity.Large -> if (tablet) 158.dp else 144.dp
+        },
     )
 }
 
 @Composable
 fun rememberScreenLayout(): ScreenLayout {
     val cfg = LocalConfiguration.current
-    return remember(cfg.screenWidthDp, cfg.screenHeightDp) { layoutFor(cfg.screenWidthDp, cfg.screenHeightDp) }
+    val density = LocalAppearance.current.gridDensity
+    return remember(cfg.screenWidthDp, cfg.screenHeightDp, density) {
+        layoutFor(cfg.screenWidthDp, cfg.screenHeightDp, density)
+    }
 }

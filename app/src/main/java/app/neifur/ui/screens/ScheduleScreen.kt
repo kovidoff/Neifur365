@@ -273,14 +273,14 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
     LaunchedEffect(notice) { if (notice != null) { kotlinx.coroutines.delay(2800); notice = null } }
 
     val colorSpec = remember { NfMotion.colorSpec<Color>() }
-    val dayBgOn = remember { Nf.Violet.copy(alpha = 0.20f).compositeOver(Nf.Surface) }
-    val dayBgOff = remember { Nf.Surface.compositeOver(Nf.Ink) }
-    val dayBrOn = remember { Nf.Violet.copy(alpha = 0.62f).compositeOver(Nf.Surface) }
-    val dayBrOff = remember { Nf.Line.compositeOver(Nf.Ink) }
-    val mineBgOn = remember { Nf.Mint.copy(alpha = 0.16f).compositeOver(Nf.Surface) }
-    val mineBgOff = remember { Nf.Surface.compositeOver(Nf.Ink) }
-    val mineBrOn = remember { Nf.Mint.copy(alpha = 0.55f).compositeOver(Nf.Surface) }
-    val mineBrOff = remember { Nf.Line.compositeOver(Nf.Ink) }
+    val dayBgOn = Nf.Violet.copy(alpha = 0.20f).compositeOver(Nf.Surface)
+    val dayBgOff = Nf.Surface.compositeOver(Nf.Ink)
+    val dayBrOn = Nf.Violet.copy(alpha = 0.62f).compositeOver(Nf.Surface)
+    val dayBrOff = Nf.Line.compositeOver(Nf.Ink)
+    val mineBgOn = Nf.Mint.copy(alpha = 0.16f).compositeOver(Nf.Surface)
+    val mineBgOff = Nf.Surface.compositeOver(Nf.Ink)
+    val mineBrOn = Nf.Mint.copy(alpha = 0.55f).compositeOver(Nf.Surface)
+    val mineBrOff = Nf.Line.compositeOver(Nf.Ink)
 
     Box(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {

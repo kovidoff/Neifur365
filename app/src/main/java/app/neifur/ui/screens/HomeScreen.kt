@@ -4,6 +4,7 @@ package app.neifur.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -38,12 +39,14 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -51,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
@@ -342,6 +346,7 @@ fun HomeScreen(
     val listState = rememberLazyListState()
     LaunchedEffect(scrollTopSignal) { if (scrollTopSignal > 0) listState.animateScrollToItem(0) }
     val layout = rememberScreenLayout()
+    val heroStyle = LocalAppearance.current.homeHero
     val padH = layout.horizontalPadding
     var quick by remember { mutableStateOf<Triple<AnimeStub, Series?, Boolean>?>(null) }
     var quickOrigin by remember { mutableStateOf("home") }
@@ -403,10 +408,26 @@ fun HomeScreen(
                 }
                 else -> {
                     val data = (f as? Load.Ready)?.value
+                    val heroItems = remember(data?.ongoing, heroStyle) { data?.let { homeHeroItems(it.ongoing, heroStyle) } }
+                    val ongoingRow = remember(data?.ongoing, heroStyle) { data?.let { homeOngoingRow(it.ongoing, heroStyle) } }
                     LazyColumn(state = listState, contentPadding = PaddingValues(bottom = bottomBarContentPadding())) {
-                        item(key = "hero", contentType = "hero") {
-                            val heroVisible by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
-                            if (data == null) HeroSkeleton(layout) else Hero(data.ongoing.take(7), visible = heroVisible, layout = layout, open = open) { a -> showQuick(a.stub(), a, "hero", false) }
+                        when (heroStyle) {
+                            HomeHeroStyle.Poster -> item(key = "hero", contentType = "hero") {
+                                val heroVisible by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
+                                if (data == null) HeroSkeleton(layout) else Hero(heroItems.orEmpty(), visible = heroVisible, layout = layout, open = open) { a -> showQuick(a.stub(), a, "hero", false) }
+                            }
+                            HomeHeroStyle.Showcase -> {
+                                item(key = "hero-clearance", contentType = "spacer") {
+                                    Spacer(Modifier.statusBarsPadding().height(64.dp))
+                                }
+                                item(key = "hero", contentType = "hero") {
+                                    val heroVisible by remember { derivedStateOf { listState.firstVisibleItemIndex <= 1 } }
+                                    if (data == null) ShowcaseHeroSkeleton(layout) else ShowcaseHero(heroItems.orEmpty(), visible = heroVisible, layout = layout, open = open) { a -> showQuick(a.stub(), a, "hero", false) }
+                                }
+                            }
+                            HomeHeroStyle.None -> item(key = "hero-clearance", contentType = "spacer") {
+                                Spacer(Modifier.statusBarsPadding().height(60.dp))
+                            }
                         }
                         if (cont.isNotEmpty()) item(key = "continue", contentType = "continue") {
                             Appear("continue", 0, vm.appeared) {
@@ -459,7 +480,7 @@ fun HomeScreen(
                         rows.forEachIndexed { i, (key, title) ->
                             item(key = key, contentType = "row") {
                                 val list = when (key) {
-                                    "ongoing" -> data?.ongoing?.drop(7); "year" -> data?.thisYear; "popular" -> data?.popular
+                                    "ongoing" -> ongoingRow; "year" -> data?.thisYear; "popular" -> data?.popular
                                     else -> data?.movies
                                 }
                                 Appear(key, i + 3, vm.appeared, ready = list != null) { AnimeRow(title, key, list, marks, layout, open) { a -> showQuick(a.stub(), a, key, false) } }
@@ -470,21 +491,41 @@ fun HomeScreen(
             }
         }
 
-        // Top bar: fades to a solid backdrop once the hero scrolls away.
+        // Top bar: fades smoothly over the poster hero, or stays solid when there is no full-bleed backdrop.
         val density = LocalDensity.current
         val barStartPx = remember(density) { with(density) { 80.dp.toPx() } }
         val barSpanPx = remember(density) { with(density) { 180.dp.toPx() } }
-        val barAlpha by remember(barStartPx, barSpanPx) {
+        val dividerThresholdPx = remember(density) { with(density) { 8.dp.toPx() } }
+        val barAlpha by remember(barStartPx, barSpanPx, heroStyle) {
             derivedStateOf {
-                if (listState.firstVisibleItemIndex > 0) 1f
+                if (heroStyle != HomeHeroStyle.Poster || listState.firstVisibleItemIndex > 0) 1f
                 else ((listState.firstVisibleItemScrollOffset - barStartPx) / barSpanPx).coerceIn(0f, 1f)
             }
         }
+        val showDivider by remember(dividerThresholdPx, heroStyle) {
+            derivedStateOf {
+                heroStyle != HomeHeroStyle.Poster &&
+                    (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > dividerThresholdPx)
+            }
+        }
+        val inkColor = Nf.Ink
+        val lineColor = Nf.Line
+        val actionBg = if (heroStyle == HomeHeroStyle.Poster) Color(0x33000000) else Nf.Surface
+        val actionBorder = if (heroStyle == HomeHeroStyle.Poster) Color.Transparent else Nf.Line
         Box(
             Modifier.fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent)))
+                .then(
+                    if (heroStyle == HomeHeroStyle.Poster) Modifier.background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent)))
+                    else Modifier
+                )
                 // Read while drawing: the bar's fade follows the scroll without recomposing on every frame.
-                .drawBehind { drawRect(Nf.Ink.copy(alpha = barAlpha * 0.96f)) }
+                .drawBehind {
+                    drawRect(inkColor.copy(alpha = barAlpha * 0.96f))
+                    if (showDivider) {
+                        val h = 1.dp.toPx()
+                        drawRect(lineColor.copy(alpha = 0.7f), topLeft = Offset(0f, size.height - h), size = androidx.compose.ui.geometry.Size(size.width, h))
+                    }
+                }
                 .statusBarsPadding().padding(horizontal = padH, vertical = 10.dp)
         ) {
             Wordmark(Modifier.align(Alignment.CenterStart))
@@ -494,7 +535,8 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).background(Color(0x33000000))
+                    Modifier.size(40.dp).clip(CircleShape).background(actionBg)
+                        .border(1.dp, actionBorder, CircleShape)
                         .pressable(0.9f, onClick = onSchedule),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -511,7 +553,8 @@ fun HomeScreen(
                     }
                 }
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).background(Color(0x33000000))
+                    Modifier.size(40.dp).clip(CircleShape).background(actionBg)
+                        .border(1.dp, actionBorder, CircleShape)
                         .pressable(0.9f, onClick = onSearch),
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Rounded.Search, "Поиск", tint = Nf.Text, modifier = Modifier.size(22.dp)) }
@@ -813,6 +856,193 @@ private fun HeroSkeleton(layout: ScreenLayout) {
         Box(Modifier.fillMaxSize().shimmer())
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to Nf.Ink)))
     }
+}
+
+/**
+ * Compact showcase carousel: crisp vertical poster paired with an ambient blurred backdrop so low-res covers stay sharp
+ * while leaving "Continue watching" visible above the fold.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ShowcaseHero(
+    items: List<Series>,
+    visible: Boolean,
+    layout: ScreenLayout,
+    open: OpenAnime,
+    onLongPress: (Series) -> Unit = {},
+) {
+    if (items.isEmpty()) return
+    val padH = layout.horizontalPadding
+    val cardHeight = if (layout.isTablet) 208.dp else 184.dp
+    val posterWidth = if (layout.isTablet) 118.dp else 102.dp
+    val cardShape = RoundedCornerShape(24.dp)
+    val posterShape = RoundedCornerShape(15.dp)
+    val cyclic = items.size > 1
+    val pageCount = if (cyclic) Int.MAX_VALUE else items.size
+    val initialPage = remember(items.size) { if (cyclic) (Int.MAX_VALUE / 2).let { it - (it % items.size) } else 0 }
+    val pager = rememberPagerState(initialPage = initialPage) { pageCount }
+    val dragged by pager.interactionSource.collectIsDraggedAsState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(pager, items.size, visible, dragged, lifecycle) {
+        if (!cyclic || !visible || dragged) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (!pager.isScrollInProgress && pager.currentPageOffsetFraction != 0f) {
+                pager.scrollToPage(pager.currentPage)
+            }
+            while (true) {
+                delay(6500)
+                if (!pager.isScrollInProgress) {
+                    pager.animateScrollToPage(
+                        pager.currentPage + 1,
+                        animationSpec = tween(680, easing = NfMotion.EaseEmphasized),
+                    )
+                }
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        HorizontalPager(
+            state = pager,
+            contentPadding = PaddingValues(horizontal = padH),
+            pageSpacing = 12.dp,
+            beyondViewportPageCount = 1,
+            modifier = Modifier.fillMaxWidth(),
+        ) { page ->
+            val a = items[page % items.size]
+            val isCurrent = page == pager.currentPage
+            val accent = Nf.Violet
+            val surface = Nf.Surface
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(cardHeight)
+                    .clip(cardShape)
+                    .background(surface)
+                    .border(1.dp, Nf.Line, cardShape)
+                    .pressable(0.985f, onLongClick = { onLongPress(a) }) { open(a.stub(), "hero") },
+            ) {
+                // Soft ambient poster glow: only blurred on API 31+ where RenderEffect avoids blocky low-res stretch.
+                Box(
+                    Modifier.fillMaxSize().drawBehind {
+                        drawRect(
+                            Brush.radialGradient(
+                                colors = listOf(accent.copy(alpha = 0.22f), Color.Transparent),
+                                center = Offset(size.width * 0.22f, size.height * 0.45f),
+                                radius = size.maxDimension * 0.72f,
+                            )
+                        )
+                    }
+                )
+                PosterImage(
+                    a.posterUrl ?: a.posterUrlSmall,
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer { scaleX = 1.3f; scaleY = 1.3f }
+                        .let { m ->
+                            if (Build.VERSION.SDK_INT >= 31) m.blur(34.dp, BlurredEdgeTreatment.Unbounded).alpha(0.40f)
+                            else m.alpha(0.14f)
+                        },
+                )
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.horizontalGradient(
+                            0f to surface.copy(alpha = 0.50f),
+                            0.42f to surface.copy(alpha = 0.78f),
+                            1f to surface.copy(alpha = 0.88f),
+                        )
+                    )
+                )
+                Row(
+                    Modifier.fillMaxSize().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PosterImage(
+                        a.posterUrl ?: a.posterUrlSmall,
+                        modifier = Modifier
+                            .then(if (isCurrent) Modifier.sharedPoster("poster/hero/${a.id}", posterShape) else Modifier)
+                            .width(posterWidth)
+                            .aspectRatio(0.7f)
+                            .shadow(18.dp, posterShape, ambientColor = accent, spotColor = Color.Black)
+                            .clip(posterShape)
+                            .border(1.dp, Color(0x26FFFFFF), posterShape),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(
+                        Modifier.weight(1f).height(posterWidth / 0.7f),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "СЕЙЧАС ВЫХОДИТ",
+                                    style = Type.Overline.copy(fontSize = 9.5.sp, letterSpacing = 0.10.em),
+                                    color = accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                formatScore(a.score)?.let { s ->
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(Icons.Rounded.Star, null, tint = Nf.Amber, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(s, style = Type.Caption, color = Nf.Text)
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                a.title,
+                                style = Type.Title.copy(fontSize = 16.5.sp, lineHeight = 21.sp),
+                                color = Nf.Text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val genres = a.genres.orEmpty().take(3).joinToString(" · ") { it.title }
+                            val eps = if (a.numberOfEpisodes > 0) "${a.numberOfEpisodes} эп." else null
+                            val meta = listOfNotNull(genres.takeIf { it.isNotBlank() }, eps).joinToString("  •  ")
+                            if (meta.isNotBlank()) {
+                                Spacer(Modifier.height(5.dp))
+                                Text(meta, style = Type.Caption, color = Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Row(
+                            Modifier.clip(CircleShape).background(Nf.Text)
+                                .pressable(0.95f) { open(a.stub(), "hero") }
+                                .padding(start = 11.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Смотреть", style = Type.Label, color = Nf.Ink)
+                        }
+                    }
+                }
+            }
+        }
+        if (items.size > 1) {
+            Row(
+                Modifier.padding(start = padH, top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                val activeDot = pager.currentPage % items.size
+                repeat(items.size) { i ->
+                    val on = i == activeDot
+                    val w by animateDpAsState(if (on) 20.dp else 6.dp, label = "s-dot")
+                    Box(Modifier.height(4.dp).width(w).clip(CircleShape).background(if (on) Nf.Violet else Nf.Line))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShowcaseHeroSkeleton(layout: ScreenLayout) {
+    val padH = layout.horizontalPadding
+    val cardHeight = if (layout.isTablet) 208.dp else 184.dp
+    val shape = RoundedCornerShape(24.dp)
+    Box(
+        Modifier.padding(horizontal = padH).padding(top = 6.dp)
+            .fillMaxWidth().height(cardHeight).clip(shape).shimmer().border(1.dp, Nf.Line, shape)
+    )
 }
 
 @Composable

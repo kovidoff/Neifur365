@@ -140,13 +140,12 @@ fun kindIcon(k: TranslationKind?): ImageVector = when {
 
 fun kindTint(k: TranslationKind?): Color = when {
     k == TranslationKind.Raw -> Nf.Mint
-    k?.isSubs == true -> Nf.Violet
+    k?.isSubs == true -> Nf.Purple
     else -> Nf.Pink
 }
 
 private val PanelBg = Color(0xF5121219)
 internal val PanelWidth = 420.dp
-private val RowOn = Nf.Violet.copy(alpha = 0.16f)
 
 /** Effective width of the side panel, shared with PlayerUi so the video shift always matches the card width. */
 internal fun playerPanelWidth(screenWidthDp: Int): androidx.compose.ui.unit.Dp {
@@ -333,9 +332,10 @@ private fun EpisodesTab(episodes: List<Episode>, index: Int, watched: Set<Int>, 
         itemsIndexed(episodes, key = { _, e -> e.id }) { i, e ->
             val now = i == index
             val seen = e.number in watched
+            val rowOn = Nf.Violet.copy(alpha = 0.16f)
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 58.dp).clip(RoundedCornerShape(16.dp))
-                    .background(if (now) RowOn else Color.Transparent).clickable(enabled = !now) { onEpisode(i) }
+                    .background(if (now) rowOn else Color.Transparent).clickable(enabled = !now) { onEpisode(i) }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -393,9 +393,10 @@ private fun SubsTab(player: MpvPlayer, onSelect: (String, Track?) -> Unit, onSub
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(0.8 to "80%", 1.0 to "100%", 1.25 to "125%", 1.5 to "150%").forEachIndexed { i, (v, pct) ->
                             val on = abs(player.subScale - v) < 0.01
+                            val rowOn = Nf.Violet.copy(alpha = 0.16f)
                             Column(
                                 Modifier.weight(1f).height(58.dp).clip(RoundedCornerShape(14.dp))
-                                    .background(if (on) RowOn else Color(0x0FFFFFFF))
+                                    .background(if (on) rowOn else Color(0x0FFFFFFF))
                                     .border(1.dp, if (on) Nf.Violet.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(14.dp))
                                     .clickable { onSubScale(v) },
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -497,9 +498,10 @@ fun QuickMenuHost(
                         ) {
                             listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0).forEach { v ->
                                 val on = abs(player.speed - v) < 0.01
+                                val rowOn = Nf.Violet.copy(alpha = 0.16f)
                                 Box(
                                     Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp))
-                                        .background(if (on) RowOn else Color(0x0FFFFFFF))
+                                        .background(if (on) rowOn else Color(0x0FFFFFFF))
                                         .border(1.dp, if (on) Nf.Violet.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(12.dp))
                                         .clickable { player.changeSpeed(v) },
                                     contentAlignment = Alignment.Center,
@@ -517,7 +519,7 @@ fun QuickMenuHost(
                             AnimatedVisibility(sleep != SleepTimer.Off) {
                                 Row(
                                     Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(14.dp))
-                                        .background(RowOn).border(1.dp, Nf.Violet.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                        .background(Nf.Violet.copy(alpha = 0.16f)).border(1.dp, Nf.Violet.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
                                         .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -561,7 +563,7 @@ fun QuickMenuHost(
                             val endOn = sleep == SleepTimer.EndOfEpisode
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                    .background(if (endOn) RowOn else Color(0x0AFFFFFF))
+                                    .background(if (endOn) Nf.Violet.copy(alpha = 0.16f) else Color(0x0AFFFFFF))
                                     .border(1.dp, if (endOn) Nf.Violet.copy(alpha = 0.45f) else Color.Transparent, RoundedCornerShape(14.dp))
                                     .pressable(0.97f) { if (endOn) onSleepOff() else onSleepEnd(); onClose() }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -589,7 +591,7 @@ private fun MenuTitle(text: String) =
 
 @Composable
 private fun MenuRow(title: String, hint: String, selected: Boolean, onClick: () -> Unit) {
-    val bg by animateColorAsState(if (selected) RowOn else Color.Transparent, label = "mr")
+    val bg by animateColorAsState(if (selected) Nf.Violet.copy(alpha = 0.16f) else Color.Transparent, label = "mr")
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(bg).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -621,7 +623,7 @@ private fun TrackRow(t: Track, onClick: () -> Unit) {
 
 @Composable
 private fun OptionRow(selected: Boolean, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
-    val bg by animateColorAsState(if (selected) RowOn else Color.Transparent, tween(220), label = "row")
+    val bg by animateColorAsState(if (selected) Nf.Violet.copy(alpha = 0.16f) else Color.Transparent, tween(220), label = "row")
     Row(
         Modifier.fillMaxWidth().heightIn(min = 58.dp).clip(RoundedCornerShape(16.dp)).background(bg).clickable(onClick = onClick)
             .padding(start = 14.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),

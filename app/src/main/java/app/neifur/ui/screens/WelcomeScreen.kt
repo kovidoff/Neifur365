@@ -231,9 +231,11 @@ private fun PosterDeck(items: List<Series>, offline: Boolean) {
         val cardW = (maxHeight * 0.66f * 0.7f).coerceAtMost(maxWidth * 0.56f)
         val cardH = cardW / 0.7f
         // One soft light behind the deck, painted rather than cast: it stays put while the pages slide.
+        val glowPrimary = Nf.Violet
+        val glowSecondary = Nf.AccentEnd
         Box(
             Modifier.size(cardW * 2.1f, cardH * 1.5f).drawBehind {
-                drawOval(Brush.radialGradient(listOf(Nf.Violet.copy(alpha = 0.34f), Nf.Pink.copy(alpha = 0.10f), Color.Transparent)))
+                drawOval(Brush.radialGradient(listOf(glowPrimary.copy(alpha = 0.34f), glowSecondary.copy(alpha = 0.10f), Color.Transparent)))
             }
         )
         // Until the covers arrive (a mirror is being picked on the very first start): the same fan, empty.
@@ -275,7 +277,7 @@ private fun GhostDeck(offline: Boolean, wave: State<Float>, cardModifier: Modifi
                     }
                     .background(Brush.verticalGradient(listOf(Nf.SurfaceHi, Nf.Surface)))
                     .then(if (k == 0) Modifier.shimmer() else Modifier)
-                    .drawBehind { if (k > 0) drawRect(Nf.Ink.copy(alpha = 0.22f * k)) }
+                    .let { mod -> val shadeInk = Nf.Ink; mod.drawBehind { if (k > 0) drawRect(shadeInk.copy(alpha = 0.22f * k)) } }
                     .border(1.dp, Color(0x1FFFFFFF), shape),
             ) {
                 if (k == 0) Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
@@ -322,9 +324,10 @@ private fun DeckCard(a: Series, k: Int, t: Animatable<Float, *>, wave: State<Flo
     ) {
         PosterImage(a.posterUrl, Modifier.fillMaxSize())
         // Cards further back sit in shade; the top one is clear.
+        val shadeInk = Nf.Ink
         Box(Modifier.fillMaxSize().drawBehind {
             val pos = (k - t.value).coerceAtLeast(0f)
-            drawRect(Nf.Ink.copy(alpha = (pos * 0.28f).coerceAtMost(0.6f)))
+            drawRect(shadeInk.copy(alpha = (pos * 0.28f).coerceAtMost(0.6f)))
         })
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xD908080C))))
         Column(
@@ -344,7 +347,7 @@ private data class KindOption(val key: String, val icon: ImageVector, val tint: 
 
 private val kindOptions = listOf(
     KindOption("VoiceRu", Icons.Rounded.Mic, Nf.Pink, "В озвучке", "Русские голоса от десятков студий"),
-    KindOption("SubRu", Icons.Rounded.ClosedCaption, Nf.Violet, "С субтитрами", "Японская речь и русский перевод внизу"),
+    KindOption("SubRu", Icons.Rounded.ClosedCaption, Nf.Purple, "С субтитрами", "Японская речь и русский перевод внизу"),
     KindOption("Raw", Icons.Rounded.Translate, Nf.Mint, "В оригинале", "Только японский звук, без перевода"),
 )
 
@@ -397,7 +400,7 @@ private fun KindCard(o: KindOption, selected: Boolean, onClick: () -> Unit) {
 
 /** What a chip in the drifting cloud stands for: the way of watching it belongs to, or none (picture quality). */
 private enum class ChipKind(val key: String?, val tint: Color) {
-    Voice("VoiceRu", Nf.Pink), Sub("SubRu", Nf.Violet), Raw("Raw", Nf.Mint), Plain(null, Nf.TextDim)
+    Voice("VoiceRu", Nf.Pink), Sub("SubRu", Nf.Purple), Raw("Raw", Nf.Mint), Plain(null, Nf.DefaultTextDim)
 }
 
 /**
@@ -557,7 +560,7 @@ fun Wordmark(modifier: Modifier = Modifier, big: Boolean = false) {
         Text(
             "365", style = Type.Hero.copy(fontSize = if (big) 24.sp else 12.sp, lineHeight = if (big) 28.sp else 15.sp), color = Nf.Ink,
             modifier = Modifier.padding(start = if (big) 10.dp else 6.dp).clip(RoundedCornerShape(if (big) 12.dp else 7.dp))
-                .background(Brush.linearGradient(listOf(Nf.Violet, Nf.Pink)))
+                .background(Brush.linearGradient(listOf(Nf.Violet, Nf.AccentEnd)))
                 .padding(horizontal = if (big) 10.dp else 6.dp, vertical = if (big) 3.dp else 1.dp),
         )
     }
@@ -595,13 +598,15 @@ private fun Dots(pager: PagerState, modifier: Modifier) {
 private fun Aurora(progress: Float) {
     val t = rememberInfiniteTransition(label = "aurora")
     val drift by t.animateFloat(0f, 1f, infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Reverse), label = "d")
+    val glowPrimary = Nf.Violet
+    val glowSecondary = Nf.AccentEnd
     Box(
         Modifier.fillMaxSize().drawBehind {
             val k = progress / (PAGES - 1)
             val a = Offset(size.width * (0.15f + 0.7f * k + 0.08f * drift), size.height * (0.22f + 0.1f * drift))
             val b = Offset(size.width * (0.9f - 0.75f * k), size.height * (0.62f - 0.08f * drift))
-            drawCircle(Brush.radialGradient(listOf(Nf.Violet.copy(alpha = 0.30f), Color.Transparent), a, size.width * 0.85f), size.width * 0.85f, a)
-            drawCircle(Brush.radialGradient(listOf(Nf.Pink.copy(alpha = 0.16f), Color.Transparent), b, size.width * 0.75f), size.width * 0.75f, b)
+            drawCircle(Brush.radialGradient(listOf(glowPrimary.copy(alpha = 0.30f), Color.Transparent), a, size.width * 0.85f), size.width * 0.85f, a)
+            drawCircle(Brush.radialGradient(listOf(glowSecondary.copy(alpha = 0.16f), Color.Transparent), b, size.width * 0.75f), size.width * 0.75f, b)
         }
     )
 }

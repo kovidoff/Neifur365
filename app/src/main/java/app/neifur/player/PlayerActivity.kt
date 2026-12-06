@@ -30,6 +30,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.neifur.AnimeStub
 import app.neifur.PlaySession
@@ -332,7 +333,8 @@ class PlayerActivity : ComponentActivity() {
         }
 
         setContent {
-            NeifurTheme {
+            val appearance by container.appearanceState.collectAsStateWithLifecycle()
+            NeifurTheme(appearance) {
                 val curSession = sessionState ?: return@NeifurTheme
                 PlayerScreen(
                     player = player, session = curSession, index = index, resolving = resolving, reconnecting = reconnecting,

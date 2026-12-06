@@ -238,7 +238,7 @@ fun LibraryScreen(
     val wideSpan = layout.wideSpan
     val padH = layout.horizontalPadding
     val showTools = signedIn && lists.loaded && (lists.count(vm.status) > 0 || vm.query.isNotBlank() || vm.sort != ListSort.Default)
-    val wide = vm.status != ListStatus.Planned && vm.status != ListStatus.Completed
+    val wide = isLibraryWide(vm.status, LocalAppearance.current.libraryLayout)
 
     val gridState = rememberLazyGridState()
     LaunchedEffect(scrollTopSignal) { if (scrollTopSignal > 0) gridState.animateScrollToItem(0) }
@@ -779,15 +779,17 @@ private fun GridCard(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onE
                 Modifier.fillMaxSize(),
             )
             val mine = t.entry.score
-            if (t.status == ListStatus.Completed && mine != null) Row(
-                Modifier.align(Alignment.TopStart).padding(7.dp).clip(RoundedCornerShape(9.dp)).background(Nf.ScrimBadge)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Star, null, tint = Nf.Amber, modifier = Modifier.size(11.dp))
-                Spacer(Modifier.width(3.dp))
-                Text("$mine", style = Type.Caption, color = Nf.Amber)
-            } else ScoreBadge(t.series?.score, Modifier.align(Alignment.TopStart).padding(7.dp))
+            if (LocalAppearance.current.showPosterScore) {
+                if (t.status == ListStatus.Completed && mine != null) Row(
+                    Modifier.align(Alignment.TopStart).padding(7.dp).clip(RoundedCornerShape(9.dp)).background(Nf.ScrimBadge)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Star, null, tint = Nf.Amber, modifier = Modifier.size(11.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("$mine", style = Type.Caption, color = Nf.Amber)
+                } else ScoreBadge(t.series?.score, Modifier.align(Alignment.TopStart).padding(7.dp))
+            }
             if (t.airing) Text(
                 "Онгоинг", style = Type.Caption.copy(fontSize = 10.sp), color = Nf.Ink,
                 modifier = Modifier.align(Alignment.BottomStart).padding(7.dp).clip(RoundedCornerShape(7.dp)).background(Nf.Mint).padding(horizontal = 6.dp, vertical = 2.dp),

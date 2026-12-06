@@ -116,13 +116,14 @@ fun kindIcon(k: TranslationKind): ImageVector = when {
 /** The episodes a studio has, one mark per episode (a solid bar when there are too many to tell apart). */
 @Composable
 fun CoverageBar(studio: Studio, episodes: List<Episode>, accent: Color, modifier: Modifier = Modifier, height: Dp = 6.dp) {
+    val lineColor = Nf.Line
     Canvas(modifier.fillMaxWidth().height(height)) {
         val n = episodes.size
         if (n == 0) return@Canvas
         val r = CornerRadius(size.height / 2)
         if (n > 60) {
             val share = episodes.count { studio.has(it.id) } / n.toFloat()
-            drawRoundRect(Nf.Line, cornerRadius = r)
+            drawRoundRect(lineColor, cornerRadius = r)
             drawRoundRect(accent, size = Size(size.width * share, size.height), cornerRadius = r)
             return@Canvas
         }
@@ -130,7 +131,7 @@ fun CoverageBar(studio: Studio, episodes: List<Episode>, accent: Color, modifier
         val w = (size.width - gap * (n - 1)) / n
         episodes.forEachIndexed { i, e ->
             drawRoundRect(
-                if (studio.has(e.id)) accent else Nf.Line,
+                if (studio.has(e.id)) accent else lineColor,
                 topLeft = Offset(i * (w + gap), 0f), size = Size(w, size.height), cornerRadius = r,
             )
         }

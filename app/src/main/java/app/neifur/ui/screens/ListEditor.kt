@@ -70,11 +70,11 @@ import kotlinx.coroutines.delay
 /** One colour per list, used on chips, bookmarks and the editor. */
 fun statusColor(s: ListStatus?): Color = when (s) {
     ListStatus.Watching -> Nf.Mint
-    ListStatus.Planned -> Nf.Violet
+    ListStatus.Planned -> Nf.Purple
     ListStatus.Completed -> Color(0xFF6FB7FF)
     ListStatus.OnHold -> Nf.Amber
     ListStatus.Dropped -> Nf.Red
-    null -> Nf.TextMute
+    null -> Nf.DefaultTextMute
 }
 
 fun statusIcon(s: ListStatus?): ImageVector = when (s) {

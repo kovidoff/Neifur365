@@ -1195,7 +1195,6 @@ private fun Chip(icon: ImageVector, text: String, highlight: Boolean = false, on
 }
 
 private val OpPlayed = Color(0xFF6A4FD0)         // a deeper violet: "this stretch is the opening/ending"
-private val OpAhead = Nf.Violet.copy(alpha = 0.32f)
 
 /** Russian label for a chapter, or null when the name carries no meaning ("Episode", "Chapter 3"). */
 internal fun chapterLabel(c: Chapter): String? = when (c.kind) {
@@ -1230,6 +1229,8 @@ private fun SeekBar(
     val dur by rememberUpdatedState(duration)
     val chaptersNow by rememberUpdatedState(chapters)
     var lastSegment by remember { mutableIntStateOf(-1) }
+    val activeAccent = Nf.Violet
+    val opAhead = activeAccent.copy(alpha = 0.32f)
 
     // Precompute normalized chapter split fractions and kinds once per episode instead of allocating lists on every Canvas frame.
     val chapterSplits = remember(chapters, duration) {
@@ -1296,11 +1297,11 @@ private fun SeekBar(
                 val h = base + if (active) 2.dp.toPx() else 0f
                 val y = (size.height - h) / 2
                 val r = CornerRadius(h / 2)
-                drawRoundRect(if (special) OpAhead else Color(0x40FFFFFF), Offset(x0, y), Size(x1 - x0, h), r)
+                drawRoundRect(if (special) opAhead else Color(0x40FFFFFF), Offset(x0, y), Size(x1 - x0, h), r)
                 val b = minOf(bx, x1)
                 if (b > x0 && !special) drawRoundRect(Color(0x59FFFFFF), Offset(x0, y), Size(b - x0, h), r)
                 val p = minOf(px, x1)
-                if (p > x0) drawRoundRect(if (special) OpPlayed else Nf.Violet, Offset(x0, y), Size(p - x0, h), r)
+                if (p > x0) drawRoundRect(if (special) OpPlayed else activeAccent, Offset(x0, y), Size(p - x0, h), r)
             }
             drawCircle(Color.White, (7 + 4 * grow).dp.toPx(), Offset(px, size.height / 2))
         }

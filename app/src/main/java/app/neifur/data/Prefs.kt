@@ -8,6 +8,15 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.neifur.core.AppJson
+import app.neifur.ui.AccentPreset
+import app.neifur.ui.AppearanceSettings
+import app.neifur.ui.GridDensity
+import app.neifur.ui.HomeHeroStyle
+import app.neifur.ui.LibraryLayout
+import app.neifur.ui.NavBarStyle
+import app.neifur.ui.ThemeSurface
+import app.neifur.ui.decodeAppearance
+import app.neifur.ui.encodeAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -76,6 +85,14 @@ data class SettingsBackup(
     val alertsMyStudio: Boolean = false,
     val alertsPlanned: Boolean = false,
     val favorites: List<SavedAnime> = emptyList(),
+    val themeSurface: String = ThemeSurface.Midnight.key,
+    val accentPreset: String = AccentPreset.Violet.key,
+    val dynamicDetailAccent: Boolean = true,
+    val homeHeroStyle: String = HomeHeroStyle.Poster.key,
+    val navBarStyle: String = NavBarStyle.Floating.key,
+    val gridDensity: String = GridDensity.Standard.key,
+    val libraryLayout: String = LibraryLayout.Auto.key,
+    val showPosterScore: Boolean = true,
 )
 
 data class BackupImportSummary(val studios: Int, val picks: Int, val favorites: Int)
@@ -132,6 +149,7 @@ class Prefs(private val context: Context) {
     private val KEY_NORMALIZE_AUDIO = stringPreferencesKey("normalize_audio")
     private val KEY_WIFI_ONLY_DL = stringPreferencesKey("wifi_only_dl")
     private val KEY_PENDING_WATCHED = stringPreferencesKey("pending_watched")
+    private val KEY_APPEARANCE = stringPreferencesKey("appearance")
 
     /** What belongs to one Anime 365 account rather than to the phone: put aside when another account signs in. */
     private val accountKeys = listOf(KEY_HISTORY, KEY_PICKS, KEY_ALERTS_SEEN, KEY_ALERTS_CHECKED, KEY_CHANNEL_CHECKED, KEY_PENDING_WATCHED)
@@ -471,6 +489,7 @@ class Prefs(private val context: Context) {
             l.substringBefore('\t') to l.substringAfter('\t')
         }
         val favs = d[KEY_FAVORITES]?.let { runCatching { AppJson.decodeFromString(favSer, it) }.getOrNull() } ?: emptyList()
+        val appearance = decodeAppearance(d[KEY_APPEARANCE])
         val backup = SettingsBackup(
             exportedAt = System.currentTimeMillis(),
             preferredKind = d[KEY_KIND] ?: "VoiceRu",
@@ -494,6 +513,14 @@ class Prefs(private val context: Context) {
             alertsMyStudio = d[KEY_ALERTS_MODE] == "studio",
             alertsPlanned = d[KEY_ALERTS_PLANNED] == "1",
             favorites = favs,
+            themeSurface = appearance.surface.key,
+            accentPreset = appearance.accent.key,
+            dynamicDetailAccent = appearance.dynamicDetailAccent,
+            homeHeroStyle = appearance.homeHero.key,
+            navBarStyle = appearance.navBar.key,
+            gridDensity = appearance.gridDensity.key,
+            libraryLayout = appearance.libraryLayout.key,
+            showPosterScore = appearance.showPosterScore,
         )
         return encodeSettingsBackup(backup)
     }
@@ -538,6 +565,18 @@ class Prefs(private val context: Context) {
                 val merged = (b.favorites + cur).distinctBy { it.id }
                 p[KEY_FAVORITES] = AppJson.encodeToString(favSer, merged)
             }
+            p[KEY_APPEARANCE] = encodeAppearance(
+                AppearanceSettings(
+                    surface = ThemeSurface.of(b.themeSurface),
+                    accent = AccentPreset.of(b.accentPreset),
+                    dynamicDetailAccent = b.dynamicDetailAccent,
+                    homeHero = HomeHeroStyle.of(b.homeHeroStyle),
+                    navBar = NavBarStyle.of(b.navBarStyle),
+                    gridDensity = GridDensity.of(b.gridDensity),
+                    libraryLayout = LibraryLayout.of(b.libraryLayout),
+                    showPosterScore = b.showPosterScore,
+                )
+            )
         }
         return BackupImportSummary(b.favouriteStudios.size, b.translationPicks.size, b.favorites.size)
     }
@@ -577,6 +616,20 @@ class Prefs(private val context: Context) {
     }
 
     suspend fun clearRecentSearches() = context.store.edit { it.remove(KEY_RECENT_SEARCHES) }
+
+    // --- appearance customization --------------------------------------------------------------------
+    val appearance: Flow<AppearanceSettings> = context.store.data
+        .map { decodeAppearance(it[KEY_APPEARANCE]) }
+        .distinctUntilChanged()
+
+    suspend fun setAppearance(settings: AppearanceSettings) = context.store.edit {
+        it[KEY_APPEARANCE] = encodeAppearance(settings)
+    }
+
+    suspend fun updateAppearance(transform: (AppearanceSettings) -> AppearanceSettings) = context.store.edit { p ->
+        val next = transform(decodeAppearance(p[KEY_APPEARANCE]))
+        p[KEY_APPEARANCE] = encodeAppearance(next)
+    }
 }
 
 /** Normalises [raw] and puts it at the front of [current], dropping duplicates (case-insensitively) and excess items. */

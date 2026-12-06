@@ -39,6 +39,7 @@ import app.neifur.data.a365.Episode
 import app.neifur.data.a365.Series
 import app.neifur.downloads.DownloadManager
 import app.neifur.data.shikimori.ShikimoriApi
+import app.neifur.ui.AppearanceSettings
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -155,6 +156,8 @@ class Container(app: Application) {
         .stateIn(scope, SharingStarted.Eagerly, true)
     val preferredKindState: StateFlow<String> = prefs.preferredKind
         .stateIn(scope, SharingStarted.Eagerly, "VoiceRu")
+    val appearanceState: StateFlow<AppearanceSettings> = prefs.appearance
+        .stateIn(scope, SharingStarted.Eagerly, AppearanceSettings())
 
     val downloads = DownloadManager(app, a365, prefs, http, scope, networkKey)
     val channels = ChannelPilot(a365, prefs, account, scope) {

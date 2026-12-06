@@ -291,10 +291,10 @@ fun AlertsSettings(signedIn: Boolean) {
 
 @Composable
 private fun RowScope.ModeTile(icon: ImageVector, title: String, caption: String, selected: Boolean, tint: Color, onClick: () -> Unit) {
-    val bgOn = remember(tint) { tint.copy(alpha = 0.13f).compositeOver(Nf.Surface) }
-    val bgOff = remember { Nf.Ink.compositeOver(Nf.Surface) }
-    val brOn = remember(tint) { tint.copy(alpha = 0.55f).compositeOver(Nf.Surface) }
-    val brOff = remember { Nf.Line.compositeOver(Nf.Surface) }
+    val bgOn = tint.copy(alpha = 0.13f).compositeOver(Nf.Surface)
+    val bgOff = Nf.Ink.compositeOver(Nf.Surface)
+    val brOn = tint.copy(alpha = 0.55f).compositeOver(Nf.Surface)
+    val brOff = Nf.Line.compositeOver(Nf.Surface)
     val bg by animateColorAsState(if (selected) bgOn else bgOff, NfMotion.colorSpec(), label = "mt")
     val br by animateColorAsState(if (selected) brOn else brOff, NfMotion.colorSpec(), label = "mtb")
     Column(

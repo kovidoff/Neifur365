@@ -154,13 +154,15 @@ fun Modifier.pressable(
 /** Loading placeholder synced to the global shimmer phase and scaled to container width. */
 fun Modifier.shimmer(): Modifier = composed {
     val phase = LocalShimmerPhase.current
+    val surface = Nf.Surface
+    val surfaceHi = Nf.SurfaceHi
     drawBehind {
         val p = phase.value
         val band = (size.width * 0.75f).coerceAtLeast(160f)
         val startX = -band + (size.width + 2f * band) * p
         drawRect(
             Brush.linearGradient(
-                listOf(Nf.Surface, Nf.SurfaceHi, Nf.Surface),
+                listOf(surface, surfaceHi, surface),
                 start = Offset(startX, 0f),
                 end = Offset(startX + band, size.height.coerceAtLeast(1f) * 0.35f),
             )
@@ -214,7 +216,9 @@ fun PosterCard(
         // covered by it and popping back in when the transition ends.
         Box(Modifier.sharedPoster("poster/$origin/${stub.id}").fillMaxWidth().aspectRatio(0.7f).clip(PosterShape)) {
             PosterImage(stub.poster, Modifier.fillMaxSize())
-            ScoreBadge(stub.score, Modifier.align(Alignment.TopStart).padding(7.dp))
+            if (LocalAppearance.current.showPosterScore) {
+                ScoreBadge(stub.score, Modifier.align(Alignment.TopStart).padding(7.dp))
+            }
             if (listStatus != null) ListMark(listStatus, Modifier.align(Alignment.TopEnd).padding(7.dp))
         }
         Spacer(Modifier.height(9.dp))
@@ -307,11 +311,17 @@ fun EmptyState(
     }
 }
 
-private val BOTTOM_BAR_CLEARANCE = 84.dp
+private val FLOATING_BAR_CLEARANCE = 84.dp
+private val CLASSIC_BAR_CLEARANCE = 64.dp
 
 @Composable
-fun bottomBarContentPadding(extra: Dp = 16.dp): Dp =
-    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + BOTTOM_BAR_CLEARANCE + extra
+fun bottomBarContentPadding(extra: Dp = 16.dp): Dp {
+    val barHeight = when (LocalAppearance.current.navBar) {
+        NavBarStyle.Floating -> FLOATING_BAR_CLEARANCE
+        NavBarStyle.Classic -> CLASSIC_BAR_CLEARANCE
+    }
+    return WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + barHeight + extra
+}
 
 @Composable
 fun navBarBottomPadding(extra: Dp = 24.dp): Dp =
