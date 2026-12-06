@@ -516,7 +516,7 @@ private fun AccountPage(vm: SignInVm, visible: Boolean, belowPx: Int) {
         ) {
             Box(
                 Modifier.padding(start = 4.dp, bottom = 16.dp).size(54.dp).clip(RoundedCornerShape(18.dp))
-                    .background(Brush.linearGradient(listOf(Nf.Violet, Nf.Pink))),
+                    .background(Brush.linearGradient(listOf(Nf.Violet, Nf.AccentEnd))),
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Rounded.Person, null, tint = Nf.Ink, modifier = Modifier.size(28.dp)) }
             Text("Аккаунт Anime 365", style = Type.Hero, color = Nf.Text, modifier = Modifier.padding(horizontal = 4.dp))

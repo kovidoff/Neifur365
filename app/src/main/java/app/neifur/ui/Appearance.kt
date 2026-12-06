@@ -82,6 +82,17 @@ enum class LibraryLayout(val key: String, val title: String) {
     }
 }
 
+enum class PosterCorners(val key: String, val title: String, val radiusDp: Int) {
+    Soft("soft", "Мягкие", 18),
+    Medium("medium", "Средние", 12),
+    Sharp("sharp", "Строгие", 6),
+    ;
+
+    companion object {
+        fun of(key: String?): PosterCorners = entries.firstOrNull { it.key == key } ?: Soft
+    }
+}
+
 @Immutable
 data class AppearanceSettings(
     val surface: ThemeSurface = ThemeSurface.Midnight,
@@ -91,6 +102,7 @@ data class AppearanceSettings(
     val navBar: NavBarStyle = NavBarStyle.Floating,
     val gridDensity: GridDensity = GridDensity.Standard,
     val libraryLayout: LibraryLayout = LibraryLayout.Auto,
+    val posterCorners: PosterCorners = PosterCorners.Soft,
     val showPosterScore: Boolean = true,
 )
 
@@ -103,6 +115,7 @@ internal data class AppearanceRecord(
     val navBar: String = NavBarStyle.Floating.key,
     val gridDensity: String = GridDensity.Standard.key,
     val libraryLayout: String = LibraryLayout.Auto.key,
+    val posterCorners: String = PosterCorners.Soft.key,
     val showPosterScore: Boolean = true,
 ) {
     fun toSettings() = AppearanceSettings(
@@ -113,6 +126,7 @@ internal data class AppearanceRecord(
         navBar = NavBarStyle.of(navBar),
         gridDensity = GridDensity.of(gridDensity),
         libraryLayout = LibraryLayout.of(libraryLayout),
+        posterCorners = PosterCorners.of(posterCorners),
         showPosterScore = showPosterScore,
     )
 }
@@ -125,6 +139,7 @@ internal fun AppearanceSettings.toRecord() = AppearanceRecord(
     navBar = navBar.key,
     gridDensity = gridDensity.key,
     libraryLayout = libraryLayout.key,
+    posterCorners = posterCorners.key,
     showPosterScore = showPosterScore,
 )
 

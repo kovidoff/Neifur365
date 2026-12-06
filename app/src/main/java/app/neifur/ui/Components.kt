@@ -73,11 +73,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -86,6 +92,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.coroutines.delay
 import app.neifur.AnimeStub
 import app.neifur.core.normalizePosterDiskKey
 import app.neifur.data.a365.ListStatus
@@ -101,20 +116,21 @@ import java.util.Locale
 val LocalSharedScope = compositionLocalOf<SharedTransitionScope?> { null }
 val LocalNavAnimScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
-val PosterShape = RoundedCornerShape(18.dp)
+val PosterShape: Shape @Composable get() = RoundedCornerShape(LocalAppearance.current.posterCorners.radiusDp.dp)
 
 val FluidEasing = NfMotion.EaseFluid
 
 /** Shared-element hook for posters; a no-op outside a navigation transition. */
 @Composable
-fun Modifier.sharedPoster(key: String, shape: Shape = PosterShape): Modifier {
+fun Modifier.sharedPoster(key: String, shape: Shape? = null): Modifier {
+    val resolvedShape = shape ?: PosterShape
     val shared = LocalSharedScope.current ?: return this
     val anim = LocalNavAnimScope.current ?: return this
     return with(shared) {
         this@sharedPoster.sharedElement(
             rememberSharedContentState(key), anim,
             boundsTransform = { _, _ -> tween(320, easing = NfMotion.EaseEmphasized) },
-            clipInOverlayDuringTransition = OverlayClip(shape),
+            clipInOverlayDuringTransition = OverlayClip(resolvedShape),
         )
     }
 }
@@ -440,6 +456,143 @@ fun NfDialog(
                 }
             }
         }
+    }
+}
+
+internal fun pullRefreshProgress(distanceFraction: Float, deadzone: Float = 0.18f): Float =
+    ((distanceFraction - deadzone) / (1f - deadzone)).coerceIn(0f, 1f)
+
+/**
+ * Pull-to-refresh wrapper tailored for Neifur 365:
+ * - Absorbs downward leftover scroll above the list so Android's top StretchOverscroll never jitters on light pulls,
+ *   while leaving bottom rubber-band overscroll completely intact.
+ * - Positions the floating spinner cleanly under screen headers via [indicatorTopPadding].
+ * - Enforces a brief minimum spin so refreshes always animate smoothly instead of snapping back frozen.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NfPullToRefreshBox(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    indicatorTopPadding: Dp = 8.dp,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val state = rememberPullToRefreshState()
+    val haptics = rememberNfHaptics()
+    val density = LocalDensity.current
+    var triggeredAt by remember { mutableLongStateOf(0L) }
+    var latched by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isRefreshing) {
+        if (isRefreshing) {
+            latched = true
+        } else if (latched) {
+            val elapsed = System.currentTimeMillis() - triggeredAt
+            if (elapsed < 550L) delay(550L - elapsed)
+            latched = false
+        }
+    }
+
+    LaunchedEffect(latched, isRefreshing) {
+        if (latched && !isRefreshing) {
+            delay(1200L)
+            latched = false
+        }
+    }
+
+    val visualRefreshing = isRefreshing || latched
+    val raw = state.distanceFraction
+    var armedHaptic by remember { mutableStateOf(false) }
+    LaunchedEffect(raw, visualRefreshing) {
+        if (visualRefreshing) {
+            armedHaptic = false
+        } else if (raw >= 1f && !armedHaptic) {
+            armedHaptic = true
+            haptics.tick()
+        } else if (raw < 0.85f) {
+            armedHaptic = false
+        }
+    }
+
+    val topOverscrollGuard = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                if (available.y > 0f) Offset(0f, available.y) else Offset.Zero
+        }
+    }
+
+    Box(modifier.nestedScroll(topOverscrollGuard)) {
+        PullToRefreshBox(
+            isRefreshing = visualRefreshing,
+            onRefresh = {
+                triggeredAt = System.currentTimeMillis()
+                latched = true
+                onRefresh()
+            },
+            state = state,
+            modifier = Modifier.fillMaxSize(),
+            indicator = {
+                val pullProgress = pullRefreshProgress(raw)
+                val visible = visualRefreshing || pullProgress > 0.01f
+                if (visible) {
+                    val scale = if (visualRefreshing) 1f else 0.72f + 0.28f * pullProgress
+                    val alpha = if (visualRefreshing) 1f else pullProgress
+                    val shiftPx = if (visualRefreshing) 0f else with(density) { (-16.dp * (1f - pullProgress)).toPx() }
+                    val accent = Nf.Violet
+                    val ready = visualRefreshing || raw >= 1f
+                    Box(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = indicatorTopPadding)
+                            .size(42.dp)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                this.alpha = alpha
+                                translationY = shiftPx
+                            }
+                            .shadow(12.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                            .clip(CircleShape)
+                            .background(Nf.SurfaceHi)
+                            .border(
+                                1.dp,
+                                if (ready) accent.copy(alpha = 0.55f) else Nf.Line,
+                                CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (visualRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = accent,
+                                trackColor = accent.copy(alpha = 0.18f),
+                                strokeWidth = 2.4.dp,
+                            )
+                        } else {
+                            Canvas(Modifier.size(30.dp)) {
+                                drawArc(
+                                    color = accent,
+                                    startAngle = -90f,
+                                    sweepAngle = 300f * pullProgress,
+                                    useCenter = false,
+                                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
+                                )
+                            }
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = "Обновление",
+                                tint = if (raw >= 1f) accent else Nf.TextDim,
+                                modifier = Modifier
+                                    .size(19.dp)
+                                    .graphicsLayer { rotationZ = pullProgress * 220f },
+                            )
+                        }
+                    }
+                }
+            },
+            content = content,
+        )
     }
 }
 

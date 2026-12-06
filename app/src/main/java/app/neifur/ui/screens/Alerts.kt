@@ -161,7 +161,7 @@ fun AlertsSettings(signedIn: Boolean) {
             .border(1.dp, Color(0x0DFFFFFF), RoundedCornerShape(24.dp)).padding(18.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val tint by animateColorAsState(if (active) Nf.Mint else Nf.TextMute, label = "bell")
+            val tint by animateColorAsState(if (active) Nf.Violet else Nf.TextMute, label = "bell")
             Box(
                 Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(tint.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
@@ -217,8 +217,8 @@ fun AlertsSettings(signedIn: Boolean) {
                 Text("Когда сообщать", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Text)
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModeTile(Icons.Rounded.Bolt, "Сразу", "как серия появится на сайте", !myStudio, Nf.Mint) { scope.launch { c.prefs.setAlertsMyStudio(false) } }
-                    ModeTile(Icons.Rounded.Mic, "В моём переводе", "когда её выложит ваша студия", myStudio, Nf.Pink) { scope.launch { c.prefs.setAlertsMyStudio(true) } }
+                    ModeTile(Icons.Rounded.Bolt, "Сразу", "как серия появится на сайте", !myStudio, Nf.Violet) { scope.launch { c.prefs.setAlertsMyStudio(false) } }
+                    ModeTile(Icons.Rounded.Mic, "В моём переводе", "когда её выложит ваша студия", myStudio, Nf.Violet) { scope.launch { c.prefs.setAlertsMyStudio(true) } }
                 }
 
                 Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(1.dp).background(Nf.Line.copy(alpha = 0.6f)))
@@ -261,12 +261,12 @@ fun AlertsSettings(signedIn: Boolean) {
                             checked > 0 -> "Проверяем примерно раз в час · последний раз ${timeOf(checked)}"
                             else -> "Проверяем примерно раз в час"
                         },
-                        style = Type.Caption, color = if (checking) Nf.Mint else Nf.TextMute, modifier = Modifier.weight(1f),
+                        style = Type.Caption, color = if (checking) Nf.Violet else Nf.TextMute, modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
                     // Debug builds: a long press pretends the newest episodes are new, to see the notifications.
                     Row(
-                        Modifier.clip(CircleShape).background(Nf.Ink).border(1.dp, if (checking) Nf.Mint.copy(alpha = 0.5f) else Nf.Line, CircleShape)
+                        Modifier.clip(CircleShape).background(Nf.Ink).border(1.dp, if (checking) Nf.Violet.copy(alpha = 0.5f) else Nf.Line, CircleShape)
                             .pressable(
                                 scale = 0.94f,
                                 onLongClick = if (BuildConfig.DEBUG) ({ EpisodeAlerts.checkNow(ctx, demo = true) }) else null,
@@ -277,11 +277,11 @@ fun AlertsSettings(signedIn: Boolean) {
                     ) {
                         Icon(
                             Icons.Rounded.Refresh, null,
-                            tint = if (checking) Nf.Mint else Nf.TextDim,
+                            tint = if (checking) Nf.Violet else Nf.TextDim,
                             modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = refreshSpin },
                         )
                         Spacer(Modifier.width(5.dp))
-                        Text(if (checking) "Проверяем" else "Проверить", style = Type.Label.copy(fontSize = 12.5.sp), color = if (checking) Nf.Mint else Nf.TextDim)
+                        Text(if (checking) "Проверяем" else "Проверить", style = Type.Label.copy(fontSize = 12.5.sp), color = if (checking) Nf.Violet else Nf.TextDim)
                     }
                 }
             }
@@ -332,14 +332,14 @@ fun AlertsOffer(modifier: Modifier = Modifier) {
     AnimatedVisibility(shown, modifier, enter = fadeIn(), exit = shrinkVertically() + fadeOut()) {
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
-                .background(Brush.linearGradient(listOf(Nf.Mint.copy(alpha = 0.13f), Nf.Surface, Nf.Surface)))
-                .border(1.dp, Nf.Mint.copy(alpha = 0.22f), RoundedCornerShape(22.dp)).padding(16.dp),
+                .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.14f), Nf.Surface, Nf.Surface)))
+                .border(1.dp, Nf.Violet.copy(alpha = 0.24f), RoundedCornerShape(22.dp)).padding(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(Nf.Mint.copy(alpha = 0.16f)),
+                    Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(Nf.Violet.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.NotificationsActive, null, tint = Nf.Mint, modifier = Modifier.size(22.dp)) }
+                ) { Icon(Icons.Rounded.NotificationsActive, null, tint = Nf.Violet, modifier = Modifier.size(22.dp)) }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Сообщать о новых сериях?", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Text)
@@ -351,7 +351,7 @@ fun AlertsOffer(modifier: Modifier = Modifier) {
             }
             Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.clip(CircleShape).background(Nf.Mint).pressable(0.95f) {
+                    Modifier.clip(CircleShape).background(Nf.Violet).pressable(0.95f) {
                         close { toggle(true) }
                     }.padding(horizontal = 18.dp, vertical = 10.dp),
                 ) { Text("Включить", style = Type.Label, color = Nf.Ink) }

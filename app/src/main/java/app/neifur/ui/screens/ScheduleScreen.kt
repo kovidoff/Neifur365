@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -365,9 +364,10 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
             Load.Loading -> Column(Modifier.padding(horizontal = padH), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 repeat(5) { Box(Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(20.dp)).shimmer()) }
             }
-            is Load.Error -> PullToRefreshBox(
+            is Load.Error -> NfPullToRefreshBox(
                 isRefreshing = vm.refreshing,
                 onRefresh = { vm.load(pull = true) },
+                indicatorTopPadding = 8.dp,
                 modifier = Modifier.weight(1f),
             ) {
                 Column(
@@ -379,9 +379,10 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
                 }
             }
             is Load.Ready -> {
-                PullToRefreshBox(
+                NfPullToRefreshBox(
                     isRefreshing = vm.refreshing,
                     onRefresh = { vm.load(pull = true) },
+                    indicatorTopPadding = 8.dp,
                     modifier = Modifier.weight(1f),
                 ) {
                     HorizontalPager(

@@ -189,7 +189,7 @@ fun WatchStatsSheet(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(48.dp).clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.55f), Nf.Pink.copy(alpha = 0.45f))))
+                            .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.55f), Nf.AccentEnd.copy(alpha = 0.45f))))
                             .padding(2.dp),
                         contentAlignment = Alignment.Center,
                     ) {

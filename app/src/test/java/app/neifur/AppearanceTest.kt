@@ -13,6 +13,7 @@ import app.neifur.ui.HOME_HERO_COUNT
 import app.neifur.ui.HomeHeroStyle
 import app.neifur.ui.LibraryLayout
 import app.neifur.ui.NavBarStyle
+import app.neifur.ui.PosterCorners
 import app.neifur.ui.ScreenSize
 import app.neifur.ui.ThemeSurface
 import app.neifur.ui.appearanceSummary
@@ -23,6 +24,7 @@ import app.neifur.ui.homeOngoingRow
 import app.neifur.ui.isLibraryWide
 import app.neifur.ui.layoutFor
 import app.neifur.ui.normalizeDarkAccent
+import app.neifur.ui.pullRefreshProgress
 import app.neifur.ui.resolvePalette
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -109,6 +111,7 @@ class AppearanceTest {
             navBar = NavBarStyle.Classic,
             gridDensity = GridDensity.Large,
             libraryLayout = LibraryLayout.Grid,
+            posterCorners = PosterCorners.Medium,
             showPosterScore = false,
         )
         val encoded = encodeAppearance(custom)
@@ -133,6 +136,7 @@ class AppearanceTest {
             navBarStyle = NavBarStyle.Classic.key,
             gridDensity = GridDensity.Large.key,
             libraryLayout = LibraryLayout.List.key,
+            posterCorners = PosterCorners.Sharp.key,
             showPosterScore = false,
         )
         val decoded = decodeSettingsBackup(encodeSettingsBackup(backup))
@@ -143,6 +147,7 @@ class AppearanceTest {
         assertEquals(backup.navBarStyle, decoded.navBarStyle)
         assertEquals(backup.gridDensity, decoded.gridDensity)
         assertEquals(backup.libraryLayout, decoded.libraryLayout)
+        assertEquals(backup.posterCorners, decoded.posterCorners)
         assertEquals(backup.showPosterScore, decoded.showPosterScore)
 
         // Legacy v1 JSON backup without any appearance keys must decode with defaults
@@ -156,7 +161,18 @@ class AppearanceTest {
         assertEquals(NavBarStyle.Floating.key, legacyDecoded.navBarStyle)
         assertEquals(GridDensity.Standard.key, legacyDecoded.gridDensity)
         assertEquals(LibraryLayout.Auto.key, legacyDecoded.libraryLayout)
+        assertEquals(PosterCorners.Soft.key, legacyDecoded.posterCorners)
         assertTrue(legacyDecoded.showPosterScore)
+    }
+
+    @Test
+    fun pullRefreshDeadzoneSuppressesLightTopTouches() {
+        assertEquals(0f, pullRefreshProgress(0f), 0.001f)
+        assertEquals(0f, pullRefreshProgress(0.10f), 0.001f)
+        assertEquals(0f, pullRefreshProgress(0.18f), 0.001f)
+        assertEquals(0.5f, pullRefreshProgress(0.59f), 0.01f)
+        assertEquals(1f, pullRefreshProgress(1.0f), 0.001f)
+        assertEquals(1f, pullRefreshProgress(1.45f), 0.001f)
     }
 
     @Test

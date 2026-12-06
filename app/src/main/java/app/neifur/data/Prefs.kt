@@ -14,6 +14,7 @@ import app.neifur.ui.GridDensity
 import app.neifur.ui.HomeHeroStyle
 import app.neifur.ui.LibraryLayout
 import app.neifur.ui.NavBarStyle
+import app.neifur.ui.PosterCorners
 import app.neifur.ui.ThemeSurface
 import app.neifur.ui.decodeAppearance
 import app.neifur.ui.encodeAppearance
@@ -92,6 +93,7 @@ data class SettingsBackup(
     val navBarStyle: String = NavBarStyle.Floating.key,
     val gridDensity: String = GridDensity.Standard.key,
     val libraryLayout: String = LibraryLayout.Auto.key,
+    val posterCorners: String = PosterCorners.Soft.key,
     val showPosterScore: Boolean = true,
 )
 
@@ -520,6 +522,7 @@ class Prefs(private val context: Context) {
             navBarStyle = appearance.navBar.key,
             gridDensity = appearance.gridDensity.key,
             libraryLayout = appearance.libraryLayout.key,
+            posterCorners = appearance.posterCorners.key,
             showPosterScore = appearance.showPosterScore,
         )
         return encodeSettingsBackup(backup)
@@ -574,6 +577,7 @@ class Prefs(private val context: Context) {
                     navBar = NavBarStyle.of(b.navBarStyle),
                     gridDensity = GridDensity.of(b.gridDensity),
                     libraryLayout = LibraryLayout.of(b.libraryLayout),
+                    posterCorners = PosterCorners.of(b.posterCorners),
                     showPosterScore = b.showPosterScore,
                 )
             )

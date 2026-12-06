@@ -52,7 +52,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -609,9 +608,10 @@ fun CatalogScreen(
 
         val gridAlpha by animateFloatAsState(if (vm.reloading) 0.45f else 1f, NfMotion.quickSpec(), label = "cg-alpha")
         Box(Modifier.fillMaxSize().imePadding()) {
-            PullToRefreshBox(
+            NfPullToRefreshBox(
                 isRefreshing = vm.refreshing,
                 onRefresh = vm::refresh,
+                indicatorTopPadding = 8.dp,
                 modifier = Modifier.fillMaxSize(),
             ) {
                 when {
@@ -924,7 +924,7 @@ private fun RandomAnimeSheet(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(40.dp).clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.28f), Nf.Pink.copy(alpha = 0.18f))))
+                            .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.28f), Nf.AccentEnd.copy(alpha = 0.18f))))
                             .border(1.dp, Nf.Violet.copy(alpha = 0.4f), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -942,8 +942,8 @@ private fun RandomAnimeSheet(
 
                 if (hasLists) {
                     Spacer(Modifier.height(12.dp))
-                    val bg by animateColorAsState(if (hideListed) Nf.Mint.copy(alpha = 0.14f) else Nf.Ink, label = "hl-bg")
-                    val br by animateColorAsState(if (hideListed) Nf.Mint.copy(alpha = 0.42f) else Nf.Line, label = "hl-br")
+                    val bg by animateColorAsState(if (hideListed) Nf.Violet.copy(alpha = 0.14f) else Nf.Ink, label = "hl-bg")
+                    val br by animateColorAsState(if (hideListed) Nf.Violet.copy(alpha = 0.42f) else Nf.Line, label = "hl-br")
                     Row(
                         Modifier.clip(CircleShape).background(bg).border(1.dp, br, CircleShape)
                             .pressable(0.95f) { onToggleHideListed(!hideListed) }
@@ -953,7 +953,7 @@ private fun RandomAnimeSheet(
                         Icon(
                             if (hideListed) Icons.Rounded.Check else Icons.Rounded.VisibilityOff,
                             null,
-                            tint = if (hideListed) Nf.Mint else Nf.TextMute,
+                            tint = if (hideListed) Nf.Violet else Nf.TextMute,
                             modifier = Modifier.size(15.dp),
                         )
                         Spacer(Modifier.width(7.dp))

@@ -34,6 +34,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,6 +92,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -428,12 +431,12 @@ fun SettingsScreen(
                 ) { onOpenSection(SettingsSection.Player) }
                 RowDivider()
                 NavRow(
-                    icon = Icons.Rounded.Translate, tint = Nf.Pink, title = SettingsSection.Translation.title,
+                    icon = Icons.Rounded.Translate, tint = Nf.Violet, title = SettingsSection.Translation.title,
                     summary = translationSummary(kind, studios.size),
                 ) { onOpenSection(SettingsSection.Translation) }
                 RowDivider()
                 NavRow(
-                    icon = Icons.Rounded.NotificationsActive, tint = Nf.Mint, title = SettingsSection.Alerts.title,
+                    icon = Icons.Rounded.NotificationsActive, tint = Nf.Violet, title = SettingsSection.Alerts.title,
                     summary = alertsLine, summaryColor = if (alertsWarn) Nf.Amber else Nf.TextMute,
                     badge = if (alertsWarn) Nf.Amber else null,
                 ) { onOpenSection(SettingsSection.Alerts) }
@@ -446,24 +449,6 @@ fun SettingsScreen(
                 NavRow(
                     icon = Icons.Rounded.Palette, tint = Nf.Violet, title = SettingsSection.Appearance.title,
                     summary = appearanceSummary(appearance),
-                    leading = {
-                        Box(
-                            Modifier.size(40.dp)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(
-                                            Nf.Violet.copy(alpha = 0.24f),
-                                            Nf.AccentEnd.copy(alpha = 0.16f),
-                                        )
-                                    )
-                                )
-                                .border(1.dp, Nf.Violet.copy(alpha = 0.4f), RoundedCornerShape(13.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Palette, null, tint = Nf.Violet, modifier = Modifier.size(20.dp))
-                        }
-                    },
                 ) { onOpenSection(SettingsSection.Appearance) }
                 RowDivider()
                 NavRow(
@@ -473,12 +458,12 @@ fun SettingsScreen(
                 ) { onOpenSection(SettingsSection.Connection) }
                 RowDivider()
                 NavRow(
-                    icon = Icons.Rounded.FolderOpen, tint = Nf.Amber, title = SettingsSection.Data.title,
+                    icon = Icons.Rounded.FolderOpen, tint = Nf.Violet, title = SettingsSection.Data.title,
                     summary = dataSummary(vm.cacheBytes, titleCount, downloads.totalBytes),
                 ) { onOpenSection(SettingsSection.Data) }
                 RowDivider()
                 NavRow(
-                    icon = Icons.Rounded.Favorite, tint = Nf.Pink, title = "Поддержать проект",
+                    icon = Icons.Rounded.Favorite, tint = Nf.Violet, title = "Поддержать проект",
                     summary = "Boosty · добровольная поддержка автора",
                 ) { onOpenSection(SettingsSection.Support) }
             }
@@ -595,8 +580,10 @@ fun SettingsSectionScreen(
                 onBack = onBack,
                 horizontalPadding = padH,
             )
+            val listState = key(section) { rememberLazyListState() }
             LazyColumn(
-                Modifier.fillMaxWidth().weight(1f),
+                state = listState,
+                modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(top = 6.dp, bottom = navBarBottomPadding(24.dp)),
             ) {
 
@@ -987,6 +974,20 @@ private fun AppearanceSection(
 
             Divider()
 
+            SettingTitle("Углы обложек", "Скругление постеров во всём приложении")
+            Segmented(
+                options = PosterCorners.entries.map { it to it.title },
+                selected = appearance.posterCorners,
+                onPick = { picked ->
+                    if (appearance.posterCorners != picked) {
+                        haptics.tick()
+                        onUpdate { it.copy(posterCorners = picked) }
+                    }
+                },
+            )
+
+            Divider()
+
             ToggleRow(
                 Icons.Rounded.AutoAwesome,
                 "Цвет обложки на странице тайтла",
@@ -1071,6 +1072,20 @@ private fun AppearanceSection(
                     if (appearance.libraryLayout != picked) {
                         haptics.tick()
                         onUpdate { it.copy(libraryLayout = picked) }
+                    }
+                },
+            )
+
+            Divider()
+
+            SettingTitle("Углы обложек", "Скругление постеров во всём приложении")
+            Segmented(
+                options = PosterCorners.entries.map { it to it.title },
+                selected = appearance.posterCorners,
+                onPick = { picked ->
+                    if (appearance.posterCorners != picked) {
+                        haptics.tick()
+                        onUpdate { it.copy(posterCorners = picked) }
                     }
                 },
             )
@@ -1247,6 +1262,36 @@ private fun AppearanceLivePreview(appearance: AppearanceSettings) {
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Rounded.PlayArrow, null, tint = palette.text, modifier = Modifier.size(12.dp))
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                // Mini poster grid row reflecting gridDensity, posterCorners and showPosterScore
+                val previewCols = if (appearance.gridDensity == GridDensity.Large) 2 else 3
+                val miniRadius = when (appearance.posterCorners) {
+                    PosterCorners.Soft -> 7.dp
+                    PosterCorners.Medium -> 5.dp
+                    PosterCorners.Sharp -> 2.5.dp
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    repeat(previewCols) {
+                        Box(
+                            Modifier.weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(miniRadius))
+                                .background(palette.surfaceHi)
+                                .border(1.dp, palette.line.copy(alpha = 0.7f), RoundedCornerShape(miniRadius))
+                                .padding(3.dp),
+                        ) {
+                            if (appearance.showPosterScore) {
+                                Box(
+                                    Modifier.width(12.dp).height(5.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(Nf.Amber.copy(alpha = 0.85f))
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1497,7 +1542,7 @@ private fun AppIconSection(active: AppIcon, onPick: (AppIcon) -> Unit) {
                         Brush.radialGradient(
                             colors = listOf(
                                 Nf.Violet.copy(alpha = 0.18f),
-                                Nf.Pink.copy(alpha = 0.08f),
+                                Nf.AccentEnd.copy(alpha = 0.08f),
                                 Nf.Ink,
                             ),
                         ),
@@ -1878,6 +1923,7 @@ private fun DebugSection(
             DebugInfoRow("Зеркало", summary.mirror)
             DebugInfoRow("Видеоканал", summary.channel)
             DebugInfoRow("Иконка", activeIcon.title)
+            DebugInfoRow("Оформление", appearanceSummary(LocalAppearance.current))
             DebugInfoRow("Кэш / Загрузки", "${summary.cacheSize} / ${summary.downloadsSize}")
         }
 
@@ -2086,17 +2132,17 @@ private fun SupportSection(onCopied: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Column(
             Modifier.padding(horizontal = padH).fillMaxWidth().clip(RoundedCornerShape(26.dp))
-                .background(Brush.linearGradient(listOf(Nf.Pink.copy(alpha = 0.16f), Nf.Violet.copy(alpha = 0.10f), Nf.Surface)))
-                .border(1.dp, Nf.Pink.copy(alpha = 0.26f), RoundedCornerShape(26.dp))
+                .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.16f), Nf.AccentEnd.copy(alpha = 0.10f), Nf.Surface)))
+                .border(1.dp, Nf.Violet.copy(alpha = 0.26f), RoundedCornerShape(26.dp))
                 .padding(22.dp),
         ) {
             Box(
                 Modifier.size(56.dp).clip(RoundedCornerShape(18.dp))
-                    .background(Brush.linearGradient(listOf(Nf.Pink.copy(alpha = 0.26f), Nf.Violet.copy(alpha = 0.18f))))
-                    .border(1.dp, Nf.Pink.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
+                    .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.26f), Nf.AccentEnd.copy(alpha = 0.18f))))
+                    .border(1.dp, Nf.Violet.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Favorite, null, tint = Nf.Pink, modifier = Modifier.size(26.dp))
+                Icon(Icons.Rounded.Favorite, null, tint = Nf.Violet, modifier = Modifier.size(26.dp))
             }
             Text(
                 "Поддержать Neifur 365",
@@ -2113,7 +2159,7 @@ private fun SupportSection(onCopied: () -> Unit) {
             Row(
                 Modifier.padding(top = 20.dp).fillMaxWidth().height(50.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Brush.horizontalGradient(listOf(Nf.Pink, Nf.Violet)))
+                    .background(Brush.horizontalGradient(listOf(Nf.Violet, Nf.AccentEnd)))
                     .pressable(0.96f) { haptics.confirm(); openUrl(ctx, BOOSTY_URL) }
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2369,11 +2415,22 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onLogou
     val ctx = LocalContext.current
     var signIn by remember { mutableStateOf(false) }
     val padH = rememberScreenLayout().horizontalPadding
-    // The account sits on a soft violet wash: it's the first thing on the page and the heart of Neifur 365.
+    val accent = Nf.Violet
+    val accentEnd = Nf.AccentEnd
+    // Soft ambient radial glow avoids muddy diagonal color bands regardless of which accent preset is active.
     Column(
         Modifier.padding(horizontal = padH).fillMaxWidth().clip(RoundedCornerShape(26.dp))
-            .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.16f), Nf.Pink.copy(alpha = 0.07f), Nf.Surface)))
-            .border(1.dp, Nf.Violet.copy(alpha = 0.22f), RoundedCornerShape(26.dp)).padding(18.dp)
+            .background(Nf.Surface)
+            .drawBehind {
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(accent.copy(alpha = 0.18f), accentEnd.copy(alpha = 0.05f), Color.Transparent),
+                        center = Offset(size.width * 0.16f, size.height * 0.10f),
+                        radius = size.maxDimension * 0.92f,
+                    )
+                )
+            }
+            .border(1.dp, accent.copy(alpha = 0.24f), RoundedCornerShape(26.dp)).padding(18.dp)
     ) {
         AnimatedContent(
             targetState = state,
@@ -2392,7 +2449,7 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onLogou
                 }
                 is AccountState.SignedIn -> Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(62.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Nf.Violet, Nf.Pink))).padding(2.5.dp)) {
+                        Box(Modifier.size(62.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Nf.Violet, Nf.AccentEnd))).padding(2.5.dp)) {
                             PosterImage(s.profile.avatarUrl, Modifier.fillMaxSize().clip(CircleShape))
                         }
                         Spacer(Modifier.width(14.dp))
@@ -2863,8 +2920,8 @@ internal fun NeifurSwitch(
 ) {
     val colorSpec = NfMotion.colorSpec<Color>()
     val trackBorderOff = Nf.Line.compositeOver(Nf.Surface)
-    val trackBg by animateColorAsState(if (checked) Nf.Mint else Nf.Ink, colorSpec, label = "swTrack")
-    val trackBr by animateColorAsState(if (checked) Nf.Mint else trackBorderOff, colorSpec, label = "swBorder")
+    val trackBg by animateColorAsState(if (checked) Nf.Violet else Nf.Ink, colorSpec, label = "swTrack")
+    val trackBr by animateColorAsState(if (checked) Nf.Violet else trackBorderOff, colorSpec, label = "swBorder")
     val thumbColor by animateColorAsState(if (checked) Nf.Ink else Nf.TextDim, colorSpec, label = "swThumbColor")
     val thumbX by animateDpAsState(
         if (checked) 23.dp else 3.dp,
@@ -2902,11 +2959,11 @@ internal fun NeifurSwitch(
 @Composable
 private fun ToggleRow(icon: ImageVector, title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val colorSpec = NfMotion.colorSpec<Color>()
-    val boxOn = Nf.Mint.copy(alpha = 0.14f).compositeOver(Nf.Surface)
+    val boxOn = Nf.Violet.copy(alpha = 0.14f).compositeOver(Nf.Surface)
     val boxOff = Nf.Ink.compositeOver(Nf.Surface)
-    val borderOn = Nf.Mint.copy(alpha = 0.36f).compositeOver(Nf.Surface)
+    val borderOn = Nf.Violet.copy(alpha = 0.36f).compositeOver(Nf.Surface)
     val borderOff = Nf.Line.copy(alpha = 0.7f).compositeOver(Nf.Surface)
-    val tint by animateColorAsState(if (checked) Nf.Mint else Nf.TextDim, colorSpec, label = "tg")
+    val tint by animateColorAsState(if (checked) Nf.Violet else Nf.TextDim, colorSpec, label = "tg")
     val box by animateColorAsState(if (checked) boxOn else boxOff, colorSpec, label = "tgb")
     val boxBorder by animateColorAsState(if (checked) borderOn else borderOff, colorSpec, label = "tgbb")
     Row(

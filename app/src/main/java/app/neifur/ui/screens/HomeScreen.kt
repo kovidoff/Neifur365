@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -359,9 +358,11 @@ fun HomeScreen(
 
     Box(Modifier.fillMaxSize().background(Nf.Ink)) {
         val f = feed
-        PullToRefreshBox(
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        NfPullToRefreshBox(
             isRefreshing = vm.refreshing,
             onRefresh = { vm.load(pull = true); vm.refreshLists(force = true); vm.loadSchedule(force = true) },
+            indicatorTopPadding = statusTop + 66.dp,
             modifier = Modifier.fillMaxSize(),
         ) {
             when (f) {

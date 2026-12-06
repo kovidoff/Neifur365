@@ -48,7 +48,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -251,8 +250,11 @@ fun LibraryScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Nf.Ink)) {
-        PullToRefreshBox(
-            isRefreshing = signedIn && lists.loading && lists.loaded, onRefresh = { if (signedIn) vm.refresh() },
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        NfPullToRefreshBox(
+            isRefreshing = signedIn && lists.loading && lists.loaded,
+            onRefresh = { if (signedIn) vm.refresh() },
+            indicatorTopPadding = statusTop + 8.dp,
             modifier = Modifier.fillMaxSize(),
         ) {
             LazyVerticalGrid(

@@ -300,7 +300,7 @@ private fun AppRoot() {
                             section,
                             owner = owner,
                             onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
-                            onOpenSection = { s -> nav.navigate("settings/${s.route}") { launchSingleTop = true } },
+                            onOpenSection = { s -> if (s != section) nav.navigate("settings/${s.route}") },
                             onBack = { nav.popBackStack() },
                         )
                         else LaunchedEffect(Unit) { nav.popBackStack() }
