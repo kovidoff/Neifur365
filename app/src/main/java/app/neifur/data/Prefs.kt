@@ -87,6 +87,7 @@ data class SettingsBackup(
     val alertsPlanned: Boolean = false,
     val favorites: List<SavedAnime> = emptyList(),
     val themeSurface: String = ThemeSurface.Midnight.key,
+    val dynamicSurface: Boolean = false,
     val accentPreset: String = AccentPreset.Violet.key,
     val dynamicDetailAccent: Boolean = true,
     val homeHeroStyle: String = HomeHeroStyle.Poster.key,
@@ -516,6 +517,7 @@ class Prefs(private val context: Context) {
             alertsPlanned = d[KEY_ALERTS_PLANNED] == "1",
             favorites = favs,
             themeSurface = appearance.surface.key,
+            dynamicSurface = appearance.dynamicSurface,
             accentPreset = appearance.accent.key,
             dynamicDetailAccent = appearance.dynamicDetailAccent,
             homeHeroStyle = appearance.homeHero.key,
@@ -571,6 +573,7 @@ class Prefs(private val context: Context) {
             p[KEY_APPEARANCE] = encodeAppearance(
                 AppearanceSettings(
                     surface = ThemeSurface.of(b.themeSurface),
+                    dynamicSurface = b.dynamicSurface,
                     accent = AccentPreset.of(b.accentPreset),
                     dynamicDetailAccent = b.dynamicDetailAccent,
                     homeHero = HomeHeroStyle.of(b.homeHeroStyle),

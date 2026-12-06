@@ -94,15 +94,22 @@ fun NeifurTheme(
     content: @Composable () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val (sysPrimary, sysSecondary) = if (
-        appearance.accent == AccentPreset.System && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    ) {
-        val dyn = dynamicDarkColorScheme(ctx)
-        dyn.primary to dyn.tertiary
-    } else {
-        null to null
-    }
-    val target = resolvePalette(appearance.surface, appearance.accent, sysPrimary, sysSecondary)
+    val needDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (
+        appearance.accent == AccentPreset.System ||
+            (appearance.surface == ThemeSurface.Graphite && appearance.dynamicSurface)
+        )
+    val dyn = if (needDynamic) dynamicDarkColorScheme(ctx) else null
+    val target = resolvePalette(
+        surface = appearance.surface,
+        accent = appearance.accent,
+        systemPrimary = dyn?.primary,
+        systemSecondary = dyn?.tertiary,
+        dynamicSurface = appearance.dynamicSurface,
+        systemBg = dyn?.background,
+        systemSurface = dyn?.surfaceContainer,
+        systemSurfaceHi = dyn?.surfaceContainerHigh,
+        systemOutline = dyn?.outlineVariant,
+    )
     val animSpec = tween<Color>(240)
     val ink by animateColorAsState(target.ink, animSpec, label = "nf-ink")
     val surface by animateColorAsState(target.surface, animSpec, label = "nf-surface")

@@ -774,6 +774,7 @@ private fun WideRow(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onEd
 /** Planned and finished titles: a poster grid. Finished ones carry the viewer's own score. */
 @Composable
 private fun GridCard(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onEdit: () -> Unit) {
+    val progress = ListProgress.fraction(t)
     Column(modifier.pressable(0.96f, onLongClick = onEdit, onClick = onOpen)) {
         Box(Modifier.sharedPoster("poster/lists/${t.entry.seriesId}", PosterShape).fillMaxWidth().aspectRatio(0.7f).clip(PosterShape)) {
             PosterImage(
@@ -794,13 +795,36 @@ private fun GridCard(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onE
             }
             if (t.airing) Text(
                 "Онгоинг", style = Type.Caption.copy(fontSize = 10.sp), color = Nf.Ink,
-                modifier = Modifier.align(Alignment.BottomStart).padding(7.dp).clip(RoundedCornerShape(7.dp)).background(Nf.Mint).padding(horizontal = 6.dp, vertical = 2.dp),
+                modifier = Modifier.align(Alignment.BottomStart)
+                    .padding(start = 7.dp, bottom = if (progress != null) 10.dp else 7.dp)
+                    .clip(RoundedCornerShape(7.dp)).background(Nf.Mint).padding(horizontal = 6.dp, vertical = 2.dp),
             )
+            if (progress != null) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp).background(Color(0x73000000)),
+                ) {
+                    Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(statusColor(t.status)))
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
-        Text(t.series?.title ?: t.entry.title.substringBefore(" / "), style = Type.Label, color = Nf.Text, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val line = ListProgress.line(t)
-        if (line.isNotBlank()) Text(line, style = Type.Caption, color = Nf.TextMute, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+        Text(
+            t.series?.title ?: t.entry.title.substringBefore(" / "),
+            style = Type.Label.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
+            color = Nf.Text,
+            minLines = 2,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val line = ListProgress.compactLine(t)
+        if (line.isNotBlank()) Text(
+            line,
+            style = Type.Caption,
+            color = Nf.TextMute,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 2.dp),
+        )
     }
 }
 

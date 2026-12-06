@@ -2,7 +2,10 @@ package app.neifur
 
 import androidx.compose.ui.graphics.Color
 import app.neifur.data.SettingsBackup
+import app.neifur.data.a365.ListEntry
+import app.neifur.data.a365.ListProgress
 import app.neifur.data.a365.ListStatus
+import app.neifur.data.a365.ListedTitle
 import app.neifur.data.a365.Series
 import app.neifur.data.decodeSettingsBackup
 import app.neifur.data.encodeSettingsBackup
@@ -104,7 +107,8 @@ class AppearanceTest {
     @Test
     fun appearanceSerializationRoundTripsAndFallsBackSafely() {
         val custom = AppearanceSettings(
-            surface = ThemeSurface.Amoled,
+            surface = ThemeSurface.Graphite,
+            dynamicSurface = true,
             accent = AccentPreset.Mint,
             dynamicDetailAccent = false,
             homeHero = HomeHeroStyle.Showcase,
@@ -130,6 +134,7 @@ class AppearanceTest {
     fun backupRoundTripAndLegacyDefaultsWork() {
         val backup = SettingsBackup(
             themeSurface = ThemeSurface.Graphite.key,
+            dynamicSurface = true,
             accentPreset = AccentPreset.Ocean.key,
             dynamicDetailAccent = false,
             homeHeroStyle = HomeHeroStyle.None.key,
@@ -141,6 +146,7 @@ class AppearanceTest {
         )
         val decoded = decodeSettingsBackup(encodeSettingsBackup(backup))
         assertEquals(backup.themeSurface, decoded.themeSurface)
+        assertEquals(backup.dynamicSurface, decoded.dynamicSurface)
         assertEquals(backup.accentPreset, decoded.accentPreset)
         assertEquals(backup.dynamicDetailAccent, decoded.dynamicDetailAccent)
         assertEquals(backup.homeHeroStyle, decoded.homeHeroStyle)
@@ -155,6 +161,7 @@ class AppearanceTest {
         val legacyDecoded = decodeSettingsBackup(legacyJson)
         assertEquals(720, legacyDecoded.quality)
         assertEquals(ThemeSurface.Midnight.key, legacyDecoded.themeSurface)
+        assertFalse(legacyDecoded.dynamicSurface)
         assertEquals(AccentPreset.Violet.key, legacyDecoded.accentPreset)
         assertTrue(legacyDecoded.dynamicDetailAccent)
         assertEquals(HomeHeroStyle.Poster.key, legacyDecoded.homeHeroStyle)
@@ -163,6 +170,90 @@ class AppearanceTest {
         assertEquals(LibraryLayout.Auto.key, legacyDecoded.libraryLayout)
         assertEquals(PosterCorners.Soft.key, legacyDecoded.posterCorners)
         assertTrue(legacyDecoded.showPosterScore)
+    }
+
+    @Test
+    fun dynamicGraphiteTintsOnlyGraphiteAndKeepsElevationOrdering() {
+        val tintBg = Color(0xFF1A2838)
+        val tintSurface = Color(0xFF223448)
+        val tintHi = Color(0xFF2B4159)
+        val tintLine = Color(0xFF3E5975)
+
+        val graphiteDyn = resolvePalette(
+            surface = ThemeSurface.Graphite,
+            accent = AccentPreset.Violet,
+            dynamicSurface = true,
+            systemBg = tintBg,
+            systemSurface = tintSurface,
+            systemSurfaceHi = tintHi,
+            systemOutline = tintLine,
+        )
+        assertTrue(graphiteDyn.ink.blue > graphiteDyn.ink.red)
+        assertTrue(graphiteDyn.surface.luminanceCompat() > graphiteDyn.ink.luminanceCompat())
+        assertTrue(graphiteDyn.surfaceHi.luminanceCompat() > graphiteDyn.surface.luminanceCompat())
+        assertTrue(graphiteDyn.line.luminanceCompat() > graphiteDyn.surfaceHi.luminanceCompat())
+
+        val amoled = resolvePalette(
+            surface = ThemeSurface.Amoled,
+            accent = AccentPreset.Violet,
+            dynamicSurface = true,
+            systemBg = tintBg,
+            systemSurface = tintSurface,
+            systemSurfaceHi = tintHi,
+            systemOutline = tintLine,
+        )
+        assertEquals(Color(0xFF000000), amoled.ink)
+
+        assertEquals(
+            "Графит (You) · Мята · Витрина",
+            appearanceSummary(
+                AppearanceSettings(
+                    surface = ThemeSurface.Graphite,
+                    dynamicSurface = true,
+                    accent = AccentPreset.Mint,
+                    homeHero = HomeHeroStyle.Showcase,
+                )
+            ),
+        )
+    }
+
+    private fun Color.luminanceCompat(): Float = 0.2126f * red + 0.7152f * green + 0.0722f * blue
+
+    @Test
+    fun compactLineFormatsCleanlyWithoutTrailingSeparatorDots() {
+        val watchingAiring = ListedTitle(
+            entry = ListEntry(seriesId = 1L, title = "Студсовет", status = ListStatus.Watching, watched = 8, total = 12, score = null),
+            series = Series(id = 1L, isAiring = 1, numberOfEpisodes = 12),
+            aired = 9,
+        )
+        assertEquals("8 из 9 эп.", ListProgress.compactLine(watchingAiring))
+        assertFalse(ListProgress.compactLine(watchingAiring).contains('·'))
+
+        val watchingReleased = ListedTitle(
+            entry = ListEntry(seriesId = 2L, title = "Steins;Gate", status = ListStatus.Watching, watched = 1, total = 24, score = null),
+            series = Series(id = 2L, isAiring = 0, numberOfEpisodes = 24),
+            aired = null,
+        )
+        assertEquals("1 из 24 эп.", ListProgress.compactLine(watchingReleased))
+
+        val plannedAiring = ListedTitle(
+            entry = ListEntry(seriesId = 3L, title = "Planned", status = ListStatus.Planned, watched = 0, total = 12, score = null),
+            series = Series(id = 3L, isAiring = 1, numberOfEpisodes = 12),
+            aired = 5,
+        )
+        assertEquals("Вышло 5 эп.", ListProgress.compactLine(plannedAiring))
+
+        val completed = ListedTitle(
+            entry = ListEntry(seriesId = 4L, title = "Done", status = ListStatus.Completed, watched = 12, total = 12, score = 9),
+            series = Series(id = 4L, isAiring = 0, numberOfEpisodes = 12),
+        )
+        assertEquals("12 серий", ListProgress.compactLine(completed))
+
+        val movie = ListedTitle(
+            entry = ListEntry(seriesId = 5L, title = "Movie", status = ListStatus.Watching, watched = 1, total = 1, score = null),
+            series = Series(id = 5L, type = "movie", isAiring = 0, numberOfEpisodes = 1),
+        )
+        assertEquals("Просмотрен", ListProgress.compactLine(movie))
     }
 
     @Test

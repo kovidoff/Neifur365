@@ -2,6 +2,7 @@
 
 package app.neifur.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -14,6 +15,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -503,6 +505,19 @@ fun NfPullToRefreshBox(
 
     val visualRefreshing = isRefreshing || latched
     val raw = state.distanceFraction
+    var wasRefreshing by remember { mutableStateOf(false) }
+    var settling by remember { mutableStateOf(false) }
+    if (visualRefreshing) {
+        if (!wasRefreshing) wasRefreshing = true
+        if (settling) settling = false
+    } else {
+        if (wasRefreshing) {
+            wasRefreshing = false
+            settling = raw > 0.02f
+        } else if (settling && raw <= 0.02f) {
+            settling = false
+        }
+    }
     var armedHaptic by remember { mutableStateOf(false) }
     LaunchedEffect(raw, visualRefreshing) {
         if (visualRefreshing) {
@@ -534,13 +549,18 @@ fun NfPullToRefreshBox(
             modifier = Modifier.fillMaxSize(),
             indicator = {
                 val pullProgress = pullRefreshProgress(raw)
-                val visible = visualRefreshing || pullProgress > 0.01f
+                val showSpinner = visualRefreshing || settling
+                val visible = visualRefreshing || settling || pullProgress > 0.01f
                 if (visible) {
-                    val scale = if (visualRefreshing) 1f else 0.72f + 0.28f * pullProgress
+                    val scale = if (visualRefreshing) 1f else if (settling) 0.68f + 0.32f * pullProgress else 0.72f + 0.28f * pullProgress
                     val alpha = if (visualRefreshing) 1f else pullProgress
-                    val shiftPx = if (visualRefreshing) 0f else with(density) { (-16.dp * (1f - pullProgress)).toPx() }
+                    val shiftPx = when {
+                        visualRefreshing -> 0f
+                        settling -> with(density) { (-18.dp * (1f - pullProgress)).toPx() }
+                        else -> with(density) { (-16.dp * (1f - pullProgress)).toPx() }
+                    }
                     val accent = Nf.Violet
-                    val ready = visualRefreshing || raw >= 1f
+                    val ready = visualRefreshing || settling || raw >= 1f
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
@@ -562,31 +582,42 @@ fun NfPullToRefreshBox(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (visualRefreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = accent,
-                                trackColor = accent.copy(alpha = 0.18f),
-                                strokeWidth = 2.4.dp,
-                            )
-                        } else {
-                            Canvas(Modifier.size(30.dp)) {
-                                drawArc(
+                        AnimatedContent(
+                            targetState = showSpinner,
+                            transitionSpec = {
+                                (fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.8f)) togetherWith
+                                    (fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.85f))
+                            },
+                            label = "ptr-icon",
+                        ) { spinner ->
+                            if (spinner) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
                                     color = accent,
-                                    startAngle = -90f,
-                                    sweepAngle = 300f * pullProgress,
-                                    useCenter = false,
-                                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
+                                    trackColor = accent.copy(alpha = 0.18f),
+                                    strokeWidth = 2.4.dp,
                                 )
+                            } else {
+                                Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                                    Canvas(Modifier.fillMaxSize()) {
+                                        drawArc(
+                                            color = accent,
+                                            startAngle = -90f,
+                                            sweepAngle = 300f * pullProgress,
+                                            useCenter = false,
+                                            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Rounded.Refresh,
+                                        contentDescription = "Обновление",
+                                        tint = if (raw >= 1f) accent else Nf.TextDim,
+                                        modifier = Modifier
+                                            .size(19.dp)
+                                            .graphicsLayer { rotationZ = pullProgress * 220f },
+                                    )
+                                }
                             }
-                            Icon(
-                                Icons.Rounded.Refresh,
-                                contentDescription = "Обновление",
-                                tint = if (raw >= 1f) accent else Nf.TextDim,
-                                modifier = Modifier
-                                    .size(19.dp)
-                                    .graphicsLayer { rotationZ = pullProgress * 220f },
-                            )
                         }
                     }
                 }

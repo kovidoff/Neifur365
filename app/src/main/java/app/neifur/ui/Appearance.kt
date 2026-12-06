@@ -96,6 +96,7 @@ enum class PosterCorners(val key: String, val title: String, val radiusDp: Int) 
 @Immutable
 data class AppearanceSettings(
     val surface: ThemeSurface = ThemeSurface.Midnight,
+    val dynamicSurface: Boolean = false,
     val accent: AccentPreset = AccentPreset.Violet,
     val dynamicDetailAccent: Boolean = true,
     val homeHero: HomeHeroStyle = HomeHeroStyle.Poster,
@@ -109,6 +110,7 @@ data class AppearanceSettings(
 @Serializable
 internal data class AppearanceRecord(
     val surface: String = ThemeSurface.Midnight.key,
+    val dynamicSurface: Boolean = false,
     val accent: String = AccentPreset.Violet.key,
     val dynamicDetailAccent: Boolean = true,
     val homeHero: String = HomeHeroStyle.Poster.key,
@@ -120,6 +122,7 @@ internal data class AppearanceRecord(
 ) {
     fun toSettings() = AppearanceSettings(
         surface = ThemeSurface.of(surface),
+        dynamicSurface = dynamicSurface,
         accent = AccentPreset.of(accent),
         dynamicDetailAccent = dynamicDetailAccent,
         homeHero = HomeHeroStyle.of(homeHero),
@@ -133,6 +136,7 @@ internal data class AppearanceRecord(
 
 internal fun AppearanceSettings.toRecord() = AppearanceRecord(
     surface = surface.key,
+    dynamicSurface = dynamicSurface,
     accent = accent.key,
     dynamicDetailAccent = dynamicDetailAccent,
     homeHero = homeHero.key,
@@ -169,6 +173,80 @@ data class NfPalette(
     val scrimBadge: Color,
     val scrimChip: Color,
 )
+
+@Immutable
+data class DynamicGraphiteSurfaces(
+    val ink: Color,
+    val surface: Color,
+    val surfaceHi: Color,
+    val line: Color,
+    val glass: Color,
+)
+
+private fun clampDarkTone(
+    color: Color,
+    maxSat: Float,
+    minL: Float,
+    maxL: Float,
+): Color {
+    val r = color.red.coerceIn(0f, 1f)
+    val g = color.green.coerceIn(0f, 1f)
+    val b = color.blue.coerceIn(0f, 1f)
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val d = max - min
+    var l = (max + min) * 0.5f
+    var s = if (d == 0f) 0f else d / (1f - abs(2f * l - 1f))
+    val h = when {
+        d == 0f -> 0f
+        max == r -> ((g - b) / d + (if (g < b) 6f else 0f)) / 6f
+        max == g -> ((b - r) / d + 2f) / 6f
+        else -> ((r - g) / d + 4f) / 6f
+    }
+    s = s.coerceIn(0f, maxSat)
+    l = l.coerceIn(minL, maxL)
+    val c = (1f - abs(2f * l - 1f)) * s
+    val h6 = h * 6f
+    val x = c * (1f - abs((h6 % 2f) - 1f))
+    val (r1, g1, b1) = when {
+        h6 < 1f -> Triple(c, x, 0f)
+        h6 < 2f -> Triple(x, c, 0f)
+        h6 < 3f -> Triple(0f, c, x)
+        h6 < 4f -> Triple(0f, x, c)
+        h6 < 5f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    val m = l - c * 0.5f
+    return Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+}
+
+/**
+ * Pure JVM HSL tonal clamping for Material You Graphite mode: keeps wallpaper hue subtle while preserving
+ * strict elevation contrast and legible typography.
+ */
+fun resolveDynamicGraphiteColors(
+    ink: Color,
+    surface: Color,
+    surfaceHi: Color,
+    line: Color,
+): DynamicGraphiteSurfaces {
+    val cInk = clampDarkTone(ink, maxSat = 0.28f, minL = 0.065f, maxL = 0.095f)
+    val cSurface = clampDarkTone(surface, maxSat = 0.28f, minL = 0.105f, maxL = 0.138f)
+    val cSurfaceHi = clampDarkTone(surfaceHi, maxSat = 0.30f, minL = 0.155f, maxL = 0.195f)
+    val cLine = clampDarkTone(line, maxSat = 0.26f, minL = 0.22f, maxL = 0.28f)
+    return DynamicGraphiteSurfaces(
+        ink = cInk,
+        surface = cSurface,
+        surfaceHi = cSurfaceHi,
+        line = cLine,
+        glass = cSurface.copy(alpha = 0.95f),
+    )
+}
 
 /**
  * Pure JVM RGB->HSL->RGB adjustment keeping Material You accents bright and legible against dark ink surfaces.
@@ -215,6 +293,11 @@ fun resolvePalette(
     accent: AccentPreset,
     systemPrimary: Color? = null,
     systemSecondary: Color? = null,
+    dynamicSurface: Boolean = false,
+    systemBg: Color? = null,
+    systemSurface: Color? = null,
+    systemSurfaceHi: Color? = null,
+    systemOutline: Color? = null,
 ): NfPalette {
     val resolvedAccent = if (accent == AccentPreset.System && systemPrimary != null) {
         normalizeDarkAccent(systemPrimary)
@@ -259,22 +342,34 @@ fun resolvePalette(
             scrimBadge = Color(0xCC040408),
             scrimChip = Color(0xE0040408),
         )
-        ThemeSurface.Graphite -> NfPalette(
-            ink = Color(0xFF111218),
-            surface = Color(0xFF1A1C25),
-            surfaceHi = Color(0xFF242734),
-            line = Color(0xFF333748),
-            text = Color(0xFFF3F2F8),
-            textDim = Color(0xFFB0AFC2),
-            textMute = Color(0xFF79788E),
-            accent = resolvedAccent,
-            accentEnd = resolvedAccentEnd,
-            glass = Color(0xF21E202B),
-            glassBorder = Color(0x18FFFFFF),
-            borderLight = Color(0x24FFFFFF),
-            scrimBadge = Color(0xB80F1016),
-            scrimChip = Color(0xD90F1016),
-        )
+        ThemeSurface.Graphite -> {
+            val dyn = if (dynamicSurface && systemBg != null) {
+                resolveDynamicGraphiteColors(
+                    ink = systemBg,
+                    surface = systemSurface ?: systemBg,
+                    surfaceHi = systemSurfaceHi ?: systemSurface ?: systemBg,
+                    line = systemOutline ?: systemSurfaceHi ?: systemBg,
+                )
+            } else {
+                null
+            }
+            NfPalette(
+                ink = dyn?.ink ?: Color(0xFF111218),
+                surface = dyn?.surface ?: Color(0xFF1A1C25),
+                surfaceHi = dyn?.surfaceHi ?: Color(0xFF242734),
+                line = dyn?.line ?: Color(0xFF333748),
+                text = Color(0xFFF3F2F8),
+                textDim = Color(0xFFB0AFC2),
+                textMute = Color(0xFF79788E),
+                accent = resolvedAccent,
+                accentEnd = resolvedAccentEnd,
+                glass = dyn?.glass ?: Color(0xF21E202B),
+                glassBorder = Color(0x18FFFFFF),
+                borderLight = Color(0x24FFFFFF),
+                scrimBadge = Color(0xB80F1016),
+                scrimChip = Color(0xD90F1016),
+            )
+        }
     }
 }
 
@@ -290,5 +385,7 @@ fun isLibraryWide(status: ListStatus, layout: LibraryLayout): Boolean = when (la
     LibraryLayout.List -> true
 }
 
-fun appearanceSummary(a: AppearanceSettings): String =
-    "${a.surface.title} · ${a.accent.title} · ${a.homeHero.title}"
+fun appearanceSummary(a: AppearanceSettings): String {
+    val surfaceTitle = if (a.surface == ThemeSurface.Graphite && a.dynamicSurface) "Графит (You)" else a.surface.title
+    return "$surfaceTitle · ${a.accent.title} · ${a.homeHero.title}"
+}

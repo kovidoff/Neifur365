@@ -508,6 +508,34 @@ object ListProgress {
         }
     }
 
+    /** Compact progress caption tailored for narrow 2/3-column grid cards so lines never truncate on a trailing dot. */
+    fun compactLine(t: ListedTitle): String {
+        val w = t.entry.watched
+        val total = t.total
+        val aired = t.aired
+        val isMovie = t.series?.isMovie == true || total == 1
+        return when (t.status) {
+            ListStatus.Planned -> when {
+                isMovie -> "Фильм"
+                t.airing && aired != null -> "Вышло $aired эп."
+                total != null -> "$total ${plural(total)}"
+                t.airing -> "Выходит"
+                else -> ""
+            }
+            ListStatus.Completed -> when {
+                isMovie -> "Фильм"
+                total != null -> "$total ${plural(total)}"
+                else -> "$w ${plural(w)}"
+            }
+            ListStatus.OnHold, ListStatus.Dropped -> if (isMovie) "Не досмотрен" else "$w из ${total ?: "?"} эп."
+            else -> when {
+                isMovie -> if (w > 0) "Просмотрен" else "Фильм"
+                t.airing && aired != null -> "$w из $aired эп."
+                else -> "$w из ${total ?: "?"} эп."
+            }
+        }
+    }
+
     /** Fill of the progress bar, or null where a bar means nothing (planned, completed, unknown totals). */
     fun fraction(t: ListedTitle): Float? {
         if (t.status == ListStatus.Planned || t.status == ListStatus.Completed) return null

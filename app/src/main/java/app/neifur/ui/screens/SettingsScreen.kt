@@ -100,6 +100,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -937,6 +938,7 @@ private fun AppearanceSection(
                 ThemeSurface.entries.forEach { surface ->
                     SurfaceTile(
                         surface = surface,
+                        dynamicSurface = appearance.dynamicSurface,
                         selected = appearance.surface == surface,
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -946,6 +948,32 @@ private fun AppearanceSection(
                             }
                         },
                     )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = appearance.surface == ThemeSurface.Graphite && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                enter = expandVertically(NfMotion.sizeSpec()) + fadeIn(NfMotion.quickSpec()),
+                exit = shrinkVertically(NfMotion.sizeSpec()) + fadeOut(NfMotion.quickSpec()),
+            ) {
+                Box(
+                    Modifier
+                        .padding(top = 10.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Nf.Ink.copy(alpha = 0.6f))
+                        .border(1.dp, Nf.Line, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    ToggleRow(
+                        Icons.Rounded.Palette,
+                        "Системный фон (Material You)",
+                        "Подстраивает тёмный фон и карточки под цвета обоев",
+                        appearance.dynamicSurface,
+                    ) { on ->
+                        haptics.tick()
+                        onUpdate { it.copy(dynamicSurface = on) }
+                    }
                 }
             }
 
@@ -1336,14 +1364,32 @@ private fun AppearanceLivePreview(appearance: AppearanceSettings) {
 }
 
 @Composable
-private fun SurfaceTile(surface: ThemeSurface, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val preview = remember(surface) { resolvePalette(surface, AccentPreset.Violet) }
-    val br by animateColorAsState(if (selected) Nf.Violet else Nf.Line, NfMotion.colorSpec(), label = "sf-br")
-    val bg by animateColorAsState(
-        if (selected) Nf.Violet.copy(alpha = 0.14f).compositeOver(Nf.Surface) else Nf.Ink.compositeOver(Nf.Surface),
-        NfMotion.colorSpec(),
-        label = "sf-bg",
-    )
+private fun SurfaceTile(
+    surface: ThemeSurface,
+    dynamicSurface: Boolean,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val dyn = if (surface == ThemeSurface.Graphite && dynamicSurface && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        androidx.compose.material3.dynamicDarkColorScheme(ctx)
+    } else null
+    val preview = remember(surface, dynamicSurface, dyn) {
+        resolvePalette(
+            surface = surface,
+            accent = AccentPreset.Violet,
+            dynamicSurface = dynamicSurface,
+            systemBg = dyn?.background,
+            systemSurface = dyn?.surfaceContainer,
+            systemSurfaceHi = dyn?.surfaceContainerHigh,
+            systemOutline = dyn?.outlineVariant,
+        )
+    }
+    val progress by animateFloatAsState(if (selected) 1f else 0f, NfMotion.quickSpec(), label = "sf-sel")
+    val bg = lerp(Nf.Ink.compositeOver(Nf.Surface), Nf.Violet.copy(alpha = 0.16f).compositeOver(Nf.Surface), progress)
+    val br = lerp(Nf.Line.compositeOver(Nf.Surface), Nf.Violet.copy(alpha = 0.62f).compositeOver(Nf.Surface), progress)
+    val labelColor = lerp(Nf.TextDim, Nf.Text, progress)
     Column(
         modifier.clip(RoundedCornerShape(16.dp)).background(bg).border(1.dp, br, RoundedCornerShape(16.dp))
             .pressable(0.95f, onClick = onClick).padding(10.dp),
@@ -1360,7 +1406,7 @@ private fun SurfaceTile(surface: ThemeSurface, selected: Boolean, modifier: Modi
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(surface.title, style = Type.Label, color = if (selected) Nf.Text else Nf.TextDim, maxLines = 1)
+        Text(surface.title, style = Type.Label, color = labelColor, maxLines = 1)
     }
 }
 
@@ -1403,12 +1449,10 @@ private fun AccentSwatch(preset: AccentPreset, selected: Boolean, modifier: Modi
 
 @Composable
 private fun HeroStyleTile(style: HomeHeroStyle, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val br by animateColorAsState(if (selected) Nf.Violet else Nf.Line, NfMotion.colorSpec(), label = "hs-br")
-    val bg by animateColorAsState(
-        if (selected) Nf.Violet.copy(alpha = 0.14f).compositeOver(Nf.Surface) else Nf.Ink.compositeOver(Nf.Surface),
-        NfMotion.colorSpec(),
-        label = "hs-bg",
-    )
+    val progress by animateFloatAsState(if (selected) 1f else 0f, NfMotion.quickSpec(), label = "hs-sel")
+    val bg = lerp(Nf.Ink.compositeOver(Nf.Surface), Nf.Violet.copy(alpha = 0.16f).compositeOver(Nf.Surface), progress)
+    val br = lerp(Nf.Line.compositeOver(Nf.Surface), Nf.Violet.copy(alpha = 0.62f).compositeOver(Nf.Surface), progress)
+    val labelColor = lerp(Nf.TextDim, Nf.Text, progress)
     val accent = Nf.Violet
     Column(
         modifier.clip(RoundedCornerShape(16.dp)).background(bg).border(1.dp, br, RoundedCornerShape(16.dp))
@@ -1450,18 +1494,16 @@ private fun HeroStyleTile(style: HomeHeroStyle, selected: Boolean, modifier: Mod
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(style.title, style = Type.Label.copy(fontSize = 12.sp), color = if (selected) Nf.Text else Nf.TextDim, maxLines = 1)
+        Text(style.title, style = Type.Label.copy(fontSize = 12.sp), color = labelColor, maxLines = 1)
     }
 }
 
 @Composable
 private fun NavBarStyleTile(style: NavBarStyle, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val br by animateColorAsState(if (selected) Nf.Violet else Nf.Line, NfMotion.colorSpec(), label = "nb-br")
-    val bg by animateColorAsState(
-        if (selected) Nf.Violet.copy(alpha = 0.14f).compositeOver(Nf.Surface) else Nf.Ink.compositeOver(Nf.Surface),
-        NfMotion.colorSpec(),
-        label = "nb-bg",
-    )
+    val progress by animateFloatAsState(if (selected) 1f else 0f, NfMotion.quickSpec(), label = "nb-sel")
+    val bg = lerp(Nf.Ink.compositeOver(Nf.Surface), Nf.Violet.copy(alpha = 0.16f).compositeOver(Nf.Surface), progress)
+    val br = lerp(Nf.Line.compositeOver(Nf.Surface), Nf.Violet.copy(alpha = 0.62f).compositeOver(Nf.Surface), progress)
+    val labelColor = lerp(Nf.TextDim, Nf.Text, progress)
     Column(
         modifier.clip(RoundedCornerShape(16.dp)).background(bg).border(1.dp, br, RoundedCornerShape(16.dp))
             .pressable(0.95f, onClick = onClick).padding(12.dp),
@@ -1491,7 +1533,7 @@ private fun NavBarStyleTile(style: NavBarStyle, selected: Boolean, modifier: Mod
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(style.title, style = Type.Label, color = if (selected) Nf.Text else Nf.TextDim)
+        Text(style.title, style = Type.Label, color = labelColor)
         Text(style.subtitle, style = Type.Caption, color = Nf.TextMute, modifier = Modifier.padding(top = 1.dp))
     }
 }

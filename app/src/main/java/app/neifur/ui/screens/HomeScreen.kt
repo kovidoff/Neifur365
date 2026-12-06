@@ -874,10 +874,10 @@ private fun ShowcaseHero(
 ) {
     if (items.isEmpty()) return
     val padH = layout.horizontalPadding
-    val cardHeight = if (layout.isTablet) 208.dp else 184.dp
-    val posterWidth = if (layout.isTablet) 118.dp else 102.dp
-    val cardShape = RoundedCornerShape(24.dp)
-    val posterShape = RoundedCornerShape(15.dp)
+    val cardHeight = if (layout.isTablet) 220.dp else 198.dp
+    val posterWidth = if (layout.isTablet) 122.dp else 108.dp
+    val cardShape = RoundedCornerShape(26.dp)
+    val posterShape = RoundedCornerShape(16.dp)
     val cyclic = items.size > 1
     val pageCount = if (cyclic) Int.MAX_VALUE else items.size
     val initialPage = remember(items.size) { if (cyclic) (Int.MAX_VALUE / 2).let { it - (it % items.size) } else 0 }
@@ -912,25 +912,45 @@ private fun ShowcaseHero(
         ) { page ->
             val a = items[page % items.size]
             val isCurrent = page == pager.currentPage
+            val rawOffset = (pager.currentPage - page) + pager.currentPageOffsetFraction
+            val absOffset = rawOffset.absoluteValue.coerceIn(0f, 1f)
             val accent = Nf.Violet
+            val accentEnd = Nf.AccentEnd
             val surface = Nf.Surface
             Box(
                 Modifier
                     .fillMaxWidth()
                     .height(cardHeight)
+                    .graphicsLayer {
+                        val s = 1f - 0.035f * absOffset
+                        scaleX = s
+                        scaleY = s
+                        alpha = 1f - 0.22f * absOffset
+                    }
                     .clip(cardShape)
                     .background(surface)
-                    .border(1.dp, Nf.Line, cardShape)
+                    .border(
+                        1.dp,
+                        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.14f), Nf.Line.copy(alpha = 0.55f))),
+                        cardShape,
+                    )
                     .pressable(0.985f, onLongClick = { onLongPress(a) }) { open(a.stub(), "hero") },
             ) {
-                // Soft ambient poster glow: only blurred on API 31+ where RenderEffect avoids blocky low-res stretch.
+                // Dual ambient accent glow + subtle blurred artwork on API 31+.
                 Box(
                     Modifier.fillMaxSize().drawBehind {
                         drawRect(
                             Brush.radialGradient(
-                                colors = listOf(accent.copy(alpha = 0.22f), Color.Transparent),
-                                center = Offset(size.width * 0.22f, size.height * 0.45f),
+                                colors = listOf(accent.copy(alpha = 0.24f), Color.Transparent),
+                                center = Offset(size.width * 0.18f, size.height * 0.28f),
                                 radius = size.maxDimension * 0.72f,
+                            )
+                        )
+                        drawRect(
+                            Brush.radialGradient(
+                                colors = listOf(accentEnd.copy(alpha = 0.10f), Color.Transparent),
+                                center = Offset(size.width * 0.92f, size.height * 0.88f),
+                                radius = size.maxDimension * 0.65f,
                             )
                         )
                     }
@@ -938,23 +958,27 @@ private fun ShowcaseHero(
                 PosterImage(
                     a.posterUrl ?: a.posterUrlSmall,
                     modifier = Modifier.fillMaxSize()
-                        .graphicsLayer { scaleX = 1.3f; scaleY = 1.3f }
+                        .graphicsLayer {
+                            translationX = rawOffset * 28.dp.toPx()
+                            scaleX = 1.32f
+                            scaleY = 1.32f
+                        }
                         .let { m ->
-                            if (Build.VERSION.SDK_INT >= 31) m.blur(34.dp, BlurredEdgeTreatment.Unbounded).alpha(0.40f)
+                            if (Build.VERSION.SDK_INT >= 31) m.blur(42.dp, BlurredEdgeTreatment.Unbounded).alpha(0.46f)
                             else m.alpha(0.14f)
                         },
                 )
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.horizontalGradient(
-                            0f to surface.copy(alpha = 0.50f),
-                            0.42f to surface.copy(alpha = 0.78f),
-                            1f to surface.copy(alpha = 0.88f),
+                            0f to surface.copy(alpha = 0.38f),
+                            0.40f to surface.copy(alpha = 0.76f),
+                            1f to surface.copy(alpha = 0.92f),
                         )
                     )
                 )
                 Row(
-                    Modifier.fillMaxSize().padding(14.dp),
+                    Modifier.fillMaxSize().padding(15.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PosterImage(
@@ -963,57 +987,90 @@ private fun ShowcaseHero(
                             .then(if (isCurrent) Modifier.sharedPoster("poster/hero/${a.id}", posterShape) else Modifier)
                             .width(posterWidth)
                             .aspectRatio(0.7f)
-                            .shadow(18.dp, posterShape, ambientColor = accent, spotColor = Color.Black)
+                            .shadow(20.dp, posterShape, ambientColor = accent, spotColor = Color.Black)
                             .clip(posterShape)
-                            .border(1.dp, Color(0x26FFFFFF), posterShape),
+                            .border(1.dp, Color(0x30FFFFFF), posterShape),
                     )
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(15.dp))
                     Column(
                         Modifier.weight(1f).height(posterWidth / 0.7f),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "СЕЙЧАС ВЫХОДИТ",
-                                    style = Type.Overline.copy(fontSize = 9.5.sp, letterSpacing = 0.10.em),
-                                    color = accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                formatScore(a.score)?.let { s ->
-                                    Spacer(Modifier.width(8.dp))
-                                    Icon(Icons.Rounded.Star, null, tint = Nf.Amber, modifier = Modifier.size(13.dp))
-                                    Spacer(Modifier.width(3.dp))
-                                    Text(s, style = Type.Caption, color = Nf.Text)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    Modifier.clip(CircleShape)
+                                        .background(accent.copy(alpha = 0.16f))
+                                        .border(1.dp, accent.copy(alpha = 0.28f), CircleShape)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(Modifier.size(5.dp).clip(CircleShape).background(accent))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        "СЕЙЧАС ВЫХОДИТ",
+                                        style = Type.Overline.copy(fontSize = 9.sp, letterSpacing = 0.08.em),
+                                        color = accent,
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (a.numberOfEpisodes > 0) {
+                                    Text(
+                                        "${a.numberOfEpisodes} эп.",
+                                        style = Type.Caption.copy(fontSize = 11.sp),
+                                        color = Nf.TextMute,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(8.dp))
                             Text(
                                 a.title,
-                                style = Type.Title.copy(fontSize = 16.5.sp, lineHeight = 21.sp),
+                                style = Type.Title.copy(
+                                    fontSize = if (layout.isTablet) 19.sp else 16.5.sp,
+                                    lineHeight = if (layout.isTablet) 24.sp else 21.sp,
+                                ),
                                 color = Nf.Text,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val genres = a.genres.orEmpty().take(3).joinToString(" · ") { it.title }
-                            val eps = if (a.numberOfEpisodes > 0) "${a.numberOfEpisodes} эп." else null
-                            val meta = listOfNotNull(genres.takeIf { it.isNotBlank() }, eps).joinToString("  •  ")
-                            if (meta.isNotBlank()) {
+                            val genres = a.genres.orEmpty().take(2).joinToString(" · ") { it.title }
+                            if (genres.isNotBlank()) {
                                 Spacer(Modifier.height(5.dp))
-                                Text(meta, style = Type.Caption, color = Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(genres, style = Type.Caption, color = Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         Row(
-                            Modifier.clip(CircleShape).background(Nf.Text)
-                                .pressable(0.95f) { open(a.stub(), "hero") }
-                                .padding(start = 11.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Смотреть", style = Type.Label, color = Nf.Ink)
+                            Row(
+                                Modifier.height(36.dp).clip(CircleShape).background(Nf.Text)
+                                    .pressable(0.95f) { open(a.stub(), "hero") }
+                                    .padding(start = 11.dp, end = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Смотреть", style = Type.Label, color = Nf.Ink)
+                            }
+                            formatScore(a.score)?.let { s ->
+                                Row(
+                                    Modifier.height(36.dp).clip(CircleShape)
+                                        .background(Nf.Ink.copy(alpha = 0.55f))
+                                        .border(1.dp, Nf.Line, CircleShape)
+                                        .padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.Star, null, tint = Nf.Amber, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(s, style = Type.Label, color = Nf.Text)
+                                }
+                            }
                         }
                     }
                 }
@@ -1021,8 +1078,8 @@ private fun ShowcaseHero(
         }
         if (items.size > 1) {
             Row(
-                Modifier.padding(start = padH, top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                Modifier.fillMaxWidth().padding(top = 11.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
             ) {
                 val activeDot = pager.currentPage % items.size
                 repeat(items.size) { i ->
@@ -1038,8 +1095,8 @@ private fun ShowcaseHero(
 @Composable
 private fun ShowcaseHeroSkeleton(layout: ScreenLayout) {
     val padH = layout.horizontalPadding
-    val cardHeight = if (layout.isTablet) 208.dp else 184.dp
-    val shape = RoundedCornerShape(24.dp)
+    val cardHeight = if (layout.isTablet) 220.dp else 198.dp
+    val shape = RoundedCornerShape(26.dp)
     Box(
         Modifier.padding(horizontal = padH).padding(top = 6.dp)
             .fillMaxWidth().height(cardHeight).clip(shape).shimmer().border(1.dp, Nf.Line, shape)
