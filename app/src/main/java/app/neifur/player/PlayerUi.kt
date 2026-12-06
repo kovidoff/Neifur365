@@ -81,6 +81,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
@@ -1194,8 +1195,6 @@ private fun Chip(icon: ImageVector, text: String, highlight: Boolean = false, on
     }
 }
 
-private val OpPlayed = Color(0xFF6A4FD0)         // a deeper violet: "this stretch is the opening/ending"
-
 /** Russian label for a chapter, or null when the name carries no meaning ("Episode", "Chapter 3"). */
 internal fun chapterLabel(c: Chapter): String? = when (c.kind) {
     ChapterKind.Opening -> "Опенинг"
@@ -1231,6 +1230,8 @@ private fun SeekBar(
     var lastSegment by remember { mutableIntStateOf(-1) }
     val activeAccent = Nf.Violet
     val opAhead = activeAccent.copy(alpha = 0.32f)
+    val opPlayed = lerp(activeAccent, Color.Black, 0.30f)
+    val chapterTint = lerp(activeAccent, Color.White, 0.25f)
 
     // Precompute normalized chapter split fractions and kinds once per episode instead of allocating lists on every Canvas frame.
     val chapterSplits = remember(chapters, duration) {
@@ -1301,7 +1302,7 @@ private fun SeekBar(
                 val b = minOf(bx, x1)
                 if (b > x0 && !special) drawRoundRect(Color(0x59FFFFFF), Offset(x0, y), Size(b - x0, h), r)
                 val p = minOf(px, x1)
-                if (p > x0) drawRoundRect(if (special) OpPlayed else activeAccent, Offset(x0, y), Size(p - x0, h), r)
+                if (p > x0) drawRoundRect(if (special) opPlayed else activeAccent, Offset(x0, y), Size(p - x0, h), r)
             }
             drawCircle(Color.White, (7 + 4 * grow).dp.toPx(), Offset(px, size.height / 2))
         }
@@ -1319,12 +1320,12 @@ private fun SeekBar(
                             p.place(x, -p.height + 2.dp.roundToPx())
                         }
                     }
-                    .clip(RoundedCornerShape(14.dp)).background(Color(0xF2151520)).border(1.dp, Color(0x1AFFFFFF), RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp)).background(Nf.Glass).border(1.dp, Nf.GlassBorder, RoundedCornerShape(14.dp))
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(time(bubblePos), style = Type.Title.copy(fontSize = 16.sp), color = Color.White)
-                if (chapter != null) Text(chapter, style = Type.Caption, color = Color(0xFFC9B8FF), maxLines = 1)
+                if (chapter != null) Text(chapter, style = Type.Caption, color = chapterTint, maxLines = 1)
             }
         }
     }

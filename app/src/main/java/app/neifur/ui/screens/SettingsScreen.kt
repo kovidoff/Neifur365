@@ -2960,11 +2960,10 @@ internal fun NeifurSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val colorSpec = NfMotion.colorSpec<Color>()
-    val trackBorderOff = Nf.Line.compositeOver(Nf.Surface)
-    val trackBg by animateColorAsState(if (checked) Nf.Violet else Nf.Ink, colorSpec, label = "swTrack")
-    val trackBr by animateColorAsState(if (checked) Nf.Violet else trackBorderOff, colorSpec, label = "swBorder")
-    val thumbColor by animateColorAsState(if (checked) Nf.Ink else Nf.TextDim, colorSpec, label = "swThumbColor")
+    val progress by animateFloatAsState(if (checked) 1f else 0f, NfMotion.quickSpec(), label = "sw-p")
+    val trackBg = lerp(Nf.Ink, Nf.Violet, progress)
+    val trackBr = lerp(Nf.Line.compositeOver(Nf.Surface), Nf.Violet, progress)
+    val thumbColor = lerp(Nf.TextDim, Nf.Ink, progress)
     val thumbX by animateDpAsState(
         if (checked) 23.dp else 3.dp,
         spring(dampingRatio = 0.78f, stiffness = 520f),
@@ -3000,14 +2999,10 @@ internal fun NeifurSwitch(
 /** A setting that is either on or off: icon, what it does, and a switch. The whole row toggles it. */
 @Composable
 private fun ToggleRow(icon: ImageVector, title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    val colorSpec = NfMotion.colorSpec<Color>()
-    val boxOn = Nf.Violet.copy(alpha = 0.14f).compositeOver(Nf.Surface)
-    val boxOff = Nf.Ink.compositeOver(Nf.Surface)
-    val borderOn = Nf.Violet.copy(alpha = 0.36f).compositeOver(Nf.Surface)
-    val borderOff = Nf.Line.copy(alpha = 0.7f).compositeOver(Nf.Surface)
-    val tint by animateColorAsState(if (checked) Nf.Violet else Nf.TextDim, colorSpec, label = "tg")
-    val box by animateColorAsState(if (checked) boxOn else boxOff, colorSpec, label = "tgb")
-    val boxBorder by animateColorAsState(if (checked) borderOn else borderOff, colorSpec, label = "tgbb")
+    val progress by animateFloatAsState(if (checked) 1f else 0f, NfMotion.quickSpec(), label = "tg-p")
+    val box = lerp(Nf.Ink.compositeOver(Nf.Surface), Nf.Violet.copy(alpha = 0.14f).compositeOver(Nf.Surface), progress)
+    val boxBorder = lerp(Nf.Line.copy(alpha = 0.7f).compositeOver(Nf.Surface), Nf.Violet.copy(alpha = 0.36f).compositeOver(Nf.Surface), progress)
+    val tint = lerp(Nf.TextDim, Nf.Violet, progress)
     Row(
         Modifier.fillMaxWidth().pressable(0.985f) { onChange(!checked) }.padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,

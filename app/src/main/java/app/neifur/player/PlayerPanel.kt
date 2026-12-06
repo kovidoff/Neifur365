@@ -311,7 +311,7 @@ private fun TranslationRow(t: Translation, stream: StreamUi, isFav: Boolean, fav
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(t.author, style = Type.Title.copy(fontSize = 15.sp), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (on) Badge("Сейчас", kindTint(t.kind))
+                    if (on) Badge("Сейчас", Nf.Violet)
                 }
                 val people = t.details.takeIf { it.isNotBlank() }
                 Text(

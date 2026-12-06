@@ -905,8 +905,6 @@ private fun ShowcaseHero(
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         HorizontalPager(
             state = pager,
-            contentPadding = PaddingValues(horizontal = padH),
-            pageSpacing = 12.dp,
             beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxWidth(),
         ) { page ->
@@ -919,6 +917,7 @@ private fun ShowcaseHero(
             val surface = Nf.Surface
             Box(
                 Modifier
+                    .padding(horizontal = padH)
                     .fillMaxWidth()
                     .height(cardHeight)
                     .graphicsLayer {
