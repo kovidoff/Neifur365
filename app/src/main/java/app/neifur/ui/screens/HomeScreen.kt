@@ -11,6 +11,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,8 +27,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -82,6 +86,10 @@ import java.time.ZonedDateTime
 import app.neifur.downloads.DownloadedAnime
 import app.neifur.downloads.formatBytes
 import app.neifur.nfViewModel
+import app.neifur.seasonal.LocalWinterActive
+import app.neifur.seasonal.SnowBurstOverlay
+import app.neifur.seasonal.SnowfallOverlay
+import app.neifur.seasonal.WinterEvent
 import app.neifur.stub
 import app.neifur.ui.*
 import kotlinx.coroutines.Job
@@ -102,7 +110,13 @@ sealed interface Load<out T> {
 }
 
 /** The Home rows, all from the Anime 365 catalog. */
-data class HomeFeed(val ongoing: List<Series>, val popular: List<Series>, val thisYear: List<Series>, val movies: List<Series>)
+data class HomeFeed(
+    val ongoing: List<Series>,
+    val popular: List<Series>,
+    val thisYear: List<Series>,
+    val movies: List<Series>,
+    val winter: List<Series> = emptyList(),
+)
 
 class HomeVm(private val c: Container) : ViewModel() {
     val feed = MutableStateFlow<Load<HomeFeed>>(Load.Loading)
@@ -117,6 +131,7 @@ class HomeVm(private val c: Container) : ViewModel() {
     val downloads = c.downloads.state
     val history = c.historyState
     val picks = c.picksState
+    val wrappedDismissed = c.wrappedDismissedState
     var quickPlayBusyId by mutableStateOf<String?>(null)
         private set
     private var quickPlayJob: Job? = null
@@ -128,7 +143,7 @@ class HomeVm(private val c: Container) : ViewModel() {
         viewModelScope.launch {
             c.offlineCache.readHomeFeed()?.let { cached ->
                 if (feed.value is Load.Loading) {
-                    feed.value = Load.Ready(HomeFeed(cached.ongoing, cached.popular, cached.thisYear, cached.movies))
+                    feed.value = Load.Ready(HomeFeed(cached.ongoing, cached.popular, cached.thisYear, cached.movies, cached.winter))
                 }
             }
             load()
@@ -166,6 +181,7 @@ class HomeVm(private val c: Container) : ViewModel() {
     }
 
     fun forgetHistory(animeId: String) = viewModelScope.launch { c.prefs.removeFromHistory(animeId) }
+    fun dismissWrapped() = viewModelScope.launch { c.prefs.setWrappedDismissed(true) }
 
     fun quickPlay(
         ctx: Context,
@@ -243,7 +259,18 @@ class HomeVm(private val c: Container) : ViewModel() {
                     val popular = async { c.a365.catalog(limit = 24) }
                     val thisYear = async { c.a365.catalog(year = year, limit = 24) }
                     val movies = async { c.a365.catalog(type = "movie", limit = 24) }
-                    HomeFeed(ongoing.await(), popular.await(), thisYear.await().filterNot { it.airing }, movies.await())
+                    val winter = async {
+                        if (WinterEvent.ACTIVE) {
+                            runCatchingCancellable { c.a365.catalog(season = "winter", limit = 24) }.getOrDefault(emptyList())
+                        } else emptyList()
+                    }
+                    HomeFeed(
+                        ongoing = ongoing.await(),
+                        popular = popular.await(),
+                        thisYear = thisYear.await().filterNot { it.airing },
+                        movies = movies.await(),
+                        winter = winter.await(),
+                    )
                 }
             }.fold(
                 { loaded ->
@@ -257,6 +284,7 @@ class HomeVm(private val c: Container) : ViewModel() {
                                 popular = loaded.popular,
                                 thisYear = loaded.thisYear,
                                 movies = loaded.movies,
+                                winter = loaded.winter,
                             )
                         )
                     }
@@ -298,15 +326,20 @@ fun HomeScreen(
     onSearch: () -> Unit,
     onDownloads: () -> Unit = {},
     onSchedule: () -> Unit = {},
+    onOpenWrapped: () -> Unit = {},
 ) {
     val vm = nfViewModel { HomeVm(it) }
     val ctx = LocalContext.current
+    val haptics = rememberNfHaptics()
+    val winterActive = LocalWinterActive.current
     val feed by vm.feed.collectAsStateWithLifecycle()
     val scheduleRaw by vm.schedule.collectAsStateWithLifecycle()
     val history by vm.history.collectAsStateWithLifecycle()
     val picks by vm.picks.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
     val watchNext by vm.watchNext.collectAsStateWithLifecycle()
+    val wrappedDismissed by vm.wrappedDismissed.collectAsStateWithLifecycle()
+    var snowBurstTrigger by remember { mutableIntStateOf(0) }
     val cont = remember(history, lists.titles) { filterContinueWatching(history, lists.titles) }
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val offlineGroups = remember(downloads.items) { downloads.byAnime() }
@@ -448,6 +481,18 @@ fun HomeScreen(
                                 )
                             }
                         }
+                        if (winterActive && lists.loaded && lists.titles.isNotEmpty() && !wrappedDismissed) {
+                            item(key = "wrapped-invite", contentType = "wrapped-invite") {
+                                WrappedInviteCard(
+                                    padH = padH,
+                                    onOpen = onOpenWrapped,
+                                    onDismiss = {
+                                        haptics.tick()
+                                        vm.dismissWrapped()
+                                    },
+                                )
+                            }
+                        }
                         if (todayUpcoming.isNotEmpty()) item(key = "today", contentType = "today") {
                             Appear("today", 1, vm.appeared) {
                                 TodayTickerCard(todayUpcoming, now, padH, open, onSchedule) { s -> showQuick(s, null, "today", false) }
@@ -475,21 +520,53 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        val rows = listOf(
-                            "ongoing" to "Сейчас выходит", "year" to "Новинки года", "popular" to "Самое популярное", "movies" to "Полнометражные",
-                        )
+                        val rows = buildList {
+                            add("ongoing" to "Сейчас выходит")
+                            if (winterActive && !data?.winter.isNullOrEmpty()) {
+                                add("winter" to "Зимний сезон")
+                            }
+                            add("year" to "Новинки года")
+                            add("popular" to "Самое популярное")
+                            add("movies" to "Полнометражные")
+                        }
                         rows.forEachIndexed { i, (key, title) ->
                             item(key = key, contentType = "row") {
                                 val list = when (key) {
-                                    "ongoing" -> ongoingRow; "year" -> data?.thisYear; "popular" -> data?.popular
+                                    "ongoing" -> ongoingRow
+                                    "winter" -> data?.winter
+                                    "year" -> data?.thisYear
+                                    "popular" -> data?.popular
                                     else -> data?.movies
                                 }
-                                Appear(key, i + 3, vm.appeared, ready = list != null) { AnimeRow(title, key, list, marks, layout, open) { a -> showQuick(a.stub(), a, key, false) } }
+                                Appear(key, i + 3, vm.appeared, ready = list != null) {
+                                    AnimeRow(
+                                        title = title,
+                                        key = key,
+                                        list = list,
+                                        marks = marks,
+                                        layout = layout,
+                                        open = open,
+                                        seasonalBadge = key == "winter",
+                                    ) { a -> showQuick(a.stub(), a, key, false) }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+
+        if (winterActive) {
+            SnowfallOverlay(
+                modifier = Modifier.fillMaxWidth().height(340.dp).align(Alignment.TopCenter),
+                count = 22,
+                maxAlpha = 0.56f,
+                fadeOutBottom = true,
+            )
+            SnowBurstOverlay(
+                trigger = snowBurstTrigger,
+                modifier = Modifier.fillMaxWidth().height(340.dp).align(Alignment.TopCenter),
+            )
         }
 
         // Top bar: fades smoothly over the poster hero, or stays solid when there is no full-bleed backdrop.
@@ -529,7 +606,16 @@ fun HomeScreen(
                 }
                 .statusBarsPadding().padding(horizontal = padH, vertical = 10.dp)
         ) {
-            Wordmark(Modifier.align(Alignment.CenterStart))
+            Wordmark(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .then(
+                        if (winterActive) Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
+                            haptics.tick()
+                            snowBurstTrigger++
+                        } else Modifier
+                    )
+            )
             Row(
                 Modifier.align(Alignment.CenterEnd),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1103,10 +1189,36 @@ private fun ShowcaseHeroSkeleton(layout: ScreenLayout) {
 }
 
 @Composable
-private fun AnimeRow(title: String, key: String, list: List<Series>?, marks: Map<Long, ListStatus?>, layout: ScreenLayout, open: OpenAnime, onLongPress: (Series) -> Unit = {}) {
+private fun AnimeRow(
+    title: String,
+    key: String,
+    list: List<Series>?,
+    marks: Map<Long, ListStatus?>,
+    layout: ScreenLayout,
+    open: OpenAnime,
+    seasonalBadge: Boolean = false,
+    onLongPress: (Series) -> Unit = {},
+) {
     if (list != null && list.isEmpty()) return
     Column(Modifier.padding(top = 26.dp)) {
-        SectionTitle(title, horizontalPadding = layout.horizontalPadding)
+        SectionTitle(
+            title,
+            horizontalPadding = layout.horizontalPadding,
+            trailing = if (seasonalBadge) ({
+                Row(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(Nf.Violet.copy(alpha = 0.14f))
+                        .border(1.dp, Nf.Violet.copy(alpha = 0.30f), CircleShape)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Rounded.AcUnit, null, tint = Nf.Violet, modifier = Modifier.size(12.dp))
+                    Text("Зима", style = Type.Caption.copy(fontSize = 11.sp), color = Nf.Violet)
+                }
+            }) else null,
+        )
         Spacer(Modifier.height(14.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = layout.horizontalPadding), horizontalArrangement = Arrangement.spacedBy(if (layout.isTablet) 14.dp else 12.dp)) {
             if (list == null) items(if (layout.isTablet) 8 else 6) { PosterCardSkeleton(width = layout.posterCardWidth) }
@@ -1426,4 +1538,64 @@ fun continueLine(e: WatchEntry, listed: ListedTitle?): Pair<String, Float> {
 fun remaining(e: WatchEntry): String {
     val left = ((e.durationSec - e.positionSec) / 60).toInt().coerceAtLeast(0)
     return if (left <= 0) "почти досмотрено" else "осталось $left мин"
+}
+
+@Composable
+private fun WrappedInviteCard(
+    padH: androidx.compose.ui.unit.Dp,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val accent = Nf.Violet
+    val accentEnd = Nf.AccentEnd
+    val shape = RoundedCornerShape(22.dp)
+    Box(
+        Modifier
+            .padding(horizontal = padH)
+            .padding(top = 20.dp)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Nf.Surface)
+            .drawBehind {
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(accent.copy(alpha = 0.22f), accentEnd.copy(alpha = 0.08f), Color.Transparent),
+                        center = Offset(size.width * 0.12f, size.height * 0.25f),
+                        radius = size.maxDimension * 0.85f,
+                    )
+                )
+            }
+            .border(1.dp, accent.copy(alpha = 0.32f), shape)
+            .pressable(0.98f, onClick = onOpen)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.26f), accentEnd.copy(alpha = 0.20f))))
+                    .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.AcUnit, null, tint = accent, modifier = Modifier.size(21.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Твои итоги 2026", style = Type.Title.copy(fontSize = 15.5.sp), color = Nf.Text)
+                Text("Серии, любимые жанры и открытка для Telegram", style = Type.Caption, color = Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Nf.Ink.copy(alpha = 0.55f))
+                    .pressable(0.88f, onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Close, "Скрыть", tint = Nf.TextMute, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
 }

@@ -27,6 +27,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import app.neifur.R
+import app.neifur.seasonal.LocalNewYearMode
+import app.neifur.seasonal.LocalWinterActive
 
 val LocalNfColors = compositionLocalOf { resolvePalette(ThemeSurface.Midnight, AccentPreset.Violet) }
 val LocalAppearance = compositionLocalOf { AppearanceSettings() }
@@ -91,6 +93,8 @@ private val NeifurTypography = Typography().let { base ->
 @Composable
 fun NeifurTheme(
     appearance: AppearanceSettings = AppearanceSettings(),
+    winterActive: Boolean = false,
+    newYearMode: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -160,6 +164,8 @@ fun NeifurTheme(
             LocalAppearance provides appearance,
             LocalAccent provides accent,
             LocalShimmerPhase provides shimmerPhase,
+            LocalWinterActive provides winterActive,
+            LocalNewYearMode provides newYearMode,
             content = content,
         )
     }

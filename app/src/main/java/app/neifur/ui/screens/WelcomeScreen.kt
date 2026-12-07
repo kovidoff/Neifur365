@@ -68,6 +68,9 @@ import androidx.lifecycle.viewModelScope
 import app.neifur.Container
 import app.neifur.data.a365.Series
 import app.neifur.nfViewModel
+import app.neifur.seasonal.LocalWinterActive
+import app.neifur.seasonal.SnowfallOverlay
+import app.neifur.seasonal.WinterWordmarkHat
 import app.neifur.ui.Nf
 import app.neifur.ui.PosterImage
 import app.neifur.ui.ScoreBadge
@@ -127,6 +130,14 @@ fun WelcomeScreen() {
 
     Box(Modifier.fillMaxSize().background(Nf.Ink)) {
         Aurora(progress)
+        if (LocalWinterActive.current) {
+            SnowfallOverlay(
+                modifier = Modifier.fillMaxSize(),
+                count = 20,
+                maxAlpha = 0.48f,
+                fadeOutBottom = true,
+            )
+        }
         // The keyboard simply covers the bottom block (dots, "Позже"): nothing jumps or disappears. Only the
         // sign-in form moves, by the part of the keyboard that reaches above that block.
         var belowPager by remember { mutableIntStateOf(0) }
@@ -552,11 +563,22 @@ private fun Perk(icon: ImageVector, tint: Color, text: String) {
 /** "neifur" with 365 in a violet-to-pink pill: the same family as Neifur, with its own badge. */
 @Composable
 fun Wordmark(modifier: Modifier = Modifier, big: Boolean = false) {
+    val winter = LocalWinterActive.current
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "neifur", color = Nf.Text,
-            style = Type.Hero.copy(fontSize = if (big) 44.sp else 20.sp, lineHeight = if (big) 50.sp else 24.sp, letterSpacing = (if (big) -1.2 else -0.3).sp),
-        )
+        Box(contentAlignment = Alignment.TopStart) {
+            Text(
+                "neifur", color = Nf.Text,
+                style = Type.Hero.copy(fontSize = if (big) 44.sp else 20.sp, lineHeight = if (big) 50.sp else 24.sp, letterSpacing = (if (big) -1.2 else -0.3).sp),
+            )
+            if (winter) {
+                WinterWordmarkHat(
+                    big = big,
+                    modifier = Modifier
+                        .offset(x = if (big) (-4).dp else (-2).dp, y = if (big) (-10).dp else (-5).dp)
+                        .graphicsLayer { rotationZ = -12f },
+                )
+            }
+        }
         Text(
             "365", style = Type.Hero.copy(fontSize = if (big) 24.sp else 12.sp, lineHeight = if (big) 28.sp else 15.sp), color = Nf.Ink,
             modifier = Modifier.padding(start = if (big) 10.dp else 6.dp).clip(RoundedCornerShape(if (big) 12.dp else 7.dp))

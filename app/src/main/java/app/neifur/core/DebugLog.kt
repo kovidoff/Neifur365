@@ -45,6 +45,7 @@ data class DebugSummary(
     val online: Boolean,
     val cacheSize: String,
     val downloadsSize: String,
+    val labs: String = "по умолчанию",
 )
 
 private val URL_QUERY_RE = Regex("""(https?://[^\s?#"<>()\[\]]+)\?[^\s"'<>)\]]+""")
@@ -121,6 +122,7 @@ internal fun buildDebugReport(
     appendLine("Mirror: ${sanitizeDebugText(summary.mirror, 120)}")
     appendLine("Channel: ${sanitizeDebugText(summary.channel, 120)}")
     appendLine("Launcher Icon: ${sanitizeDebugText(summary.iconTitle, 80)}")
+    appendLine("Labs: ${sanitizeDebugText(summary.labs, 120)}")
     appendLine("Cache: ${summary.cacheSize} | Downloads: ${summary.downloadsSize}")
     appendLine()
     if (crash != null) {

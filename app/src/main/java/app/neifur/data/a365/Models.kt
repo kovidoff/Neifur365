@@ -236,6 +236,9 @@ data class ListEntry(
     val updatedAt: String? = null,
     val posterUrl: String? = null,
     val comment: String = "",
+    val startedAt: String? = null,
+    val endedAt: String? = null,
+    val rewatches: Int = 0,
 )
 
 /** The viewer's own record for one title; [status] null means "not in the list". */
@@ -288,6 +291,9 @@ data class AnimeListEntry(
         updatedAt = updatedDateTime,
         posterUrl = series.posterUrl,
         comment = comment.orEmpty(),
+        startedAt = startedDateTime,
+        endedAt = endedDateTime,
+        rewatches = rewatches,
     )
 
     fun toListRecord(): ListRecord = ListRecord(

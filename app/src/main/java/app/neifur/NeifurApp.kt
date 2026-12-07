@@ -24,6 +24,7 @@ import androidx.core.app.NotificationManagerCompat
 import app.neifur.core.buildHttpClient
 import app.neifur.core.runCatchingCancellable
 import app.neifur.player.PlayerActivity
+import app.neifur.data.LabsSettings
 import app.neifur.data.OfflineCache
 import app.neifur.data.Prefs
 import app.neifur.data.SavedAnime
@@ -158,6 +159,14 @@ class Container(app: Application) {
         .stateIn(scope, SharingStarted.Eagerly, "VoiceRu")
     val appearanceState: StateFlow<AppearanceSettings> = prefs.appearance
         .stateIn(scope, SharingStarted.Eagerly, AppearanceSettings())
+    val labsState: StateFlow<LabsSettings> = prefs.labs
+        .stateIn(scope, SharingStarted.Eagerly, LabsSettings())
+    val winterEnabledState: StateFlow<Boolean> = prefs.winterEnabled
+        .stateIn(scope, SharingStarted.Eagerly, true)
+    val wrappedDismissedState: StateFlow<Boolean> = prefs.wrappedDismissed
+        .stateIn(scope, SharingStarted.Eagerly, false)
+    val newYearSeenYearState: StateFlow<Int> = prefs.newYearSeenYear
+        .stateIn(scope, SharingStarted.Eagerly, 0)
 
     val downloads = DownloadManager(app, a365, prefs, http, scope, networkKey)
     val channels = ChannelPilot(a365, prefs, account, scope) {

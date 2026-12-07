@@ -153,6 +153,10 @@ class Prefs(private val context: Context) {
     private val KEY_WIFI_ONLY_DL = stringPreferencesKey("wifi_only_dl")
     private val KEY_PENDING_WATCHED = stringPreferencesKey("pending_watched")
     private val KEY_APPEARANCE = stringPreferencesKey("appearance")
+    private val KEY_LABS = stringPreferencesKey("labs_settings")
+    private val KEY_WINTER_ENABLED = stringPreferencesKey("winter_enabled")
+    private val KEY_WRAPPED_DISMISSED = stringPreferencesKey("wrapped_2026_dismissed")
+    private val KEY_NEW_YEAR_SEEN_YEAR = intPreferencesKey("new_year_seen_year")
 
     /** What belongs to one Anime 365 account rather than to the phone: put aside when another account signs in. */
     private val accountKeys = listOf(KEY_HISTORY, KEY_PICKS, KEY_ALERTS_SEEN, KEY_ALERTS_CHECKED, KEY_CHANNEL_CHECKED, KEY_PENDING_WATCHED)
@@ -636,6 +640,46 @@ class Prefs(private val context: Context) {
     suspend fun updateAppearance(transform: (AppearanceSettings) -> AppearanceSettings) = context.store.edit { p ->
         val next = transform(decodeAppearance(p[KEY_APPEARANCE]))
         p[KEY_APPEARANCE] = encodeAppearance(next)
+    }
+
+    // --- experimental labs & seasonal state (kept outside SettingsBackup) ---------------------------
+    val labs: Flow<LabsSettings> = context.store.data
+        .map { decodeLabs(it[KEY_LABS]) }
+        .distinctUntilChanged()
+
+    suspend fun setLabs(settings: LabsSettings) = context.store.edit {
+        it[KEY_LABS] = encodeLabs(settings)
+    }
+
+    suspend fun updateLabs(transform: (LabsSettings) -> LabsSettings) = context.store.edit { p ->
+        val next = transform(decodeLabs(p[KEY_LABS]))
+        p[KEY_LABS] = encodeLabs(next)
+    }
+
+    suspend fun resetLabs() = context.store.edit { it.remove(KEY_LABS) }
+
+    val winterEnabled: Flow<Boolean> = context.store.data
+        .map { it[KEY_WINTER_ENABLED] != "0" }
+        .distinctUntilChanged()
+
+    suspend fun setWinterEnabled(on: Boolean) = context.store.edit {
+        it[KEY_WINTER_ENABLED] = if (on) "1" else "0"
+    }
+
+    val wrappedDismissed: Flow<Boolean> = context.store.data
+        .map { it[KEY_WRAPPED_DISMISSED] == "1" }
+        .distinctUntilChanged()
+
+    suspend fun setWrappedDismissed(dismissed: Boolean) = context.store.edit {
+        if (dismissed) it[KEY_WRAPPED_DISMISSED] = "1" else it.remove(KEY_WRAPPED_DISMISSED)
+    }
+
+    val newYearSeenYear: Flow<Int> = context.store.data
+        .map { it[KEY_NEW_YEAR_SEEN_YEAR] ?: 0 }
+        .distinctUntilChanged()
+
+    suspend fun setNewYearSeenYear(year: Int) = context.store.edit {
+        if (year <= 0) it.remove(KEY_NEW_YEAR_SEEN_YEAR) else it[KEY_NEW_YEAR_SEEN_YEAR] = year
     }
 }
 

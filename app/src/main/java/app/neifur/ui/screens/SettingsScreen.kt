@@ -44,10 +44,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -75,6 +77,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
@@ -134,6 +137,9 @@ import app.neifur.core.DebugSummary
 import app.neifur.core.buildDebugReport
 import app.neifur.core.formatDebugTime
 import app.neifur.core.runCatchingCancellable
+import app.neifur.data.LabsSettings
+import app.neifur.data.NewYearNightOverride
+import app.neifur.data.WinterOverride
 import app.neifur.data.a365.AccountState
 import app.neifur.data.a365.ChannelSpeed
 import app.neifur.data.a365.ListStatus
@@ -141,8 +147,14 @@ import app.neifur.data.a365.MirrorHealth
 import app.neifur.data.a365.MirrorOrigin
 import app.neifur.data.a365.MirrorStatus
 import app.neifur.data.a365.VideoChannel
+import app.neifur.data.labsSummary
 import app.neifur.downloads.formatBytes
 import app.neifur.nfViewModel
+import app.neifur.seasonal.FestiveGarlandBar
+import app.neifur.seasonal.LocalWinterActive
+import app.neifur.seasonal.SnowfallOverlay
+import app.neifur.seasonal.WinterEvent
+import app.neifur.seasonal.winterCountdownText
 import app.neifur.ui.*
 import coil3.SingletonImageLoader
 import kotlinx.coroutines.Dispatchers
@@ -174,6 +186,7 @@ enum class SettingsSection(val route: String, val title: String, val subtitle: S
     Data("data", "Память и данные", "Скачанные серии, история и кэш обложек"),
     Support("support", "Поддержка", "Помочь развитию Neifur 365"),
     Debug("debug", "Дебаг", "Меню тестирования"),
+    Labs("labs", "Экспериментальные", "Бета-функции и сезонные переключатели"),
     ;
 
     companion object {
@@ -203,6 +216,8 @@ class SettingsVm(private val c: Container) : ViewModel() {
     val studios = c.prefs.favouriteStudios.eager(emptyList())
     val pickCount = c.prefs.pickCount.eager(0)
     val appearance = c.appearanceState
+    val labs = c.labsState
+    val winterEnabled = c.winterEnabledState
     /** Address in use, for "open on the site" links. */
     var base by mutableStateOf<String?>(null)
         private set
@@ -315,6 +330,10 @@ class SettingsVm(private val c: Container) : ViewModel() {
         c.prefs.updateAppearance(transform)
     }
     fun resetAppearance() = viewModelScope.launch { c.prefs.setAppearance(AppearanceSettings()) }
+    fun setWinterEnabled(on: Boolean) = viewModelScope.launch { c.prefs.setWinterEnabled(on) }
+    fun updateLabs(transform: (LabsSettings) -> LabsSettings) = viewModelScope.launch { c.prefs.updateLabs(transform) }
+    fun resetLabs() = viewModelScope.launch { c.prefs.resetLabs() }
+    fun resetWrappedDismissed() = viewModelScope.launch { c.prefs.setWrappedDismissed(false) }
 
     fun exportBackup(ctx: android.content.Context, uri: Uri) = viewModelScope.launch {
         runCatchingCancellable {
@@ -371,6 +390,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
 fun SettingsScreen(
     onOpenSection: (SettingsSection) -> Unit,
     onOpenGenre: (Int) -> Unit = {},
+    onOpenWrapped: () -> Unit = {},
     scrollTopSignal: Int = 0,
 ) {
     val vm = nfViewModel { SettingsVm(it) }
@@ -421,7 +441,7 @@ fun SettingsScreen(
             Text("Настройки", style = Type.Display, color = Nf.Text, modifier = Modifier.padding(start = padH, top = 14.dp, end = padH, bottom = 4.dp))
         }
 
-        item(key = "account") { Spacer(Modifier.height(10.dp)); AccountCard(vm, onOpenGenre) { confirmLogout = true } }
+        item(key = "account") { Spacer(Modifier.height(10.dp)); AccountCard(vm, onOpenGenre, onOpenWrapped) { confirmLogout = true } }
 
         item(key = "group-watch") {
             SectionLabel("Просмотр")
@@ -515,6 +535,8 @@ fun SettingsSectionScreen(
     owner: ViewModelStoreOwner,
     onDownloads: () -> Unit = {},
     onOpenSection: (SettingsSection) -> Unit = {},
+    onOpenWrapped: (Boolean) -> Unit = {},
+    onShowNewYear: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val vm = nfViewModel(owner = owner) { SettingsVm(it) }
@@ -537,6 +559,8 @@ fun SettingsSectionScreen(
     val studios by vm.studios.collectAsStateWithLifecycle()
     val pickCount by vm.pickCount.collectAsStateWithLifecycle()
     val appearance by vm.appearance.collectAsStateWithLifecycle()
+    val labs by vm.labs.collectAsStateWithLifecycle()
+    val winterEnabled by vm.winterEnabled.collectAsStateWithLifecycle()
     var activeIcon by remember { mutableStateOf(AppIconManager.current(ctx)) }
     var confirmHistory by remember { mutableStateOf(false) }
     var confirmPicks by remember { mutableStateOf(false) }
@@ -837,6 +861,8 @@ fun SettingsSectionScreen(
                     AppearanceSection(
                         appearance = appearance,
                         activeIcon = activeIcon,
+                        winterEnabled = winterEnabled,
+                        onToggleWinter = vm::setWinterEnabled,
                         onUpdate = vm::updateAppearance,
                         onOpenIcons = { onOpenSection(SettingsSection.AppIcon) },
                         onReset = {
@@ -876,10 +902,22 @@ fun SettingsSectionScreen(
                     DebugSection(
                         vm = vm,
                         activeIcon = activeIcon,
+                        onOpenLabs = { onOpenSection(SettingsSection.Labs) },
                         onWelcome = {
                             vm.showWelcome()
                             onBack()
                         },
+                        onNotice = { msg, err -> vm.notice = SettingsNotice(msg, err) },
+                    )
+                }
+            }
+
+            SettingsSection.Labs -> {
+                item(key = "labs") {
+                    LabsSection(
+                        vm = vm,
+                        onOpenDemoWrapped = { onOpenWrapped(true) },
+                        onShowNewYear = onShowNewYear,
                         onNotice = { msg, err -> vm.notice = SettingsNotice(msg, err) },
                     )
                 }
@@ -917,17 +955,39 @@ fun SettingsSectionScreen(
 private fun AppearanceSection(
     appearance: AppearanceSettings,
     activeIcon: AppIcon,
+    winterEnabled: Boolean,
+    onToggleWinter: (Boolean) -> Unit,
     onUpdate: ((AppearanceSettings) -> AppearanceSettings) -> Unit,
     onOpenIcons: () -> Unit,
     onReset: () -> Unit,
 ) {
     val haptics = rememberNfHaptics()
-    val accents = remember {
-        AccentPreset.entries.filter { it != AccentPreset.System || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S }
+    val winterActive = LocalWinterActive.current
+    val accents = remember(winterActive, appearance.accent) {
+        AccentPreset.entries.filter { preset ->
+            val okSystem = preset != AccentPreset.System || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            val okSeasonal = !preset.seasonal || winterActive || preset == appearance.accent
+            okSystem && okSeasonal
+        }
     }
     Column(Modifier.fillMaxWidth()) {
         // 1. Live miniature app preview reacting immediately to every preference change
         AppearanceLivePreview(appearance)
+
+        if (WinterEvent.ACTIVE) {
+            Spacer(Modifier.height(12.dp))
+            Card {
+                ToggleRow(
+                    icon = Icons.Rounded.AcUnit,
+                    title = "Новогоднее оформление",
+                    hint = "Лёгкий снег, зимний декор и Итоги года 2026",
+                    checked = winterEnabled,
+                ) { on ->
+                    haptics.tick()
+                    onToggleWinter(on)
+                }
+            }
+        }
 
         Spacer(Modifier.height(12.dp))
 
@@ -979,9 +1039,10 @@ private fun AppearanceSection(
 
             Divider()
 
+            val cols = if (accents.size > 6) 4 else 3
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                accents.chunked(3).forEach { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                accents.chunked(cols).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         row.forEach { preset ->
                             AccentSwatch(
                                 preset = preset,
@@ -995,24 +1056,10 @@ private fun AppearanceSection(
                                 },
                             )
                         }
-                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
-
-            Divider()
-
-            SettingTitle("Углы обложек", "Скругление постеров во всём приложении")
-            Segmented(
-                options = PosterCorners.entries.map { it to it.title },
-                selected = appearance.posterCorners,
-                onPick = { picked ->
-                    if (appearance.posterCorners != picked) {
-                        haptics.tick()
-                        onUpdate { it.copy(posterCorners = picked) }
-                    }
-                },
-            )
 
             Divider()
 
@@ -1419,21 +1466,37 @@ private fun AccentSwatch(preset: AccentPreset, selected: Boolean, modifier: Modi
     } else {
         preset.primary to preset.secondary
     }
-    val ringColor by animateColorAsState(if (selected) p else Nf.Line, NfMotion.colorSpec(), label = "ac-ring")
+    val progress by animateFloatAsState(if (selected) 1f else 0f, NfMotion.quickSpec(), label = "ac-sel")
+    val ringColor = lerp(Nf.Line, p, progress)
     Column(
         modifier.clip(RoundedCornerShape(14.dp)).pressable(0.92f, onClick = onClick).padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            Modifier.size(42.dp).clip(CircleShape)
-                .border(if (selected) 2.dp else 1.dp, ringColor, CircleShape)
-                .padding(4.dp)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(p, s))),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) {
-                Icon(Icons.Rounded.Check, null, tint = Nf.Ink, modifier = Modifier.size(16.dp))
+        Box(contentAlignment = Alignment.TopEnd) {
+            Box(
+                Modifier.size(42.dp).clip(CircleShape)
+                    .border(if (selected) 2.dp else 1.dp, ringColor, CircleShape)
+                    .padding(4.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(p, s))),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(Icons.Rounded.Check, null, tint = Nf.Ink, modifier = Modifier.size(16.dp))
+                }
+            }
+            if (preset.seasonal) {
+                Box(
+                    Modifier
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(Nf.Surface)
+                        .border(1.dp, p.copy(alpha = 0.7f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.AcUnit, null, tint = p, modifier = Modifier.size(10.dp))
+                }
             }
         }
         Spacer(Modifier.height(5.dp))
@@ -1737,6 +1800,7 @@ private enum class DebugLogFilter(val label: String) {
 private fun DebugSection(
     vm: SettingsVm,
     activeIcon: AppIcon,
+    onOpenLabs: () -> Unit,
     onWelcome: () -> Unit,
     onNotice: (String, Boolean) -> Unit,
 ) {
@@ -1748,6 +1812,7 @@ private fun DebugSection(
     val online by vm.online.collectAsStateWithLifecycle()
     val channel by vm.channel.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
+    val labs by vm.labs.collectAsStateWithLifecycle()
 
     var filter by remember { mutableStateOf(DebugLogFilter.All) }
     var showAllEvents by remember { mutableStateOf(false) }
@@ -1765,7 +1830,7 @@ private fun DebugSection(
             .joinToString(" ")
             .ifBlank { "Android" }
     }
-    val summary = remember(activeMirror, activeChannel, activeIcon, online, vm.cacheBytes, downloads.totalBytes) {
+    val summary = remember(activeMirror, activeChannel, activeIcon, online, vm.cacheBytes, downloads.totalBytes, labs) {
         DebugSummary(
             versionName = BuildConfig.VERSION_NAME,
             versionCode = BuildConfig.VERSION_CODE,
@@ -1779,6 +1844,7 @@ private fun DebugSection(
             online = online,
             cacheSize = vm.cacheBytes?.let(::formatBytes) ?: "—",
             downloadsSize = formatBytes(downloads.totalBytes),
+            labs = labsSummary(labs),
         )
     }
 
@@ -1926,6 +1992,21 @@ private fun DebugSection(
         }
 
         Spacer(Modifier.height(12.dp))
+        Card(padding = 6.dp) {
+            NavRow(
+                icon = Icons.Rounded.Science,
+                tint = Nf.Violet,
+                title = SettingsSection.Labs.title,
+                summary = labsSummary(labs),
+                badge = if (labs != LabsSettings()) Nf.Violet else null,
+                onClick = {
+                    haptics.tick()
+                    onOpenLabs()
+                },
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
         Card {
             SettingTitle("Отчёт для баг-репорта", "Сводка устройства, последний сбой и журнал без личных данных")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1966,6 +2047,7 @@ private fun DebugSection(
             DebugInfoRow("Видеоканал", summary.channel)
             DebugInfoRow("Иконка", activeIcon.title)
             DebugInfoRow("Оформление", appearanceSummary(LocalAppearance.current))
+            DebugInfoRow("Эксперименты", labsSummary(labs))
             DebugInfoRow("Кэш / Загрузки", "${summary.cacheSize} / ${summary.downloadsSize}")
         }
 
@@ -2113,6 +2195,145 @@ private fun DebugSection(
                     ) {
                         Text("Показать все (${filtered.size})", style = Type.Label, color = Nf.TextDim)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LabsSection(
+    vm: SettingsVm,
+    onOpenDemoWrapped: () -> Unit,
+    onShowNewYear: () -> Unit,
+    onNotice: (String, Boolean) -> Unit,
+) {
+    val haptics = rememberNfHaptics()
+    val padH = rememberScreenLayout().horizontalPadding
+    val labs by vm.labs.collectAsStateWithLifecycle()
+
+    Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.padding(horizontal = padH).fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                .background(Brush.linearGradient(listOf(Nf.Violet.copy(alpha = 0.18f), Nf.AccentEnd.copy(alpha = 0.08f), Nf.Surface)))
+                .border(1.dp, Nf.Violet.copy(alpha = 0.34f), RoundedCornerShape(24.dp))
+                .padding(20.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
+                        .background(Nf.Violet.copy(alpha = 0.18f))
+                        .border(1.dp, Nf.Violet.copy(alpha = 0.35f), RoundedCornerShape(13.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Science, null, tint = Nf.Violet, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "LABS",
+                    style = Type.Overline.copy(fontSize = 10.5.sp),
+                    color = Nf.Violet,
+                    modifier = Modifier.clip(CircleShape)
+                        .background(Nf.Violet.copy(alpha = 0.15f))
+                        .border(1.dp, Nf.Violet.copy(alpha = 0.32f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+            Text("Экспериментальные настройки", style = Type.Title.copy(fontSize = 16.5.sp), color = Nf.Text, modifier = Modifier.padding(top = 14.dp))
+            Text(
+                "Флаги для проверки сезонных эффектов и будущих функций в разработке. Изменения действуют мгновенно и не попадают в резервную копию.",
+                style = Type.Caption,
+                color = Nf.TextDim,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Card {
+            SettingTitle("Зимнее оформление", "Принудительно включить или отключить независимо от даты и настроек")
+            Segmented(
+                options = WinterOverride.entries.map { it to it.title },
+                selected = labs.winterOverride,
+                onPick = { picked ->
+                    if (labs.winterOverride != picked) {
+                        haptics.tick()
+                        vm.updateLabs { it.copy(winterOverride = picked) }
+                    }
+                },
+            )
+            Divider()
+            SettingTitle("Новогодняя ночь", "Режим поздравления и праздничного отсчёта")
+            Segmented(
+                options = NewYearNightOverride.entries.map { it to it.title },
+                selected = labs.newYearNightOverride,
+                onPick = { picked ->
+                    if (labs.newYearNightOverride != picked) {
+                        haptics.tick()
+                        vm.updateLabs { it.copy(newYearNightOverride = picked) }
+                    }
+                },
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Card {
+            SettingTitle("Быстрые проверки", "Запуск сезонных экранов и сброс состояний")
+            DebugActionRow(
+                icon = Icons.Rounded.AcUnit,
+                tint = Nf.Violet,
+                title = "Открыть Итоги 2026 (демо)",
+                subtitle = "Показывает все слайды с тестовыми данными",
+            ) {
+                haptics.tick()
+                onOpenDemoWrapped()
+            }
+            Divider()
+            DebugActionRow(
+                icon = Icons.Rounded.Celebration,
+                tint = Nf.Amber,
+                title = "Показать поздравление 31 декабря",
+                subtitle = "Принудительно открыть новогоднее окно сейчас",
+            ) {
+                haptics.confirm()
+                onShowNewYear()
+            }
+            Divider()
+            DebugActionRow(
+                icon = Icons.Rounded.AutoAwesome,
+                tint = Nf.Mint,
+                title = "Вернуть баннер Итогов на Главную",
+                subtitle = "Снова покажет приглашение, если вы его смахнули",
+            ) {
+                haptics.tick()
+                vm.resetWrappedDismissed()
+                onNotice("Баннер Итогов снова появится на Главной", false)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = labs != LabsSettings(),
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Box(
+                Modifier
+                    .padding(horizontal = padH)
+                    .padding(top = 12.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Nf.Surface)
+                    .border(1.dp, Nf.Line, RoundedCornerShape(18.dp))
+                    .pressable(0.97f) {
+                        haptics.tick()
+                        vm.resetLabs()
+                        onNotice("Эксперименты сброшены", false)
+                    }
+                    .padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.RestartAlt, null, tint = Nf.TextDim, modifier = Modifier.size(18.dp))
+                    Text("Сбросить все эксперименты", style = Type.Label, color = Nf.TextDim)
                 }
             }
         }
@@ -2451,16 +2672,21 @@ private fun formatCount(n: Int): String {
 }
 
 @Composable
-private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onLogout: () -> Unit) {
+private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onOpenWrapped: () -> Unit = {}, onLogout: () -> Unit) {
     val state by vm.account.collectAsStateWithLifecycle()
     val lists by vm.lists.collectAsStateWithLifecycle()
+    val labs by vm.labs.collectAsStateWithLifecycle()
+    val winterActive = LocalWinterActive.current
     val ctx = LocalContext.current
     var signIn by remember { mutableStateOf(false) }
     val padH = rememberScreenLayout().horizontalPadding
     val accent = Nf.Violet
     val accentEnd = Nf.AccentEnd
+    val countdown = remember(winterActive, labs.newYearNightOverride) {
+        if (winterActive) winterCountdownText(override = labs.newYearNightOverride) else null
+    }
     // Soft ambient radial glow avoids muddy diagonal color bands regardless of which accent preset is active.
-    Column(
+    Box(
         Modifier.padding(horizontal = padH).fillMaxWidth().clip(RoundedCornerShape(26.dp))
             .background(Nf.Surface)
             .drawBehind {
@@ -2472,8 +2698,20 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onLogou
                     )
                 )
             }
-            .border(1.dp, accent.copy(alpha = 0.24f), RoundedCornerShape(26.dp)).padding(18.dp)
+            .border(1.dp, accent.copy(alpha = 0.24f), RoundedCornerShape(26.dp))
     ) {
+        if (winterActive) {
+            SnowfallOverlay(
+                modifier = Modifier.matchParentSize(),
+                count = 8,
+                maxAlpha = 0.34f,
+                fadeOutBottom = true,
+            )
+            FestiveGarlandBar(
+                modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 14.dp),
+            )
+        }
+        Column(Modifier.fillMaxWidth().padding(18.dp)) {
         AnimatedContent(
             targetState = state,
             contentKey = { it::class },
@@ -2568,7 +2806,50 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onLogou
                             onDismiss = { statsOpen = false },
                             onRetry = vm::refreshLists,
                             onOpenGenre = onOpenGenre,
+                            onOpenWrapped = onOpenWrapped,
                         )
+                    }
+
+                    if (winterActive && (countdown != null || (lists.loaded && lists.titles.isNotEmpty()))) {
+                        Row(
+                            Modifier.padding(top = 12.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (countdown != null) {
+                                Row(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(Nf.Ink.copy(alpha = 0.55f))
+                                        .border(1.dp, Nf.Line, RoundedCornerShape(13.dp))
+                                        .padding(horizontal = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.AcUnit, null, tint = Nf.Violet, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(countdown, style = Type.Caption, color = Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (lists.loaded && lists.titles.isNotEmpty()) {
+                                Row(
+                                    Modifier
+                                        .then(if (countdown == null) Modifier.fillMaxWidth() else Modifier)
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(Brush.horizontalGradient(listOf(Nf.Violet, Nf.AccentEnd)))
+                                        .pressable(0.95f, onClick = onOpenWrapped)
+                                        .padding(horizontal = 13.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.AutoAwesome, null, tint = Nf.Ink, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Итоги 2026", style = Type.Label, color = Nf.Ink, maxLines = 1)
+                                }
+                            }
+                        }
                     }
 
                     vm.base?.let { b ->
@@ -2596,6 +2877,7 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onLogou
                 }
             }
         }
+    }
     }
     if (signIn) SignInSheet(onDismiss = { signIn = false }, onDone = { signIn = false })
 }

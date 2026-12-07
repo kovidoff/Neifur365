@@ -29,6 +29,7 @@ data class CachedHomeFeed(
     val popular: List<Series>,
     val thisYear: List<Series>,
     val movies: List<Series>,
+    val winter: List<Series> = emptyList(),
 )
 
 /**

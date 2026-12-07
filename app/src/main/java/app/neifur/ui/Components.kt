@@ -96,7 +96,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Refresh
+import app.neifur.seasonal.LocalWinterActive
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -608,8 +610,9 @@ fun NfPullToRefreshBox(
                                             style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
                                         )
                                     }
+                                    val winter = LocalWinterActive.current
                                     Icon(
-                                        Icons.Rounded.Refresh,
+                                        if (winter) Icons.Rounded.AcUnit else Icons.Rounded.Refresh,
                                         contentDescription = "Обновление",
                                         tint = if (raw >= 1f) accent else Nf.TextDim,
                                         modifier = Modifier

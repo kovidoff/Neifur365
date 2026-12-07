@@ -193,6 +193,7 @@ fun LibraryScreen(
     scrollTopSignal: Int = 0,
     onDownloads: () -> Unit = {},
     onOpenGenre: (Int) -> Unit = {},
+    onOpenWrapped: () -> Unit = {},
 ) {
     val vm = nfViewModel { LibraryVm(it) }
     val account by vm.account.collectAsStateWithLifecycle()
@@ -397,6 +398,7 @@ fun LibraryScreen(
             onDismiss = { statsOpen = false },
             onRetry = vm::refresh,
             onOpenGenre = onOpenGenre,
+            onOpenWrapped = onOpenWrapped,
         )
     }
 }

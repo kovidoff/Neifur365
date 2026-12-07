@@ -24,11 +24,11 @@ enum class AppIcon(
     Violet(
         id = "violet",
         aliasName = "app.neifur.MainActivity",
-        title = "Фиолетовое свечение",
-        shortTitle = "Фиолетовая",
-        tagline = "Фирменная палитра Neifur 365",
-        bgRes = R.drawable.ic_app_violet_bg,
-        fgRes = R.drawable.ic_app_violet_fg,
+        title = "Зимнее свечение",
+        shortTitle = "Зимняя",
+        tagline = "Новогодняя версия стандартной иконки",
+        bgRes = R.drawable.ic_app_winter_bg,
+        fgRes = R.drawable.ic_app_winter_fg,
         isDefault = true,
     ),
     Classic(

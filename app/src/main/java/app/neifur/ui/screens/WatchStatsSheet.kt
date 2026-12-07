@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.ListsState
 import app.neifur.data.a365.Profile
+import app.neifur.seasonal.LocalWinterActive
 import app.neifur.ui.*
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -157,6 +159,7 @@ fun WatchStatsSheet(
     onDismiss: () -> Unit,
     onRetry: (() -> Unit)? = null,
     onOpenGenre: ((Int) -> Unit)? = null,
+    onOpenWrapped: (() -> Unit)? = null,
 ) {
     val statsKey = remember(lists.titles) {
         lists.titles.entries.map { it.key to it.value.entry }
@@ -426,6 +429,28 @@ fun WatchStatsSheet(
                                             }
                                         }
                                     }
+                                }
+                            }
+
+                            if (LocalWinterActive.current && onOpenWrapped != null) {
+                                Spacer(Modifier.height(14.dp))
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.horizontalGradient(listOf(Nf.Violet, Nf.AccentEnd)))
+                                        .pressable(0.96f) {
+                                            dismiss()
+                                            onOpenWrapped()
+                                        }
+                                        .padding(horizontal = 18.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.AcUnit, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Открыть Итоги 2026", style = Type.Label, color = Nf.Ink)
                                 }
                             }
                         }

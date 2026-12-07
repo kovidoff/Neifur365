@@ -52,7 +52,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import app.neifur.seasonal.LocalWinterActive
+import app.neifur.seasonal.NewYearCelebrationOverlay
+import app.neifur.seasonal.WrappedScreen
+import app.neifur.seasonal.celebrationTargetYear
+import app.neifur.seasonal.isNewYearCelebration
+import app.neifur.seasonal.isWinterUiActive
 import app.neifur.ui.*
+import kotlinx.coroutines.launch
 import app.neifur.ui.screens.CatalogScreen
 import app.neifur.ui.screens.DetailScreen
 import app.neifur.ui.screens.DownloadsScreen
@@ -90,7 +97,15 @@ class AppActivity : ComponentActivity() {
         if (savedInstanceState == null) takeOpenRequest(intent)
         setContent {
             val appearance by container.appearanceState.collectAsStateWithLifecycle()
-            NeifurTheme(appearance) {
+            val labs by container.labsState.collectAsStateWithLifecycle()
+            val winterEnabled by container.winterEnabledState.collectAsStateWithLifecycle()
+            val winterActive = remember(winterEnabled, labs.winterOverride) {
+                isWinterUiActive(winterEnabled, labs.winterOverride)
+            }
+            val newYearMode = remember(winterActive, labs.newYearNightOverride) {
+                isNewYearCelebration(labs.newYearNightOverride, winterActive = winterActive)
+            }
+            NeifurTheme(appearance, winterActive = winterActive, newYearMode = newYearMode) {
                 val inkArgb = Nf.Ink.toArgb()
                 SideEffect { window.decorView.setBackgroundColor(inkArgb) }
                 AppRoot()
@@ -164,7 +179,27 @@ typealias OpenAnime = (stub: AnimeStub, origin: String) -> Unit
 private fun AppRoot() {
     val nav = rememberNavController()
     val container = LocalContext.current.container
+    val scope = rememberCoroutineScope()
     val onboarded by container.onboardedState.collectAsStateWithLifecycle()
+    val labs by container.labsState.collectAsStateWithLifecycle()
+    val lists by container.lists.state.collectAsStateWithLifecycle()
+    val newYearSeenYear by container.newYearSeenYearState.collectAsStateWithLifecycle()
+    val winterActive = LocalWinterActive.current
+    val newYearMode = app.neifur.seasonal.LocalNewYearMode.current
+    val targetYear = remember { celebrationTargetYear() }
+    var showNewYearModal by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(newYearMode, onboarded, newYearSeenYear) {
+        if (newYearMode && onboarded == true && newYearSeenYear < targetYear) {
+            showNewYearModal = true
+            container.prefs.setNewYearSeenYear(targetYear)
+        }
+    }
+
+    val openWrapped: (Boolean) -> Unit = { demo ->
+        val useDemo = demo || labs.wrappedDemo
+        nav.navigate("wrapped?demo=$useDemo") { launchSingleTop = true }
+    }
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
     val open: OpenAnime = { stub, origin ->
@@ -249,6 +284,7 @@ private fun AppRoot() {
                                 onSearch = { nav.openCatalogTab() },
                                 onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
                                 onSchedule = { nav.navigate("schedule") { launchSingleTop = true } },
+                                onOpenWrapped = { openWrapped(false) },
                             )
                         }
                     }
@@ -273,6 +309,7 @@ private fun AppRoot() {
                                     pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreIds = setOf(gid))
                                     nav.openCatalogTab()
                                 },
+                                onOpenWrapped = { openWrapped(false) },
                             )
                         }
                     }
@@ -283,6 +320,7 @@ private fun AppRoot() {
                                 pendingCatalogQuery = app.neifur.ui.screens.CatalogQuery(genreIds = setOf(gid))
                                 nav.openCatalogTab()
                             },
+                            onOpenWrapped = { openWrapped(false) },
                             scrollTopSignal = settingsTop,
                         )
                     }
@@ -301,9 +339,34 @@ private fun AppRoot() {
                             owner = owner,
                             onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
                             onOpenSection = { s -> if (s != section) nav.navigate("settings/${s.route}") },
+                            onOpenWrapped = openWrapped,
+                            onShowNewYear = {
+                                scope.launch { container.prefs.setNewYearSeenYear(targetYear) }
+                                showNewYearModal = true
+                            },
                             onBack = { nav.popBackStack() },
                         )
                         else LaunchedEffect(Unit) { nav.popBackStack() }
+                    }
+                    composable(
+                        "wrapped?demo={demo}",
+                        arguments = listOf(navArgument("demo") { type = NavType.BoolType; defaultValue = false }),
+                        enterTransition = {
+                            fadeIn(tween(260, easing = NfMotion.EaseStandard)) +
+                                scaleIn(tween(300, easing = NfMotion.EaseEmphasized), initialScale = 0.96f)
+                        },
+                        exitTransition = { fadeOut(tween(180)) },
+                        popEnterTransition = { EnterTransition.None },
+                        popExitTransition = {
+                            fadeOut(tween(220, easing = NfMotion.EaseStandard)) +
+                                scaleOut(tween(240, easing = NfMotion.EaseStandard), targetScale = 0.95f)
+                        },
+                    ) { e ->
+                        val demo = e.arguments?.getBoolean("demo") == true
+                        WrappedScreen(
+                            demoMode = demo,
+                            onClose = { nav.popBackStack() },
+                        )
                     }
                     composable(
                         "downloads",
@@ -395,6 +458,18 @@ private fun AppRoot() {
                         WelcomeScreen()
                     }
                 }
+
+                val canOpenWrappedFromModal = winterActive && lists.loaded && lists.titles.isNotEmpty()
+                NewYearCelebrationOverlay(
+                    visible = showNewYearModal && onboarded == true,
+                    year = targetYear,
+                    canOpenWrapped = canOpenWrappedFromModal,
+                    onOpenWrapped = {
+                        showNewYearModal = false
+                        openWrapped(false)
+                    },
+                    onDismiss = { showNewYearModal = false },
+                )
             }
         }
     }

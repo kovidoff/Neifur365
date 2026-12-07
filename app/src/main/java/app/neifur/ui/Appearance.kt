@@ -26,12 +26,15 @@ enum class AccentPreset(
     val title: String,
     val primary: Color,
     val secondary: Color,
+    val seasonal: Boolean = false,
 ) {
     Violet("violet", "Фиолетовый", Color(0xFF9B7BFF), Color(0xFFFF6B9A)),
     Sakura("sakura", "Сакура", Color(0xFFFF6B9A), Color(0xFFC084FC)),
     Mint("mint", "Мята", Color(0xFF52E5A8), Color(0xFF5CC8FF)),
     Amber("amber", "Закат", Color(0xFFFFB85C), Color(0xFFFF6B8A)),
     Ocean("ocean", "Океан", Color(0xFF63B3FF), Color(0xFF9B7BFF)),
+    Aurora("aurora", "Сияние", Color(0xFF7CE8FF), Color(0xFF5EEAD4), seasonal = true),
+    Festive("festive", "Рубин", Color(0xFFFF6B81), Color(0xFFFFD166), seasonal = true),
     System("system", "Системный", Color(0xFF9B7BFF), Color(0xFFFF6B9A)),
     ;
 
