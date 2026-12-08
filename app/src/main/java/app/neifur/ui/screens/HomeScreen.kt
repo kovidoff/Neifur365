@@ -53,7 +53,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,7 +75,6 @@ import app.neifur.core.userMessage
 import app.neifur.data.CachedHomeFeed
 import app.neifur.data.WatchEntry
 import app.neifur.data.a365.ListStatus
-import app.neifur.data.a365.ListsState
 import app.neifur.data.a365.ListedTitle
 import app.neifur.data.a365.Series
 import app.neifur.data.a365.WatchNextItem
@@ -89,12 +87,10 @@ import app.neifur.downloads.DownloadedAnime
 import app.neifur.downloads.formatBytes
 import app.neifur.nfViewModel
 import app.neifur.seasonal.LocalWinterActive
-import app.neifur.seasonal.SnowBurstOverlay
 import app.neifur.seasonal.SnowfallOverlay
 import app.neifur.seasonal.WinterEvent
 import app.neifur.stub
 import app.neifur.ui.*
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -342,7 +338,6 @@ fun HomeScreen(
     val lists by vm.lists.collectAsStateWithLifecycle()
     val watchNext by vm.watchNext.collectAsStateWithLifecycle()
     val wrappedDismissed by vm.wrappedDismissed.collectAsStateWithLifecycle()
-    var snowBurstTrigger by remember { mutableIntStateOf(0) }
     val cont = remember(history, lists.titles) { filterContinueWatching(history, lists.titles) }
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val offlineGroups = remember(downloads.items) { downloads.byAnime() }
@@ -387,11 +382,7 @@ fun HomeScreen(
     var quickOrigin by remember { mutableStateOf("home") }
     var notice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(notice) { if (notice != null) { delay(2800); notice = null } }
-    var blizzardBoost by remember { mutableStateOf(false) }
     var hatBounceTrigger by remember { mutableIntStateOf(0) }
-    var logoTapCount by remember { mutableIntStateOf(0) }
-    var lastLogoTapMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(blizzardBoost) { if (blizzardBoost) { delay(3200); blizzardBoost = false } }
     val showQuick: (AnimeStub, Series?, String, Boolean) -> Unit = { stub, series, origin, fromHistory ->
         quickOrigin = origin
         quick = Triple(stub, series, fromHistory)
@@ -493,7 +484,6 @@ fun HomeScreen(
                             item(key = "wrapped-invite", contentType = "wrapped-invite") {
                                 WrappedInviteCard(
                                     padH = padH,
-                                    lists = lists,
                                     onOpen = onOpenWrapped,
                                     onDismiss = {
                                         haptics.tick()
@@ -566,20 +556,6 @@ fun HomeScreen(
             }
         }
 
-        if (winterActive) {
-            SnowfallOverlay(
-                modifier = Modifier.fillMaxWidth().height(340.dp).align(Alignment.TopCenter),
-                count = 22,
-                maxAlpha = 0.56f,
-                fadeOutBottom = true,
-                blizzardBoost = blizzardBoost,
-            )
-            SnowBurstOverlay(
-                trigger = snowBurstTrigger,
-                modifier = Modifier.fillMaxWidth().height(340.dp).align(Alignment.TopCenter),
-            )
-        }
-
         // Top bar: fades smoothly over the poster hero, or stays solid when there is no full-bleed backdrop.
         val density = LocalDensity.current
         val barStartPx = remember(density) { with(density) { 80.dp.toPx() } }
@@ -589,6 +565,12 @@ fun HomeScreen(
             derivedStateOf {
                 if (heroStyle != HomeHeroStyle.Poster || listState.firstVisibleItemIndex > 0) 1f
                 else ((listState.firstVisibleItemScrollOffset - barStartPx) / barSpanPx).coerceIn(0f, 1f)
+            }
+        }
+        val snowAlpha by remember(barSpanPx) {
+            derivedStateOf {
+                if (listState.firstVisibleItemIndex > 0) 0f
+                else (1f - listState.firstVisibleItemScrollOffset / barSpanPx).coerceIn(0f, 1f)
             }
         }
         val showDivider by remember(dividerThresholdPx, heroStyle) {
@@ -615,59 +597,62 @@ fun HomeScreen(
                         drawRect(lineColor.copy(alpha = 0.7f), topLeft = Offset(0f, size.height - h), size = androidx.compose.ui.geometry.Size(size.width, h))
                     }
                 }
-                .statusBarsPadding().padding(horizontal = padH, vertical = 10.dp)
+                .clipToBounds(),
         ) {
-            Wordmark(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .then(
-                        if (winterActive) Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
-                            val now = System.currentTimeMillis()
-                            val nextCount = if (now - lastLogoTapMs < 1400L) logoTapCount + 1 else 1
-                            lastLogoTapMs = now
-                            hatBounceTrigger++
-                            snowBurstTrigger++
-                            haptics.tick()
-                            if (nextCount >= 5) {
-                                logoTapCount = 0
-                                blizzardBoost = true
-                                notice = "Метель! Счастливой зимы ❄️"
-                            } else {
-                                logoTapCount = nextCount
-                            }
-                        } else Modifier
-                    ),
-                hatBounceTrigger = hatBounceTrigger,
-            )
-            Row(
-                Modifier.align(Alignment.CenterEnd),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            if (winterActive && snowAlpha > 0.01f) {
+                SnowfallOverlay(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer { alpha = snowAlpha },
+                    count = 14,
+                    maxAlpha = 0.44f,
+                    fadeOutBottom = true,
+                )
+            }
+            Box(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = padH, vertical = 10.dp),
             ) {
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape).background(actionBg)
-                        .border(1.dp, actionBorder, CircleShape)
-                        .pressable(0.9f, onClick = onSchedule),
-                    contentAlignment = Alignment.Center,
+                Wordmark(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .then(
+                            if (winterActive) Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
+                                hatBounceTrigger++
+                                haptics.tick()
+                            } else Modifier
+                        ),
+                    hatBounceTrigger = hatBounceTrigger,
+                )
+                Row(
+                    Modifier.align(Alignment.CenterEnd),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.CalendarMonth, "Расписание", tint = Nf.Text, modifier = Modifier.size(20.dp))
-                    if (todayAiring.isNotEmpty()) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(7.dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(Nf.Mint),
-                        )
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).background(actionBg)
+                            .border(1.dp, actionBorder, CircleShape)
+                            .pressable(0.9f, onClick = onSchedule),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.CalendarMonth, "Расписание", tint = Nf.Text, modifier = Modifier.size(20.dp))
+                        if (todayAiring.isNotEmpty()) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(7.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Nf.Mint),
+                            )
+                        }
                     }
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).background(actionBg)
+                            .border(1.dp, actionBorder, CircleShape)
+                            .pressable(0.9f, onClick = onSearch),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Rounded.Search, "Поиск", tint = Nf.Text, modifier = Modifier.size(22.dp)) }
                 }
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape).background(actionBg)
-                        .border(1.dp, actionBorder, CircleShape)
-                        .pressable(0.9f, onClick = onSearch),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.Search, "Поиск", tint = Nf.Text, modifier = Modifier.size(22.dp)) }
             }
         }
 
@@ -1573,74 +1558,48 @@ internal fun filterWinterSeasonRow(winter: List<Series>?, ongoing: List<Series>?
 @Composable
 private fun WrappedInviteCard(
     padH: androidx.compose.ui.unit.Dp,
-    lists: ListsState,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val accent = Nf.Violet
     val accentEnd = Nf.AccentEnd
     val shape = RoundedCornerShape(22.dp)
-    val preview = remember(lists.titles) {
-        val entries = lists.titles.values
-            .filter { it.entry.status != ListStatus.Planned || it.entry.watched > 0 }
-        val in2026 = entries.filter {
-            listOfNotNull(it.entry.endedAt, it.entry.updatedAt, it.entry.startedAt)
-                .any { d -> d.startsWith("2026") }
-        }
-        val active = if (in2026.size >= 3) in2026 else entries
-        val sorted = active.sortedWith(
-            compareByDescending<ListedTitle> { it.entry.score ?: 0 }
-                .thenByDescending { it.entry.watched }
-        )
-        val posters = sorted.mapNotNull { it.series?.posterUrl?.takeIf(String::isNotBlank) }.distinct().take(3)
-        val eps = active.sumOf { it.entry.watched.coerceAtLeast(0) }
-        val lead = sorted.firstOrNull()?.entry?.title
-        Triple(posters, eps, lead)
-    }
-    val (posters, epsCount, leadTitle) = preview
-    val subtitle = remember(epsCount, leadTitle) {
-        when {
-            epsCount > 0 && !leadTitle.isNullOrBlank() -> "$epsCount эп. · #1 $leadTitle"
-            epsCount > 0 -> "$epsCount эп. и открытка для Telegram"
-            else -> "Серии, любимые жанры и открытка для Telegram"
-        }
-    }
     Box(
         Modifier
             .padding(horizontal = padH)
-            .padding(top = 20.dp)
+            .padding(top = 18.dp)
             .fillMaxWidth()
             .clip(shape)
             .background(Nf.Surface)
             .drawBehind {
                 drawRect(
                     Brush.radialGradient(
-                        colors = listOf(accent.copy(alpha = 0.22f), accentEnd.copy(alpha = 0.08f), Color.Transparent),
-                        center = Offset(size.width * 0.12f, size.height * 0.25f),
-                        radius = size.maxDimension * 0.85f,
+                        colors = listOf(accent.copy(alpha = 0.20f), accentEnd.copy(alpha = 0.08f), Color.Transparent),
+                        center = Offset(size.width * 0.14f, size.height * 0.30f),
+                        radius = size.maxDimension * 0.80f,
                     )
                 )
             }
             .border(1.dp, accent.copy(alpha = 0.32f), shape)
             .pressable(0.98f, onClick = onOpen)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 15.dp, vertical = 13.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.26f), accentEnd.copy(alpha = 0.20f))))
-                    .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp)),
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.26f), accentEnd.copy(alpha = 0.18f))))
+                    .border(1.dp, accent.copy(alpha = 0.38f), RoundedCornerShape(13.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.AcUnit, null, tint = accent, modifier = Modifier.size(21.dp))
+                Icon(Icons.Rounded.AcUnit, null, tint = accent, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("Твои итоги 2026", style = Type.Title.copy(fontSize = 15.5.sp), color = Nf.Text)
+                Text("Твои итоги 2026", style = Type.Title.copy(fontSize = 15.5.sp), color = Nf.Text, maxLines = 1)
                 Text(
-                    subtitle,
+                    "Посмотри свой аниме-год",
                     style = Type.Caption,
                     color = Nf.TextDim,
                     maxLines = 1,
@@ -1648,44 +1607,18 @@ private fun WrappedInviteCard(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
-            if (posters.isNotEmpty()) {
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier.width((26 + (posters.size - 1) * 14).dp).height(40.dp),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    posters.asReversed().forEachIndexed { revIdx, url ->
-                        val i = posters.size - 1 - revIdx
-                        val rotation = when (i) {
-                            0 -> -6f
-                            1 -> 3f
-                            else -> 9f
-                        }
-                        AsyncImage(
-                            model = url,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .offset(x = (i * 14).dp)
-                                .size(width = 26.dp, height = 38.dp)
-                                .graphicsLayer { rotationZ = rotation }
-                                .clip(RoundedCornerShape(7.dp))
-                                .border(1.dp, Nf.Ink.copy(alpha = 0.9f), RoundedCornerShape(7.dp)),
-                        )
-                    }
-                }
-            }
             Spacer(Modifier.width(8.dp))
+            Icon(Icons.Rounded.ChevronRight, null, tint = accent, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(6.dp))
             Box(
                 Modifier
-                    .size(30.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
                     .background(Nf.Ink.copy(alpha = 0.55f))
                     .pressable(0.88f, onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Close, "Скрыть", tint = Nf.TextMute, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Close, "Скрыть", tint = Nf.TextMute, modifier = Modifier.size(15.dp))
             }
         }
     }

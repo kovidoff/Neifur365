@@ -16,6 +16,7 @@ import app.neifur.data.encodeLabs
 import app.neifur.data.labsSummary
 import app.neifur.seasonal.WrappedScope
 import app.neifur.seasonal.WrappedScopeChoice
+import app.neifur.seasonal.WrappedStudioKind
 import app.neifur.seasonal.celebrationTargetYear
 import app.neifur.seasonal.computeWrappedReport
 import app.neifur.seasonal.demoWrappedReport
@@ -397,5 +398,57 @@ class SeasonalAndWrappedTest {
         assertEquals(5, reportAll.titlesCount)
         assertEquals(1999, reportAll.eraStats?.minYear)
         assertTrue(reportAll.episodesCount > report2026.episodesCount)
+    }
+
+    @Test
+    fun wrappedDetectsSubtitleRawAndVoiceStudioKindsCorrectly() {
+        val sampleTitles = mapOf(
+            1L to titled(1, "Тайтл 1", 12, 9, ListStatus.Completed, endedAt = "2026-12-01T12:00:00Z"),
+            2L to titled(2, "Тайтл 2", 12, 8, ListStatus.Completed, endedAt = "2026-12-02T12:00:00Z"),
+            3L to titled(3, "Тайтл 3", 12, 10, ListStatus.Completed, endedAt = "2026-12-03T12:00:00Z"),
+        )
+        val lists = ListsState(loaded = true, titles = sampleTitles)
+
+        val subReport = computeWrappedReport(
+            profileName = "SubViewer",
+            avatarUrl = null,
+            lists = lists,
+            history = emptyList(),
+            favouriteStudios = listOf("SubRu|anislovo" to "AniSlovo"),
+            picks = mapOf("1" to "SubRu|anislovo", "2" to "SubRu|anislovo", "3" to "VoiceRu|anilibria"),
+            preferredKind = "SubRu",
+        )
+        assertEquals("AniSlovo", subReport.favoriteStudio)
+        assertEquals(WrappedStudioKind.Subtitles, subReport.favoriteStudioKind)
+        assertEquals("Любимые субтитры", subReport.favoriteStudioHeader)
+        assertEquals("ПЕРЕВОД И РИТМ", subReport.rhythmOverline)
+
+        val voiceReport = computeWrappedReport(
+            profileName = "DubViewer",
+            avatarUrl = null,
+            lists = lists,
+            history = emptyList(),
+            favouriteStudios = listOf("VoiceRu|anilibria" to "AniLibria"),
+            picks = mapOf("1" to "VoiceRu|anilibria"),
+            preferredKind = "VoiceRu",
+        )
+        assertEquals("AniLibria", voiceReport.favoriteStudio)
+        assertEquals(WrappedStudioKind.Voice, voiceReport.favoriteStudioKind)
+        assertEquals("Любимая студия озвучки", voiceReport.favoriteStudioHeader)
+        assertEquals("ОЗВУЧКА И РИТМ", voiceReport.rhythmOverline)
+
+        val rawReport = computeWrappedReport(
+            profileName = "RawViewer",
+            avatarUrl = null,
+            lists = lists,
+            history = emptyList(),
+            favouriteStudios = emptyList(),
+            picks = mapOf("1" to "Raw|ohys"),
+            preferredKind = "Raw",
+        )
+        assertEquals("Ohys", rawReport.favoriteStudio)
+        assertEquals(WrappedStudioKind.Raw, rawReport.favoriteStudioKind)
+        assertEquals("Любимый релиз (RAW)", rawReport.favoriteStudioHeader)
+        assertEquals("ОРИГИНАЛ И РИТМ", rawReport.rhythmOverline)
     }
 }

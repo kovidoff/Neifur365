@@ -23,6 +23,8 @@ enum class WrappedScope { Year2026, AllTime }
 
 enum class WrappedScopeChoice { Auto, Year2026, AllTime }
 
+enum class WrappedStudioKind { Voice, Subtitles, Raw }
+
 data class WrappedTitle(
     val id: Long,
     val title: String,
@@ -160,6 +162,9 @@ data class WrappedReport(
     val topGenres: List<WrappedGenre>,
     val genreInsight: String,
     val favoriteStudio: String?,
+    val favoriteStudioKind: WrappedStudioKind = WrappedStudioKind.Voice,
+    val favoriteStudioHeader: String = "Любимая студия озвучки",
+    val rhythmOverline: String = "ОЗВУЧКА И РИТМ",
     val preferredFormatLabel: String,
     val studioCaption: String,
     val peakTimeOfDay: WrappedTimeOfDay?,
@@ -328,7 +333,7 @@ private fun detectDayOfWeek(
         day == DayOfWeek.SATURDAY || day == DayOfWeek.SUNDAY ->
             "Выходные созданы для аниме-марафонов без будильника"
         day == DayOfWeek.FRIDAY ->
-            "Идеальное завершение рабочей недели в любимой озвучке"
+            "Идеальное завершение рабочей недели за любимым аниме"
         weekendHits * 2 >= counts.sum() ->
             "Пик пришёлся на $label, но к выходным ты стабильно набираешь обороты"
         else ->
@@ -819,19 +824,80 @@ fun computeWrappedReport(
         else -> "Разносторонний вкус с фокусом на «${topG.name}»"
     }
 
-    val favoriteStudio = favouriteStudios.firstOrNull()?.second?.takeIf { it.isNotBlank() }
-        ?: picks.values
-            .mapNotNull(::studioNameFromPick)
-            .groupingBy { it }
-            .eachCount()
-            .maxByOrNull { it.value }
-            ?.key
+    val prettyByKey = HashMap<String, String>()
+    val prettyByName = HashMap<String, String>()
+    favouriteStudios.forEach { (rawKey, label) ->
+        val clean = label.trim()
+        if (clean.isNotEmpty()) {
+            prettyByKey[rawKey.trim().lowercase()] = clean
+            val studioPart = rawKey.substringAfter('|', "").trim().lowercase()
+            if (studioPart.isNotEmpty() && studioPart !in prettyByName) {
+                prettyByName[studioPart] = clean
+            }
+        }
+    }
+
+    val topPick = picks.values
+        .mapNotNull { raw ->
+            val studioPart = raw.substringAfter('|', "").trim()
+            if (studioPart.isEmpty()) null else raw.trim().lowercase() to raw.trim()
+        }
+        .groupingBy { it.first }
+        .eachCount()
+        .maxByOrNull { it.value }
+        ?.key
+
+    val favFirst = favouriteStudios.firstOrNull { it.second.isNotBlank() }
+    val (favoriteStudio, rawStudioKindPrefix) = when {
+        topPick != null -> {
+            val studioPart = topPick.substringAfter('|', "").trim()
+            val name = prettyByKey[topPick]
+                ?: prettyByName[studioPart]
+                ?: studioNameFromPick(topPick)
+            val kindPrefix = topPick.substringBefore('|', "")
+            name to kindPrefix
+        }
+        favFirst != null -> {
+            favFirst.second.trim() to favFirst.first.substringBefore('|', "").trim().lowercase()
+        }
+        else -> null to preferredKind.trim().lowercase()
+    }
+
+    val favoriteStudioKind = when {
+        rawStudioKindPrefix.startsWith("sub") -> WrappedStudioKind.Subtitles
+        rawStudioKindPrefix == "raw" -> WrappedStudioKind.Raw
+        else -> WrappedStudioKind.Voice
+    }
 
     val prefLabel = formatKindLabel(preferredKind)
-    val studioCaption = if (favoriteStudio != null) {
-        "Голос и интонация, с которыми чаще всего звучали серии этого года"
-    } else {
-        "Ставишь на $prefLabel в качестве основного выбора"
+    val (rhythmOverline, favoriteStudioHeader, studioCaption) = when (favoriteStudioKind) {
+        WrappedStudioKind.Subtitles -> Triple(
+            "ПЕРЕВОД И РИТМ",
+            if (favoriteStudio != null) "Любимые субтитры" else "Основной формат",
+            if (favoriteStudio != null) {
+                "Перевод и субтитры, с которыми чаще всего проходили серии этого года"
+            } else {
+                "Предпочитаешь смотреть в оригинале с субтитрами"
+            },
+        )
+        WrappedStudioKind.Raw -> Triple(
+            "ОРИГИНАЛ И РИТМ",
+            if (favoriteStudio != null) "Любимый релиз (RAW)" else "Основной формат",
+            if (favoriteStudio != null) {
+                "Чистый оригинал без перевода — максимальное погружение"
+            } else {
+                "Смотришь в оригинале без перевода"
+            },
+        )
+        WrappedStudioKind.Voice -> Triple(
+            "ОЗВУЧКА И РИТМ",
+            if (favoriteStudio != null) "Любимая студия озвучки" else "Основной формат",
+            if (favoriteStudio != null) {
+                "Голоса и интонации, с которыми чаще всего звучали серии этого года"
+            } else {
+                "Ставишь на $prefLabel в качестве основного выбора"
+            },
+        )
     }
 
     val peakTimeOfDay = detectTimeOfDay(source, history, zoneId)
@@ -895,6 +961,9 @@ fun computeWrappedReport(
         topGenres = topGenres,
         genreInsight = genreInsight,
         favoriteStudio = favoriteStudio,
+        favoriteStudioKind = favoriteStudioKind,
+        favoriteStudioHeader = favoriteStudioHeader,
+        rhythmOverline = rhythmOverline,
         preferredFormatLabel = prefLabel,
         studioCaption = studioCaption,
         peakTimeOfDay = peakTimeOfDay,
@@ -946,6 +1015,9 @@ fun demoWrappedReport(profileName: String, avatarUrl: String?): WrappedReport {
         ),
         genreInsight = "«Фэнтези» — твоя главная вселенная (36% от всех тегов)",
         favoriteStudio = "AniLibria",
+        favoriteStudioKind = WrappedStudioKind.Voice,
+        favoriteStudioHeader = "Любимая студия озвучки",
+        rhythmOverline = "ОЗВУЧКА И РИТМ",
         preferredFormatLabel = "Русская озвучка",
         studioCaption = "Голос и интонация, с которыми чаще всего звучали серии этого года",
         peakTimeOfDay = WrappedTimeOfDay("Вечерний уют", "Главное время с 17:00 до 22:00 (54% активности)"),

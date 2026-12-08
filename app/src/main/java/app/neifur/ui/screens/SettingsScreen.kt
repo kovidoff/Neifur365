@@ -399,6 +399,7 @@ fun SettingsScreen(
     LaunchedEffect(scrollTopSignal) { if (scrollTopSignal > 0) listState.animateScrollToItem(0) }
     val ctx = LocalContext.current
     val haptics = rememberNfHaptics()
+    val winterActive = LocalWinterActive.current
     val acc by vm.account.collectAsStateWithLifecycle()
     val quality by vm.quality.collectAsStateWithLifecycle()
     val kind by vm.preferredKind.collectAsStateWithLifecycle()
@@ -496,18 +497,26 @@ fun SettingsScreen(
                 // Hidden entry: five quick taps on the wordmark open the tester/developer Debug screen.
                 var taps by remember { mutableIntStateOf(0) }
                 var lastTap by remember { mutableLongStateOf(0L) }
-                Wordmark(
-                    Modifier.graphicsLayer { alpha = 0.75f }.clickable(remember { MutableInteractionSource() }, indication = null) {
-                        val now = System.currentTimeMillis()
-                        taps = if (now - lastTap < 600) taps + 1 else 1
-                        lastTap = now
-                        if (taps >= 5) {
-                            taps = 0
-                            haptics.confirm()
-                            onOpenSection(SettingsSection.Debug)
+                Box(
+                    Modifier
+                        .graphicsLayer { alpha = 0.75f }
+                        .clickable(remember { MutableInteractionSource() }, indication = null) {
+                            val now = System.currentTimeMillis()
+                            taps = if (now - lastTap < 600) taps + 1 else 1
+                            lastTap = now
+                            if (taps >= 5) {
+                                taps = 0
+                                haptics.confirm()
+                                onOpenSection(SettingsSection.Debug)
+                            }
                         }
-                    },
-                )
+                        .padding(
+                            top = if (winterActive) 8.dp else 0.dp,
+                            start = if (winterActive) 4.dp else 0.dp,
+                        ),
+                ) {
+                    Wordmark()
+                }
                 Text("Версия ${BuildConfig.VERSION_NAME}", style = Type.Caption, color = Nf.TextMute, modifier = Modifier.padding(top = 4.dp))
                 Text(
                     "Neifur 365 — неофициальный клиент Anime 365. Видео и списки — Anime 365, описания и персонажи — Shikimori.",
