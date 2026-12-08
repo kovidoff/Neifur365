@@ -118,6 +118,49 @@ private fun drawSnowflakeGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, p
     }
 }
 
+private fun makeTextPaint(
+    baseFont: Typeface,
+    weight: Int,
+    colorArgb: Int,
+    sizePx: Float,
+    tracking: Float = 0f,
+    align: Paint.Align = Paint.Align.LEFT,
+): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+    typeface = if (weight >= 650) Typeface.create(baseFont, Typeface.BOLD) else baseFont
+    // Apply explicit variable font axis weight so Manrope & Unbounded render crisp and thick instead of thin 400.
+    fontVariationSettings = "'wght' $weight"
+    color = colorArgb
+    textSize = sizePx
+    letterSpacing = tracking
+    textAlign = align
+}
+
+private fun drawGlassCard(
+    canvas: Canvas,
+    rect: RectF,
+    radius: Float,
+    fillPaint: Paint,
+    borderPaint: Paint,
+) {
+    canvas.drawRoundRect(rect, radius, radius, fillPaint)
+    canvas.drawRoundRect(rect, radius, radius, borderPaint)
+    // Subtle top specular highlight edge for layered OLED depth
+    val save = canvas.save()
+    val clip = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+    canvas.clipPath(clip)
+    val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeWidth = 2f
+        shader = LinearGradient(
+            rect.left, rect.top, rect.right, rect.top,
+            intArrayOf(0x00FFFFFF, 0x26FFFFFF, 0x00FFFFFF),
+            floatArrayOf(0.05f, 0.5f, 0.95f),
+            Shader.TileMode.CLAMP,
+        )
+    }
+    canvas.drawLine(rect.left + radius * 0.4f, rect.top + 1.5f, rect.right - radius * 0.4f, rect.top + 1.5f, rimPaint)
+    canvas.restoreToCount(save)
+}
+
 /**
  * Renders a crisp 1080×1350 (4:5) or 1080×1920 (9:16) dark aurora Wrapped card PNG into the app's cache folder.
  */
@@ -146,11 +189,11 @@ suspend fun exportWrappedCardPng(
     val manrope = runCatching { ResourcesCompat.getFont(ctx, R.font.manrope) }.getOrNull()
         ?: Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
 
-    val surface = if (theme.pureBlack) 0xFF0C0D12.toInt() else 0xFF12131C.toInt()
-    val lineCol = if (theme.pureBlack) 0xFF232530.toInt() else 0xFF292B3D.toInt()
-    val textCol = 0xFFF3F1FA.toInt()
-    val textDimCol = 0xFFA9A6BC.toInt()
-    val textMuteCol = 0xFF74718A.toInt()
+    val surface = if (theme.pureBlack) 0xFF0B0C11.toInt() else 0xFF131420.toInt()
+    val lineCol = if (theme.pureBlack) 0xFF282B3A.toInt() else 0xFF32354C.toInt()
+    val textCol = 0xFFF7F6FC.toInt()
+    val textDimCol = 0xFFC5C2D8.toInt()
+    val textMuteCol = 0xFF938FAD.toInt()
 
     // Background gradient + dual aurora glow
     canvas.drawRect(
@@ -164,9 +207,9 @@ suspend fun exportWrappedCardPng(
             0f, 0f, width.toFloat(), height.toFloat(),
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    width * 0.22f, height * 0.14f, width * 0.9f,
-                    intArrayOf(withAlpha(accentColor, 76), withAlpha(accentColor, 14), 0x00000000),
-                    floatArrayOf(0f, 0.55f, 1f),
+                    width * 0.22f, height * 0.14f, width * 0.92f,
+                    intArrayOf(withAlpha(accentColor, 82), withAlpha(accentColor, 16), 0x00000000),
+                    floatArrayOf(0f, 0.52f, 1f),
                     Shader.TileMode.CLAMP,
                 )
             },
@@ -175,9 +218,9 @@ suspend fun exportWrappedCardPng(
             0f, 0f, width.toFloat(), height.toFloat(),
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    width * 0.85f, height * 0.78f, width * 0.78f,
-                    intArrayOf(withAlpha(accentEndColor, 58), withAlpha(accentEndColor, 10), 0x00000000),
-                    floatArrayOf(0f, 0.55f, 1f),
+                    width * 0.85f, height * 0.78f, width * 0.82f,
+                    intArrayOf(withAlpha(accentEndColor, 62), withAlpha(accentEndColor, 12), 0x00000000),
+                    floatArrayOf(0f, 0.52f, 1f),
                     Shader.TileMode.CLAMP,
                 )
             },
@@ -186,25 +229,21 @@ suspend fun exportWrappedCardPng(
 
     // Subtle decorative vector snowflakes
     val flakePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = withAlpha(0xFFEAF4FF.toInt(), 30)
-        strokeWidth = 2.4f
+        color = withAlpha(0xFFEAF4FF.toInt(), 36)
+        strokeWidth = 2.6f
         strokeCap = Paint.Cap.ROUND
     }
-    drawSnowflakeGlyph(canvas, width * 0.88f, height * 0.09f, 14f, flakePaint)
-    drawSnowflakeGlyph(canvas, width * 0.12f, height * 0.36f, 10f, flakePaint)
-    drawSnowflakeGlyph(canvas, width * 0.91f, height * 0.62f, 12f, flakePaint)
-    drawSnowflakeGlyph(canvas, width * 0.16f, height * 0.89f, 11f, flakePaint)
+    drawSnowflakeGlyph(canvas, width * 0.89f, height * 0.085f, 14f, flakePaint)
+    drawSnowflakeGlyph(canvas, width * 0.10f, height * 0.36f, 10f, flakePaint)
+    drawSnowflakeGlyph(canvas, width * 0.92f, height * 0.62f, 12f, flakePaint)
+    drawSnowflakeGlyph(canvas, width * 0.14f, height * 0.89f, 11f, flakePaint)
 
-    val padX = 68f
+    val padX = 64f
     val contentW = width - padX * 2f
-    val topMargin = if (isStory) 118f else 54f
+    val topMargin = if (isStory) 114f else 52f
 
     // Header: wordmark + Anime 365 scope pill
-    val wordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(unbounded, Typeface.BOLD)
-        color = textCol
-        textSize = 42f
-    }
+    val wordPaint = makeTextPaint(unbounded, 750, textCol, 43f)
     canvas.drawText("neifur", padX, topMargin + 38f, wordPaint)
     val neifurW = wordPaint.measureText("neifur")
     val badgeRect = RectF(padX + neifurW + 14f, topMargin, padX + neifurW + 114f, topMargin + 44f)
@@ -218,38 +257,27 @@ suspend fun exportWrappedCardPng(
         "365",
         badgeRect.centerX(),
         badgeRect.centerY() + 9f,
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(unbounded, Typeface.BOLD)
-            color = 0xFF08080D.toInt()
-            textSize = 25f
-            textAlign = Paint.Align.CENTER
-        },
+        makeTextPaint(unbounded, 800, 0xFF08080D.toInt(), 25f, align = Paint.Align.CENTER),
     )
 
     val scopeText = if (report.scope == WrappedScope.Year2026) "ИТОГИ ${report.targetYear} · ANIME 365" else "ИТОГИ · ANIME 365"
-    val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(manrope, Typeface.BOLD)
-        color = accentColor
-        textSize = 20f
-        textAlign = Paint.Align.CENTER
-        letterSpacing = 0.06f
-    }
+    val pillPaint = makeTextPaint(manrope, 750, accentColor, 20f, tracking = 0.05f, align = Paint.Align.CENTER)
     val pillW = pillPaint.measureText(scopeText) + 42f
     val pillRect = RectF(width - padX - pillW, topMargin - 2f, width - padX, topMargin + 46f)
-    canvas.drawRoundRect(pillRect, 24f, 24f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(accentColor, 34) })
+    canvas.drawRoundRect(pillRect, 24f, 24f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(accentColor, 40) })
     canvas.drawRoundRect(pillRect, 24f, 24f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f
-        color = withAlpha(accentColor, 115)
+        strokeWidth = 2.2f
+        color = withAlpha(accentColor, 140)
     })
     canvas.drawText(scopeText, pillRect.centerX(), pillRect.centerY() + 7f, pillPaint)
 
     // Profile + Archetype block
-    val profTop = if (isStory) topMargin + 110f else topMargin + 78f
-    val avSize = if (isStory) 124f else 96f
+    val profTop = if (isStory) topMargin + 106f else topMargin + 76f
+    val avSize = if (isStory) 124f else 98f
     val avRect = RectF(padX, profTop, padX + avSize, profTop + avSize)
     canvas.drawCircle(
-        avRect.centerX(), avRect.centerY(), avSize * 0.5f + 5f,
+        avRect.centerX(), avRect.centerY(), avSize * 0.5f + 5.5f,
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(avRect.left, avRect.top, avRect.right, avRect.bottom, accentColor, accentEndColor, Shader.TileMode.CLAMP)
         },
@@ -263,44 +291,26 @@ suspend fun exportWrappedCardPng(
             initial,
             avRect.centerX(),
             avRect.centerY() + 14f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = Typeface.create(unbounded, Typeface.BOLD)
-                color = textCol
-                textSize = 44f
-                textAlign = Paint.Align.CENTER
-            },
+            makeTextPaint(unbounded, 750, textCol, 44f, align = Paint.Align.CENTER),
         )
     }
 
     val nameX = avRect.right + 28f
-    val nameTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(unbounded, Typeface.BOLD)
-        color = textCol
-        textSize = 40f
-    }
+    val nameTp = makeTextPaint(unbounded, 750, textCol, if (isStory) 42f else 40f)
     val clippedName = TextUtils.ellipsize(report.profileName, nameTp, width - padX - nameX, TextUtils.TruncateAt.END).toString()
     canvas.drawText(clippedName, nameX, profTop + (if (isStory) 48f else 42f), nameTp)
-    val archTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(manrope, Typeface.BOLD)
-        color = accentColor
-        textSize = if (isStory) 24f else 22f
-        letterSpacing = 0.06f
-    }
+    val archTp = makeTextPaint(manrope, 800, accentColor, if (isStory) 25f else 23f, tracking = 0.05f)
     val clippedArch = TextUtils.ellipsize(
         report.archetype.title.uppercase(Locale.forLanguageTag("ru")),
         archTp,
         width - padX - nameX,
         TextUtils.TruncateAt.END,
     ).toString()
-    canvas.drawText(clippedArch, nameX, profTop + (if (isStory) 92f else 78f), archTp)
+    canvas.drawText(clippedArch, nameX, profTop + (if (isStory) 92f else 80f), archTp)
 
-    var cursorY = avRect.bottom + (if (isStory) 46f else 28f)
+    var cursorY = avRect.bottom + (if (isStory) 44f else 28f)
     if (isStory) {
-        val tagTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = manrope
-            color = textDimCol
-            textSize = 26f
-        }
+        val tagTp = makeTextPaint(manrope, 600, textDimCol, 27f)
         val tagLayout = StaticLayout.Builder.obtain(report.archetype.tagline, 0, report.archetype.tagline.length, tagTp, contentW.toInt())
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setMaxLines(2)
@@ -309,11 +319,14 @@ suspend fun exportWrappedCardPng(
         canvas.translate(padX, cursorY)
         tagLayout.draw(canvas)
         canvas.restore()
-        cursorY += tagLayout.height + 36f
+        cursorY += tagLayout.height + 34f
     }
 
-    // 2x2 Bento KPI grid
-    val (watchValue, watchSub) = formatWatchTime(report.estimatedMinutes)
+    // 2x2 Bento KPI grid with crisp variable font weights and specular highlight edge
+    val (watchValue, rawWatchSub) = formatWatchTime(report.estimatedMinutes)
+    val watchSub = if (report.estimatedMinutes in 60 until 24 * 60 && report.watchSubtitle != null) {
+        report.watchSubtitle
+    } else rawWatchSub
     val scoreValue = report.meanScore?.let {
         String.format(Locale.forLanguageTag("ru"), "%.2f", it).trimEnd('0').trimEnd(',', '.')
     } ?: "—"
@@ -328,11 +341,11 @@ suspend fun exportWrappedCardPng(
 
     val gap = if (isStory) 22f else 18f
     val tileW = (contentW - gap) / 2f
-    val tileH = if (isStory) 204f else 160f
-    val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(surface, 238) }
+    val tileH = if (isStory) 206f else 164f
+    val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(surface, 242) }
     val tileBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f
+        strokeWidth = 2.2f
         color = lineCol
     }
 
@@ -342,47 +355,36 @@ suspend fun exportWrappedCardPng(
         val left = padX + col * (tileW + gap)
         val top = cursorY + row * (tileH + gap)
         val r = RectF(left, top, left + tileW, top + tileH)
-        canvas.drawRoundRect(r, 28f, 28f, tilePaint)
-        canvas.drawRoundRect(r, 28f, 28f, tileBorder)
+        drawGlassCard(canvas, r, 28f, tilePaint, tileBorder)
+
+        // Subtle accent pill dot in top-left of card
+        val tileAccent = if (idx % 2 == 0) accentColor else accentEndColor
+        canvas.drawCircle(left + 32f, top + 40f, 4.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tileAccent })
         canvas.drawText(
-            label, left + 28f, top + 48f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = Typeface.create(manrope, Typeface.BOLD)
-                color = textMuteCol
-                textSize = 20f
-                letterSpacing = 0.1f
-            },
+            label,
+            left + 48f,
+            top + 47f,
+            makeTextPaint(manrope, 800, textMuteCol, 21f, tracking = 0.08f),
         )
         canvas.drawText(
-            value, left + 28f, top + if (isStory) 122f else 104f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = Typeface.create(unbounded, Typeface.BOLD)
-                color = textCol
-                textSize = if (value.length > 5) 44f else 52f
-            },
+            value,
+            left + 28f,
+            top + if (isStory) 124f else 108f,
+            makeTextPaint(unbounded, 800, textCol, if (value.length > 5) 46f else 56f),
         )
-        val subTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = manrope
-            color = textDimCol
-            textSize = 21f
-        }
-        val clippedSub = TextUtils.ellipsize(sub, subTp, tileW - 52f, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(clippedSub, left + 28f, top + if (isStory) 168f else 138f, subTp)
+        val subTp = makeTextPaint(manrope, 650, textDimCol, 23f)
+        val clippedSub = TextUtils.ellipsize(sub, subTp, tileW - 54f, TextUtils.TruncateAt.END).toString()
+        canvas.drawText(clippedSub, left + 28f, top + if (isStory) 172f else 142f, subTp)
     }
 
-    cursorY += tileH * 2f + gap + (if (isStory) 56f else 36f)
+    cursorY += tileH * 2f + gap + (if (isStory) 54f else 34f)
 
     // Top-3 titles poster strip
     canvas.drawText(
         "ГЛАВНЫЕ ТАЙТЛЫ",
         padX,
         cursorY,
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(manrope, Typeface.BOLD)
-            color = textMuteCol
-            textSize = 22f
-            letterSpacing = 0.1f
-        },
+        makeTextPaint(manrope, 800, textMuteCol, 22f, tracking = 0.08f),
     )
 
     val shownTitles = report.topTitles.take(3)
@@ -390,16 +392,20 @@ suspend fun exportWrappedCardPng(
     if (shownTitles.isNotEmpty()) {
         val posterGap = 24f
         val posterW = (contentW - posterGap * 2f) / 3f
-        val posterH = if (isStory) posterW / 0.70f else posterW / 0.75f
-        val postersTop = cursorY + (if (isStory) 24f else 20f)
-        val titleTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(manrope, Typeface.BOLD)
-            color = textCol
-            textSize = 23f
-        }
+        val posterH = if (isStory) posterW / 0.70f else posterW / 0.76f
+        val postersTop = cursorY + (if (isStory) 24f else 18f)
+        val titleTp = makeTextPaint(manrope, 750, textCol, 24f)
         shownTitles.forEachIndexed { idx, item ->
             val left = padX + idx * (posterW + posterGap)
             val rect = RectF(left, postersTop, left + posterW, postersTop + posterH)
+            if (idx == 0) {
+                // Soft glow behind #1 poster
+                val glowRect = RectF(rect.left - 8f, rect.top - 8f, rect.right + 8f, rect.bottom + 8f)
+                canvas.drawRoundRect(
+                    glowRect, 28f, 28f,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(accentColor, 42) },
+                )
+            }
             val bmp = posterBmps.getOrNull(idx)
             if (bmp != null) {
                 drawCenterCropBitmap(canvas, bmp, rect, 24f)
@@ -408,24 +414,19 @@ suspend fun exportWrappedCardPng(
             }
             canvas.drawRoundRect(rect, 24f, 24f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 2f
-                color = if (idx == 0) withAlpha(accentColor, 180) else lineCol
+                strokeWidth = if (idx == 0) 3.5f else 2f
+                color = if (idx == 0) withAlpha(accentColor, 220) else lineCol
             })
             // Rank pill in top-left corner of poster
-            val rankRect = RectF(left + 14f, postersTop + 14f, left + 76f, postersTop + 54f)
+            val rankRect = RectF(left + 14f, postersTop + 14f, left + 80f, postersTop + 56f)
             canvas.drawRoundRect(rankRect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (idx == 0) accentColor else 0xCC090910.toInt()
+                color = if (idx == 0) accentColor else 0xD9090910.toInt()
             })
             canvas.drawText(
                 "#${idx + 1}",
                 rankRect.centerX(),
                 rankRect.centerY() + 8f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    typeface = Typeface.create(unbounded, Typeface.BOLD)
-                    color = if (idx == 0) 0xFF08080D.toInt() else textCol
-                    textSize = 21f
-                    textAlign = Paint.Align.CENTER
-                },
+                makeTextPaint(unbounded, 800, if (idx == 0) 0xFF08080D.toInt() else textCol, 22f, align = Paint.Align.CENTER),
             )
             val label = TextUtils.ellipsize(item.title, titleTp, posterW, TextUtils.TruncateAt.END).toString()
             canvas.drawText(label, left + 2f, rect.bottom + 34f, titleTp)
@@ -436,13 +437,14 @@ suspend fun exportWrappedCardPng(
     // Extra highlight strip for 9:16 Stories format
     if (isStory) {
         val insightTop = postersBottom + 24f
-        val insightRect = RectF(padX, insightTop, width - padX, insightTop + 172f)
-        canvas.drawRoundRect(insightRect, 26f, 26f, tilePaint)
-        canvas.drawRoundRect(insightRect, 26f, 26f, tileBorder)
+        val insightRect = RectF(padX, insightTop, width - padX, insightTop + 178f)
+        drawGlassCard(canvas, insightRect, 26f, tilePaint, tileBorder)
         val gem = report.worldComparison?.hiddenGem
         val drop = report.worldComparison?.unpopularDrop
+        val animStudio = report.topAnimationStudio
         val highlightHeader = when {
             gem != null -> "СКРЫТЫЙ АЛМАЗ"
+            animStudio != null -> "ЛЮБИМАЯ АНИМЕ-СТУДИЯ"
             drop != null -> "ПРОТИВ МНЕНИЯ БОЛЬШИНСТВА"
             report.eraStats != null -> "АНИМЕ-ЭПОХА · ${report.eraStats.meanYear}"
             else -> "ИНСАЙТ ГОДА"
@@ -450,6 +452,8 @@ suspend fun exportWrappedCardPng(
         val highlightBody = when {
             gem != null ->
                 "${gem.title} — твоя ${gem.userScore} против мировых ${String.format(Locale.forLanguageTag("ru"), "%.1f", gem.worldScore)}"
+            animStudio != null ->
+                "${animStudio.name} · ${animStudio.caption}"
             drop != null ->
                 "${drop.title} — у тебя ${drop.userScore} против мировых ${String.format(Locale.forLanguageTag("ru"), "%.1f", drop.worldScore)}"
             report.eraStats != null -> report.eraStats.eraCaption
@@ -458,35 +462,26 @@ suspend fun exportWrappedCardPng(
         canvas.drawText(
             highlightHeader,
             insightRect.left + 28f,
-            insightRect.top + 46f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = Typeface.create(manrope, Typeface.BOLD)
-                color = accentColor
-                textSize = 20f
-                letterSpacing = 0.08f
-            },
+            insightRect.top + 48f,
+            makeTextPaint(manrope, 800, accentColor, 21f, tracking = 0.08f),
         )
-        val bodyTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = manrope
-            color = textCol
-            textSize = 26f
-        }
+        val bodyTp = makeTextPaint(manrope, 650, textCol, 27f)
         val bodyLayout = StaticLayout.Builder.obtain(highlightBody, 0, highlightBody.length, bodyTp, (insightRect.width() - 56f).toInt())
             .setMaxLines(2)
             .build()
         canvas.save()
-        canvas.translate(insightRect.left + 28f, insightRect.top + 68f)
+        canvas.translate(insightRect.left + 28f, insightRect.top + 72f)
         bodyLayout.draw(canvas)
         canvas.restore()
     }
 
     // Bottom footer summary pill
-    val footerTop = height - (if (isStory) 168f else 114f)
-    val footerH = if (isStory) 82f else 74f
+    val footerTop = height - (if (isStory) 168f else 110f)
+    val footerH = if (isStory) 84f else 74f
     val footerRect = RectF(padX, footerTop, width - padX, footerTop + footerH)
-    canvas.drawRoundRect(footerRect, 24f, 24f, tilePaint)
-    canvas.drawRoundRect(footerRect, 24f, 24f, tileBorder)
+    drawGlassCard(canvas, footerRect, 24f, tilePaint, tileBorder)
     val studioFooter = when {
+        report.topAnimationStudio != null -> report.topAnimationStudio.name
         report.favoriteStudio != null && report.favoriteStudioKind == WrappedStudioKind.Subtitles ->
             "${report.favoriteStudio} (субтитры)"
         report.favoriteStudio != null && report.favoriteStudioKind == WrappedStudioKind.Raw ->
@@ -500,12 +495,8 @@ suspend fun exportWrappedCardPng(
         add(studioFooter)
         report.peakDayOfWeek?.let { add(it.dayLabel) }
     }.joinToString("  •  ")
-    val footerTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(manrope, Typeface.BOLD)
-        color = textDimCol
-        textSize = 23f
-    }
-    val clippedFooter = TextUtils.ellipsize(summaryParts, footerTp, footerRect.width() - 48f, TextUtils.TruncateAt.END).toString()
+    val footerTp = makeTextPaint(manrope, 700, textDimCol, 24f)
+    val clippedFooter = TextUtils.ellipsize(summaryParts, footerTp, footerRect.width() - 52f, TextUtils.TruncateAt.END).toString()
     canvas.drawText(clippedFooter, footerRect.left + 26f, footerRect.centerY() + 8f, footerTp)
 
     val dir = File(ctx.cacheDir, "wrapped").apply { mkdirs() }

@@ -308,6 +308,22 @@ class ShikimoriApi(
         d["animes"].decodeList<Anime>().firstOrNull() ?: throw ApiError("Тайтл не найден")
     }
 
+    /** Batch-fetches light duration, studios, origin, and franchise metadata for up to 50 MAL IDs per call. */
+    suspend fun wrappedBatch(malIds: List<Long>): List<Anime> {
+        val clean = malIds.filter { it > 0L }.distinct().take(50)
+        if (clean.isEmpty()) return emptyList()
+        val ids = clean.joinToString(",")
+        val d = query(
+            """
+            { animes(ids: "$ids", limit: ${clean.size}, censored: false) {
+                id duration kind origin franchise
+                studios { id name }
+            } }
+            """.trimIndent()
+        )
+        return d["animes"].decodeList<Anime>()
+    }
+
     suspend fun cast(id: String): AnimeCast = castCache.getOrFetch(id) {
         val d = query(
             """

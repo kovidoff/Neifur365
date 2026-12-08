@@ -39,6 +39,7 @@ data class WrappedTitle(
     val season: String? = null,
     val type: String? = null,
     val topOneCaption: String = "",
+    val minutesTotal: Int = 0,
 ) {
     fun toStub() = AnimeStub(
         id = id.toString(),
@@ -157,6 +158,29 @@ data class WrappedLoyaltyStats(
     val plannedCandidates: List<WrappedTitle>,
 )
 
+data class WrappedAnimationStudio(
+    val name: String,
+    val titlesCount: Int,
+    val hours: Int,
+    val meanScore: Double?,
+    val topTitle: String?,
+    val caption: String,
+)
+
+data class WrappedOriginStat(
+    val label: String,
+    val count: Int,
+    val share: Float,
+)
+
+data class WrappedFranchiseStat(
+    val name: String,
+    val partsCount: Int,
+    val episodesCount: Int,
+    val hours: Int,
+    val caption: String,
+)
+
 data class WrappedReport(
     val profileName: String,
     val avatarUrl: String?,
@@ -168,6 +192,8 @@ data class WrappedReport(
     val carriedOverCount: Int,
     val episodesCount: Int,
     val estimatedMinutes: Int,
+    val exactDurationCount: Int = 0,
+    val watchSubtitle: String? = null,
     val rewatchesCount: Int,
     val meanScore: Double?,
     val ratedCount: Int,
@@ -184,6 +210,10 @@ data class WrappedReport(
     val genreInsight: String,
     val genreContrast: String? = null,
     val topGenrePair: String? = null,
+    val topOrigins: List<WrappedOriginStat> = emptyList(),
+    val originInsight: String? = null,
+    val topFranchise: WrappedFranchiseStat? = null,
+    val topAnimationStudio: WrappedAnimationStudio? = null,
     val favoriteStudio: String?,
     val favoriteStudioKind: WrappedStudioKind = WrappedStudioKind.Voice,
     val favoriteStudioHeader: String = "Любимая студия озвучки",
@@ -661,6 +691,7 @@ private data class PaceEntry(
 private fun buildPaceStats(
     source: List<ListedTitle>,
     zoneId: ZoneId,
+    metaByMalId: Map<Long, WrappedTitleMeta> = emptyMap(),
 ): WrappedPaceStats? {
     val ignoredTypes = setOf("music", "short", "pv", "cm")
     val intervals = source.mapNotNull { item ->
@@ -675,6 +706,8 @@ private fun buildPaceStats(
         val days = (ChronoUnit.DAYS.between(startDate, endDate).toInt() + 1).coerceAtLeast(1)
         val watched = effectiveWatchedFor(item)
         if (watched <= 0) return@mapNotNull null
+        val meta = item.series?.myAnimeListId?.let(metaByMalId::get)
+        val epMin = episodeMinutesFor(item, meta)
         val exactMins = if (startMeta.hasExplicitTime && endMeta.hasExplicitTime) {
             Duration.between(startMeta.zdt, endMeta.zdt).toMinutes()
         } else null
@@ -682,7 +715,7 @@ private fun buildPaceStats(
             title = item,
             watched = watched,
             days = days,
-            estimatedMinutes = watched * minutesPerEpisode(type),
+            estimatedMinutes = watched * epMin,
             startYear = startDate.year,
             exactMinutesBetween = exactMins,
         )
@@ -932,6 +965,25 @@ private fun pickArchetype(
     }
 }
 
+private fun episodeMinutesFor(t: ListedTitle, meta: WrappedTitleMeta?): Int =
+    meta?.durationMin?.takeIf { it > 0 } ?: minutesPerEpisode(t.series?.type)
+
+private fun originLabelRu(raw: String?): String? = when (raw?.trim()?.lowercase()) {
+    "manga" -> "Манга"
+    "light_novel" -> "Ранобэ"
+    "original" -> "Оригинал"
+    "visual_novel" -> "Визуальная новелла"
+    "web_manga" -> "Веб-манга"
+    "web_novel" -> "Веб-новелла"
+    "game", "video_game" -> "Игры"
+    "novel" -> "Новелла"
+    "4_koma_manga", "four_koma_manga" -> "4-кома"
+    "music" -> "Музыка"
+    "mixed_media" -> "Мультимедиа"
+    "other" -> "Другое"
+    else -> null
+}
+
 private fun titlePodiumOrderIndex(type: String?): Int = when (type?.lowercase()) {
     "movie", "tv", null -> 3
     "ova" -> 2
@@ -939,13 +991,11 @@ private fun titlePodiumOrderIndex(type: String?): Int = when (type?.lowercase())
     else -> 0 // short, music, pv, cm
 }
 
-private fun watchWeightFor(t: ListedTitle): Int {
+private fun watchWeightFor(t: ListedTitle, meta: WrappedTitleMeta? = null): Int {
     val w = effectiveWatchedFor(t)
-    val base = w * minutesPerEpisode(t.series?.type) + t.entry.rewatches.coerceAtLeast(0) * 240
-    val mult = when (t.series?.type?.lowercase()) {
-        "short", "music", "pv", "cm" -> 0.45
-        else -> 1.0
-    }
+    val epMin = episodeMinutesFor(t, meta)
+    val base = w * epMin + t.entry.rewatches.coerceAtLeast(0) * 10 * epMin
+    val mult = if (epMin <= 5 || t.series?.type?.lowercase() in setOf("short", "music", "pv", "cm")) 0.45 else 1.0
     return (base * mult).roundToInt()
 }
 
@@ -979,19 +1029,22 @@ private fun buildObjectiveQuiz(
     }
 
     // 2. Watch time leader with >= 30% lead (works cleanly when viewer leaves scores unset)
-    val byMinutes = podiumMapped.sortedByDescending { it.watched * minutesPerEpisode(it.type) + it.rewatches * 240 }
+    fun titleMins(t: WrappedTitle): Int =
+        t.minutesTotal.takeIf { it > 0 } ?: (t.watched * minutesPerEpisode(t.type) + t.rewatches * 240)
+
+    val byMinutes = podiumMapped.sortedByDescending(::titleMins)
     val timeWin = byMinutes.first()
-    val winMins = timeWin.watched * minutesPerEpisode(timeWin.type) + timeWin.rewatches * 240
+    val winMins = titleMins(timeWin)
     if (winMins >= 120) {
         val distractors = byMinutes.drop(1).filter { cand ->
-            val m = cand.watched * minutesPerEpisode(cand.type) + cand.rewatches * 240
+            val m = titleMins(cand)
             m > 0 && m * 1.3 <= winMins
         }.take(2)
         if (distractors.size == 2) {
             val hrs = (winMins / 60).coerceAtLeast(1)
             return WrappedQuiz(
                 question = "На какое аниме ушло больше всего часов?",
-                subtitle = "Посчитали по просмотренным сериям и формату",
+                subtitle = "Посчитали по длительности серий и просмотрам",
                 options = shuffledThree(timeWin, distractors[0], distractors[1]),
                 winnerId = timeWin.id,
                 revealCaption = "${timeWin.watched} ${pluralRu(timeWin.watched, "серия", "серии", "серий")} — около $hrs ${pluralRu(hrs, "часа", "часов", "часов")} просмотра",
@@ -1047,7 +1100,10 @@ fun computeWrappedReport(
     targetYear: Int = 2026,
     scopeChoice: WrappedScopeChoice = WrappedScopeChoice.Auto,
     zoneId: ZoneId = ZoneId.systemDefault(),
+    metaByMalId: Map<Long, WrappedTitleMeta> = emptyMap(),
 ): WrappedReport {
+    fun metaOf(t: ListedTitle): WrappedTitleMeta? =
+        t.series?.myAnimeListId?.takeIf { it > 0L }?.let(metaByMalId::get)
     val all = lists.titles.values.toList()
     val year2026 = all.filter { item ->
         val e = item.entry
@@ -1080,9 +1136,13 @@ fun computeWrappedReport(
     val regularSource = source.filterNot { isCarriedOverLongRunner(it, scope, targetYear) }
 
     val episodesCount = regularSource.sumOf(::effectiveWatchedFor)
+    val exactDurationCount = regularSource.count { metaOf(it)?.durationMin != null }
     val estimatedMinutes = regularSource.sumOf { t ->
-        effectiveWatchedFor(t) * minutesPerEpisode(t.series?.type)
+        effectiveWatchedFor(t) * episodeMinutesFor(t, metaOf(t))
     }
+    val watchSubtitle = if (estimatedMinutes in 60 until 24 * 60 && exactDurationCount * 2 >= regularSource.size.coerceAtLeast(1)) {
+        "по длительности серий"
+    } else null
     val rewatchesCount = source.sumOf { it.entry.rewatches.coerceAtLeast(0) }
 
     val scores = source.mapNotNull { it.entry.score?.takeIf { s -> s in 1..10 } }
@@ -1096,15 +1156,22 @@ fun computeWrappedReport(
 
     val podiumMapped = podiumCandidates.map { t ->
         val s = t.series
+        val m = metaOf(t)
+        val epMin = episodeMinutesFor(t, m)
         val userScore = t.entry.score?.takeIf { sc -> sc in 1..10 }
         val watched = effectiveWatchedFor(t)
+        val minsTotal = watched * epMin + t.entry.rewatches.coerceAtLeast(0) * 10 * epMin
         val caption = when {
             userScore == 10 && t.entry.rewatches > 0 -> "Твоя безоговорочная 10/10 и пересмотр — главный хит года"
             userScore == 10 -> "Безоговорочная десятка — лучший тайтл в твоём личном рейтинге"
             userScore != null && userScore >= 9 -> "Высокая оценка $userScore/10 и $watched ${pluralRu(watched, "серия", "серии", "серий")} на одном дыхании"
             !topTitlesByScore && watched > 0 -> {
-                val hrs = ((watched * minutesPerEpisode(s?.type)) / 60).coerceAtLeast(1)
-                "$watched ${pluralRu(watched, "серия", "серии", "серий")} (~$hrs ч) — главный тайтл периода по времени"
+                if (minsTotal >= 60) {
+                    val hrs = (minsTotal / 60).coerceAtLeast(1)
+                    "$watched ${pluralRu(watched, "серия", "серии", "серий")} (~$hrs ч) — главный тайтл периода по времени"
+                } else {
+                    "$watched ${pluralRu(watched, "серия", "серии", "серий")} (~$minsTotal мин) — главный тайтл периода"
+                }
             }
             watched > 0 -> "$watched ${pluralRu(watched, "серия", "серии", "серий")} — самая сильная история этого периода"
             else -> "Главный выбор в твоей коллекции Anime 365"
@@ -1121,6 +1188,7 @@ fun computeWrappedReport(
             season = s?.season,
             type = s?.type,
             topOneCaption = caption,
+            minutesTotal = minsTotal,
         )
         t to wt
     }.sortedWith(
@@ -1128,13 +1196,13 @@ fun computeWrappedReport(
             compareByDescending<Pair<ListedTitle, WrappedTitle>> { it.second.score?.takeIf { s -> s >= 7 } ?: 0 }
                 .thenByDescending { if (it.first.status == ListStatus.Completed) 1 else 0 }
                 .thenByDescending { titlePodiumOrderIndex(it.second.type) }
-                .thenByDescending { watchWeightFor(it.first) }
+                .thenByDescending { watchWeightFor(it.first, metaOf(it.first)) }
                 .thenByDescending { it.second.malScore ?: 0.0 }
                 .thenBy { it.second.title.lowercase() }
         } else {
             compareByDescending<Pair<ListedTitle, WrappedTitle>> { if (it.first.status == ListStatus.Completed) 1 else 0 }
                 .thenByDescending { titlePodiumOrderIndex(it.second.type) }
-                .thenByDescending { watchWeightFor(it.first) }
+                .thenByDescending { watchWeightFor(it.first, metaOf(it.first)) }
                 .thenByDescending { it.second.score?.takeIf { s -> s >= 7 } ?: 0 }
                 .thenByDescending { it.second.malScore ?: 0.0 }
                 .thenBy { it.second.title.lowercase() }
@@ -1146,7 +1214,7 @@ fun computeWrappedReport(
     val marathonTitle = regularSource
         .filter { it.entry.watched > 0 || it.entry.rewatches > 0 }
         .maxWithOrNull(
-            compareBy<ListedTitle> { watchWeightFor(it) }
+            compareBy<ListedTitle> { watchWeightFor(it, metaOf(it)) }
                 .thenBy { it.entry.score ?: 0 }
         )
         ?.let { t -> podiumMapped.firstOrNull { it.id == t.entry.seriesId } ?: topTitles.firstOrNull() }
@@ -1336,10 +1404,107 @@ fun computeWrappedReport(
 
     val worldComparison = buildWorldComparison(source)
     val eraStats = buildEraStats(source, scope, targetYear)
-    val paceStats = buildPaceStats(regularSource, zoneId)
+    val paceStats = buildPaceStats(regularSource, zoneId, metaByMalId)
     val loyaltyStats = buildLoyaltyStats(all)
     val quiz = buildObjectiveQuiz(podiumMapped, paceStats, profileName, source.size)
     val ongoingCarryOverCount = all.count { it.airing && it.status == ListStatus.Watching }
+
+    // Shikimori-powered animation studio, origin breakdown, and franchise stats
+    data class StudioAgg(val name: String, var titles: Int = 0, var minutes: Int = 0, val scores: MutableList<Int> = mutableListOf(), var topTitle: String? = null, var topScore: Int = -1)
+    val studioMap = HashMap<String, StudioAgg>()
+    val originMap = HashMap<String, Int>()
+    var originTotal = 0
+    val franchiseMap = HashMap<String, MutableList<ListedTitle>>()
+
+    regularSource.forEach { t ->
+        val m = metaOf(t) ?: return@forEach
+        val mins = effectiveWatchedFor(t) * episodeMinutesFor(t, m)
+        val titleStr = t.series?.title ?: t.entry.title
+        val sc = t.entry.score?.takeIf { it in 1..10 }
+        m.studios.distinct().forEach { st ->
+            val a = studioMap.getOrPut(st) { StudioAgg(st) }
+            a.titles++
+            a.minutes += mins
+            if (sc != null) a.scores += sc
+            if ((sc ?: 0) > a.topScore || a.topTitle == null) {
+                a.topScore = sc ?: 0
+                a.topTitle = titleStr
+            }
+        }
+        originLabelRu(m.origin)?.let { lbl ->
+            originMap[lbl] = (originMap[lbl] ?: 0) + 1
+            originTotal++
+        }
+        m.franchise?.takeIf { it.isNotBlank() }?.let { slug ->
+            franchiseMap.getOrPut(slug) { mutableListOf() }.add(t)
+        }
+    }
+
+    val minStudioTitles = if (regularSource.size <= 5) 1 else 2
+    val topAnimationStudio = studioMap.values
+        .filter { it.titles >= minStudioTitles }
+        .maxWithOrNull(
+            compareBy<StudioAgg> { it.titles }
+                .thenBy { it.minutes }
+                .thenBy { it.scores.averageOrZero() }
+        )
+        ?.let { st ->
+            val hrs = (st.minutes / 60).coerceAtLeast(1)
+            val mean = st.scores.takeIf { it.isNotEmpty() }?.average()
+            val meanPart = mean?.let { " · ср. ${formatNumRu(it)}" }.orEmpty()
+            val exPart = st.topTitle?.let { " (включая «$it»)" }.orEmpty()
+            WrappedAnimationStudio(
+                name = st.name,
+                titlesCount = st.titles,
+                hours = hrs,
+                meanScore = mean,
+                topTitle = st.topTitle,
+                caption = "${st.titles} ${pluralRu(st.titles, "тайтл", "тайтла", "тайтлов")} · ~$hrs ч$meanPart$exPart",
+            )
+        }
+
+    val topOrigins = if (originTotal >= 3) {
+        originMap.entries
+            .sortedByDescending { it.value }
+            .take(4)
+            .map { (lbl, cnt) -> WrappedOriginStat(lbl, cnt, (cnt.toFloat() / originTotal).coerceIn(0f, 1f)) }
+    } else emptyList()
+
+    val originInsight = topOrigins.firstOrNull()?.let { lead ->
+        val pct = (lead.share * 100).roundToInt()
+        when (lead.label) {
+            "Манга" -> "$pct% твоих аниме выросли из манги"
+            "Ранобэ" -> "$pct% твоих историй — экранизации ранобэ"
+            "Оригинал" -> "$pct% коллекции — оригинальные сценарии без первоисточника"
+            else -> "Главный источник сюжетов — ${lead.label.lowercase()} ($pct%)"
+        }
+    }
+
+    val topFranchise = franchiseMap.entries
+        .filter { it.value.size >= 2 }
+        .maxWithOrNull(
+            compareBy<Map.Entry<String, MutableList<ListedTitle>>> { e ->
+                e.value.sumOf { effectiveWatchedFor(it) * episodeMinutesFor(it, metaOf(it)) }
+            }.thenBy { it.value.size }
+        )
+        ?.let { (_, group) ->
+            val rep = group.minWithOrNull(
+                compareBy<ListedTitle> { if ((it.series?.year ?: 0) > 0) it.series!!.year else 9999 }
+                    .thenBy { (it.series?.title ?: it.entry.title).length }
+            )
+            val name = rep?.series?.title ?: rep?.entry?.title ?: return@let null
+            val eps = group.sumOf(::effectiveWatchedFor)
+            val mins = group.sumOf { effectiveWatchedFor(it) * episodeMinutesFor(it, metaOf(it)) }
+            val hrs = (mins / 60).coerceAtLeast(1)
+            val parts = group.size
+            WrappedFranchiseStat(
+                name = name,
+                partsCount = parts,
+                episodesCount = eps,
+                hours = hrs,
+                caption = "$parts ${pluralRu(parts, "часть", "части", "частей")} · $eps ${pluralRu(eps, "серия", "серии", "серий")} (~$hrs ч)",
+            )
+        }
 
     val commentEntries = source.filter { !it.entry.comment.isNullOrBlank() }
     val favoriteComment = commentEntries
@@ -1383,6 +1548,8 @@ fun computeWrappedReport(
         carriedOverCount = carriedOverCount,
         episodesCount = episodesCount,
         estimatedMinutes = estimatedMinutes,
+        exactDurationCount = exactDurationCount,
+        watchSubtitle = watchSubtitle,
         rewatchesCount = rewatchesCount,
         meanScore = meanScore,
         ratedCount = scores.size,
@@ -1399,6 +1566,10 @@ fun computeWrappedReport(
         genreInsight = genreInsight,
         genreContrast = genreContrast,
         topGenrePair = topGenrePair,
+        topOrigins = topOrigins,
+        originInsight = originInsight,
+        topFranchise = topFranchise,
+        topAnimationStudio = topAnimationStudio,
         favoriteStudio = favoriteStudio,
         favoriteStudioKind = favoriteStudioKind,
         favoriteStudioHeader = favoriteStudioHeader,
@@ -1439,6 +1610,8 @@ fun demoWrappedReport(profileName: String, avatarUrl: String?): WrappedReport {
         carriedOverCount = 1,
         episodesCount = 342,
         estimatedMinutes = 342 * 24,
+        exactDurationCount = 26,
+        watchSubtitle = "по длительности серий",
         rewatchesCount = 2,
         meanScore = 8.74,
         ratedCount = 21,
@@ -1466,6 +1639,27 @@ fun demoWrappedReport(profileName: String, avatarUrl: String?): WrappedReport {
         genreInsight = "В основе — «Фэнтези» и «Приключения», идеальный тандем",
         genreContrast = "Чаще всего включаешь «Фэнтези» (ср. 8,4), но выше всех оцениваешь «Драму» (9,2)",
         topGenrePair = "Любимый микс: Драма + Фэнтези (6 тайтлов)",
+        topOrigins = listOf(
+            WrappedOriginStat("Манга", 15, 0.54f),
+            WrappedOriginStat("Ранобэ", 8, 0.29f),
+            WrappedOriginStat("Оригинал", 5, 0.17f),
+        ),
+        originInsight = "54% твоих аниме выросли из манги",
+        topFranchise = WrappedFranchiseStat(
+            name = "Re:Zero. Жизнь с нуля в альтернативном мире",
+            partsCount = 3,
+            episodesCount = 44,
+            hours = 14,
+            caption = "3 части · 44 серии (~14 ч)",
+        ),
+        topAnimationStudio = WrappedAnimationStudio(
+            name = "Madhouse",
+            titlesCount = 4,
+            hours = 32,
+            meanScore = 9.2,
+            topTitle = "Провожающая в последний путь Фрирен",
+            caption = "4 тайтла · ~32 ч · ср. 9,2 (включая «Провожающая в последний путь Фрирен»)",
+        ),
         favoriteStudio = "AniLibria",
         favoriteStudioKind = WrappedStudioKind.Voice,
         favoriteStudioHeader = "Любимая студия озвучки",

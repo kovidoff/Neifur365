@@ -8,7 +8,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -184,42 +189,44 @@ fun WrappedScreen(
     var scopeChoice by remember { mutableStateOf(WrappedScopeChoice.Auto) }
     val profile = (account as? AccountState.SignedIn)?.profile
 
+    var metaByMalId by remember { mutableStateOf<Map<Long, WrappedTitleMeta>>(emptyMap()) }
+    var metaReady by remember(demoMode) { mutableStateOf(demoMode) }
+    var prepProgress by remember {
+        mutableStateOf(WrappedLoadProgress(0.16f, "Читаем списки Anime 365…"))
+    }
+
+    LaunchedEffect(demoMode, profile?.id, lists.loaded) {
+        if (demoMode || profile == null) {
+            metaReady = true
+            return@LaunchedEffect
+        }
+        if (!lists.loaded) {
+            prepProgress = WrappedLoadProgress(0.20f, "Читаем списки Anime 365…")
+            return@LaunchedEffect
+        }
+        if (lists.titles.isEmpty()) {
+            metaReady = true
+            return@LaunchedEffect
+        }
+        metaByMalId = loadWrappedMetadata(ctx, container.shikimori, lists.titles) { p ->
+            prepProgress = p
+        }
+        metaReady = true
+    }
+
     BackHandler(onBack = onClose)
 
-    // Avoid flashing DEMO badge while user lists are still loading from cache/network.
-    if (!demoMode && profile != null && !lists.loaded && lists.titles.isEmpty()) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Nf.Ink)
-                .systemBarsPadding()
-                .padding(24.dp),
-        ) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Nf.Surface.copy(alpha = 0.85f))
-                    .border(1.dp, Nf.Line, CircleShape)
-                    .pressable(0.9f, onClick = onClose),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Close, "Закрыть", tint = Nf.Text, modifier = Modifier.size(18.dp))
-            }
-            Column(
-                Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                CircularProgressIndicator(color = Nf.Violet, strokeWidth = 2.8.dp, modifier = Modifier.size(34.dp))
-                Spacer(Modifier.height(14.dp))
-                Text("Собираем твои итоги…", style = Type.Label, color = Nf.TextDim)
-            }
-        }
+    // Atmospheric preparation screen while Anime 365 lists and lightweight Shikimori metadata load (cached on disk).
+    if (!demoMode && profile != null && (!lists.loaded || !metaReady)) {
+        PreparingWrappedView(
+            progress = prepProgress,
+            targetYear = 2026,
+            onClose = onClose,
+        )
         return
     }
 
-    val report = remember(demoMode, profile, lists.titles, history, studios, picks, preferredKind, scopeChoice) {
+    val report = remember(demoMode, profile, lists.titles, history, studios, picks, preferredKind, scopeChoice, metaByMalId) {
         if (demoMode || profile == null || lists.titles.isEmpty()) {
             demoWrappedReport(profile?.name ?: "Зритель", profile?.avatarUrl)
         } else {
@@ -232,6 +239,7 @@ fun WrappedScreen(
                 picks = picks,
                 preferredKind = preferredKind,
                 scopeChoice = scopeChoice,
+                metaByMalId = metaByMalId,
             )
         }
     }
@@ -264,7 +272,7 @@ fun WrappedScreen(
             if (report.topTitles.isNotEmpty()) add(WrappedSlide.TopTitles)
             add(WrappedSlide.TasteAndWorld)
             if (report.eraStats != null || report.paceStats != null) add(WrappedSlide.EraAndPace)
-            if (report.favoriteStudio != null || report.peakTimeOfDay != null || report.peakDayOfWeek != null || report.hasMonthlyChart) {
+            if (report.favoriteStudio != null || report.topAnimationStudio != null || report.peakTimeOfDay != null || report.peakDayOfWeek != null || report.hasMonthlyChart) {
                 add(WrappedSlide.RhythmAndMonthly)
             }
             if (report.loyaltyStats != null) add(WrappedSlide.LoyaltyAnd2027)
@@ -987,11 +995,14 @@ private fun ScaleSlide(report: WrappedReport, active: Boolean) {
         Spacer(Modifier.height(22.dp))
         WrappedReveal(active, 180) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                val effectiveWatchSub = if (animMin in 60 until 24 * 60 && report.watchSubtitle != null) {
+                    report.watchSubtitle
+                } else watchSub
                 Row(
                     Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    KpiCard("ВРЕМЯ", watchValue, watchSub, accent, Modifier.weight(1f).fillMaxHeight())
+                    KpiCard("ВРЕМЯ", watchValue, effectiveWatchSub, accent, Modifier.weight(1f).fillMaxHeight())
                     KpiCard("ТАЙТЛОВ", "$animTitles", "до конца: $animCompleted", Nf.Mint, Modifier.weight(1f).fillMaxHeight())
                 }
                 val fb = report.formatBreakdown
@@ -1435,6 +1446,69 @@ private fun TasteAndWorldSlide(report: WrappedReport, active: Boolean) {
             }
         }
 
+        if (report.topOrigins.isNotEmpty() || report.topFranchise != null) {
+            Spacer(Modifier.height(12.dp))
+            WrappedReveal(active, 210) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    report.topFranchise?.let { fr ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Nf.Surface)
+                                .border(1.dp, Nf.Violet.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Nf.Violet.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, null, tint = Nf.Violet, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("ГЛАВНАЯ ВСЕЛЕННАЯ ГОДА", style = Type.Overline.copy(fontSize = 9.5.sp), color = Nf.Violet)
+                                Text(fr.name, style = Type.Label, color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(fr.caption, style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 2.dp))
+                            }
+                        }
+                    }
+                    if (report.topOrigins.isNotEmpty()) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Nf.Surface)
+                                .border(1.dp, Nf.Line, RoundedCornerShape(20.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(report.originInsight ?: "Первоисточники", style = Type.Label, color = Nf.Text)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                report.topOrigins.forEachIndexed { idx, o ->
+                                    val c = if (idx == 0) Nf.Violet else Nf.TextDim
+                                    Text(
+                                        "${o.label} · ${(o.share * 100).roundToInt()}%",
+                                        style = Type.Caption,
+                                        color = c,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Nf.Ink.copy(alpha = 0.7f))
+                                            .border(1.dp, if (idx == 0) Nf.Violet.copy(alpha = 0.35f) else Nf.Line, CircleShape)
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         report.worldComparison?.let { wc ->
             Spacer(Modifier.height(12.dp))
             WrappedReveal(active, 240) {
@@ -1731,6 +1805,15 @@ private fun RhythmAndMonthlySlide(report: WrappedReport, active: Boolean) {
                     title = report.favoriteStudio ?: report.preferredFormatLabel,
                     caption = report.studioCaption,
                 )
+                report.topAnimationStudio?.let { animStudio ->
+                    RhythmInsightRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        tint = Nf.Amber,
+                        overline = "Любимая аниме-студия",
+                        title = animStudio.name,
+                        caption = animStudio.caption,
+                    )
+                }
                 report.peakDayOfWeek?.let { day ->
                     RhythmInsightRow(
                         icon = Icons.Rounded.CalendarMonth,
@@ -2283,5 +2366,154 @@ private fun MiniCardKpi(value: String, label: String, modifier: Modifier = Modif
     ) {
         Text(value, style = Type.Title.copy(fontSize = 14.5.sp), color = Nf.Text, maxLines = 1)
         Text(label, style = Type.Caption.copy(fontSize = 10.sp), color = Nf.TextMute, maxLines = 1)
+    }
+}
+
+@Composable
+private fun PreparingWrappedView(
+    progress: WrappedLoadProgress,
+    targetYear: Int,
+    onClose: () -> Unit,
+) {
+    val accent = Nf.Violet
+    val accentEnd = Nf.AccentEnd
+    val inf = rememberInfiniteTransition(label = "prep-spin")
+    val spin by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
+        label = "prep-rot",
+    )
+    val pulse by inf.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = NfMotion.EaseEmphasized), RepeatMode.Reverse),
+        label = "prep-pulse",
+    )
+    val smoothFrac by animateFloatAsState(
+        targetValue = progress.fraction.coerceIn(0.08f, 1f),
+        animationSpec = tween(380, easing = NfMotion.EaseEmphasized),
+        label = "prep-bar",
+    )
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Nf.Ink)
+            .drawBehind {
+                val cA = Offset(size.width * 0.28f, size.height * 0.34f)
+                val rA = size.maxDimension * 0.65f
+                drawCircle(
+                    Brush.radialGradient(listOf(accent.copy(alpha = 0.24f), Color.Transparent), cA, rA),
+                    radius = rA,
+                    center = cA,
+                )
+                val cB = Offset(size.width * 0.76f, size.height * 0.68f)
+                val rB = size.maxDimension * 0.58f
+                drawCircle(
+                    Brush.radialGradient(listOf(accentEnd.copy(alpha = 0.16f), Color.Transparent), cB, rB),
+                    radius = rB,
+                    center = cB,
+                )
+            },
+    ) {
+        SnowfallOverlay(
+            modifier = Modifier.fillMaxSize(),
+            count = 16,
+            maxAlpha = 0.30f,
+            fadeOutBottom = true,
+        )
+
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(18.dp)
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(Nf.Surface.copy(alpha = 0.85f))
+                .border(1.dp, Nf.Line, CircleShape)
+                .pressable(0.9f, onClick = onClose),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Close, "Закрыть", tint = Nf.Text, modifier = Modifier.size(18.dp))
+        }
+
+        Column(
+            Modifier
+                .align(Alignment.Center)
+                .widthIn(max = 360.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                Modifier
+                    .size(92.dp)
+                    .graphicsLayer {
+                        scaleX = pulse
+                        scaleY = pulse
+                    }
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.24f), accentEnd.copy(alpha = 0.16f))))
+                    .border(1.5.dp, Brush.linearGradient(listOf(accent.copy(alpha = 0.6f), accentEnd.copy(alpha = 0.5f))), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.AcUnit,
+                    null,
+                    tint = accent,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .graphicsLayer { rotationZ = spin },
+                )
+            }
+
+            Spacer(Modifier.height(22.dp))
+            Text(
+                "Готовим твои итоги $targetYear",
+                style = Type.Display.copy(fontSize = 23.sp),
+                color = Nf.Text,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(10.dp))
+            AnimatedContent(
+                targetState = progress.stage,
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
+                label = "prep-stage",
+            ) { st ->
+                Text(
+                    st,
+                    style = Type.Body,
+                    color = Nf.TextDim,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            Spacer(Modifier.height(22.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape)
+                    .background(Nf.Surface),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(smoothFrac)
+                        .clip(CircleShape)
+                        .background(Brush.horizontalGradient(listOf(accent, accentEnd))),
+                )
+            }
+            if (progress.total > 0) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Обработано ${progress.checked} из ${progress.total}",
+                    style = Type.Caption,
+                    color = Nf.TextMute,
+                )
+            }
+        }
     }
 }

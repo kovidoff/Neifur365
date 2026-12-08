@@ -17,6 +17,7 @@ import app.neifur.data.labsSummary
 import app.neifur.seasonal.WrappedScope
 import app.neifur.seasonal.WrappedScopeChoice
 import app.neifur.seasonal.WrappedStudioKind
+import app.neifur.seasonal.WrappedTitleMeta
 import app.neifur.seasonal.celebrationTargetYear
 import app.neifur.seasonal.computeWrappedReport
 import app.neifur.seasonal.demoWrappedReport
@@ -544,5 +545,62 @@ class SeasonalAndWrappedTest {
         )
         assertNull(noDropReport.loyaltyStats?.loyaltyPercent)
         assertEquals("Без единого дропа", noDropReport.loyaltyStats?.loyaltyTitle)
+    }
+
+    @Test
+    fun wrappedUsesShikimoriDurationStudiosOriginsFranchiseAndHandlesMissingDuration() {
+        val titles = mapOf(
+            1L to ListedTitle(
+                entry = ListEntry(1, "Re:Zero. Перерыв с нуля 4", watched = 19, total = 19, score = null, status = ListStatus.Completed, endedAt = "2026-11-01 20:00:00"),
+                series = Series(1, myAnimeListId = 60001L, titles = Titles(ru = "Re:Zero. Перерыв с нуля 4"), numberOfEpisodes = 19, year = 2026, season = "Осень 2026", type = "special"),
+            ),
+            2L to ListedTitle(
+                entry = ListEntry(2, "Re:Zero. Жизнь с нуля 3", watched = 16, total = 16, score = null, status = ListStatus.Completed, endedAt = "2026-10-01 20:00:00"),
+                series = Series(2, myAnimeListId = 54857L, titles = Titles(ru = "Re:Zero 3"), numberOfEpisodes = 16, year = 2024, season = "Осень 2024", type = "tv"),
+            ),
+            3L to ListedTitle(
+                entry = ListEntry(3, "Цикады: Спецвыпуски", watched = 6, total = 24, score = null, status = ListStatus.Completed, endedAt = "2026-09-01 20:00:00"),
+                series = Series(3, myAnimeListId = 3652L, titles = Titles(ru = "Цикады: Спецвыпуски"), numberOfEpisodes = 24, year = 2007, type = "special"),
+            ),
+            4L to ListedTitle(
+                entry = ListEntry(4, "Короткий сериал", watched = 10, total = 10, score = null, status = ListStatus.Completed, endedAt = "2026-08-01 20:00:00"),
+                series = Series(4, myAnimeListId = 90001L, titles = Titles(ru = "Короткий сериал"), numberOfEpisodes = 10, year = 2025, type = "tv"),
+            ),
+        )
+
+        val meta = mapOf(
+            60001L to WrappedTitleMeta(malId = 60001L, durationMin = 2, studios = listOf("Studio Puyukai"), origin = "original", franchise = "re_zero"),
+            54857L to WrappedTitleMeta(malId = 54857L, durationMin = 25, studios = listOf("WHITE FOX"), origin = "light_novel", franchise = "re_zero"),
+            // Unset duration on Shikimori (null) falls back cleanly to minutesPerEpisode("special") = 24 without crashing
+            3652L to WrappedTitleMeta(malId = 3652L, durationMin = null, studios = listOf("Studio DEEN"), origin = "visual_novel", franchise = "higurashi"),
+            90001L to WrappedTitleMeta(malId = 90001L, durationMin = 24, studios = listOf("Studio DEEN"), origin = "light_novel", franchise = "other_show"),
+        )
+
+        val report = computeWrappedReport(
+            profileName = "ExactMinutesUser",
+            avatarUrl = null,
+            lists = ListsState(loaded = true, titles = titles),
+            history = emptyList(),
+            favouriteStudios = emptyList(),
+            picks = emptyMap(),
+            preferredKind = "SubRu",
+            metaByMalId = meta,
+        )
+
+        // 19*2 + 16*25 + 6*24(fallback) + 10*24 = 38 + 400 + 144 + 240 = 822 min
+        assertEquals(822, report.estimatedMinutes)
+        assertEquals(3, report.exactDurationCount)
+        assertEquals("по длительности серий", report.watchSubtitle)
+
+        // Watch-time quiz winner is Re:Zero 3 (400 min), NOT Re:Zero Break Time 4 (38 min)!
+        assertEquals(2L, report.quiz?.winnerId)
+
+        // Studios, origin breakdown & franchise stats
+        assertEquals("Studio DEEN", report.topAnimationStudio?.name)
+        assertEquals(2, report.topAnimationStudio?.titlesCount)
+        assertEquals("Ранобэ", report.topOrigins.first().label)
+        assertEquals("Re:Zero 3", report.topFranchise?.name)
+        assertEquals(2, report.topFranchise?.partsCount)
+        assertEquals(19 + 16, report.topFranchise?.episodesCount)
     }
 }
