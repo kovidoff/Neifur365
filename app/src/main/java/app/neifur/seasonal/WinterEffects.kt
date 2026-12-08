@@ -1,7 +1,9 @@
 package app.neifur.seasonal
 
 import android.provider.Settings
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -12,6 +14,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,6 +91,7 @@ fun SnowfallOverlay(
     count: Int = 24,
     maxAlpha: Float = 0.62f,
     fadeOutBottom: Boolean = true,
+    blizzardBoost: Boolean = false,
 ) {
     val animEnabled = rememberAnimationsEnabled()
     val x = remember(count) { FloatArray(count) }
@@ -94,6 +101,7 @@ fun SnowfallOverlay(
     val phase = remember(count) { FloatArray(count) }
     val alpha = remember(count) { FloatArray(count) }
     val driftAmp = remember(count) { FloatArray(count) }
+    val isCrystal = remember(count) { BooleanArray(count) }
 
     remember(count, maxAlpha) {
         val rng = Random(202612)
@@ -101,28 +109,30 @@ fun SnowfallOverlay(
             x[i] = rng.nextFloat()
             y[i] = rng.nextFloat()
             val depth = 0.35f + rng.nextFloat() * 0.65f
-            radiusDp[i] = 1.1f + depth * 1.9f
+            radiusDp[i] = 1.1f + depth * 2.0f
             speed[i] = 0.032f + depth * 0.052f
             phase[i] = rng.nextFloat() * (2f * PI.toFloat())
             alpha[i] = (0.25f + depth * 0.75f) * maxAlpha
             driftAmp[i] = 0.008f + rng.nextFloat() * 0.016f
+            isCrystal[i] = depth > 0.80f && i % 2 == 0
         }
         true
     }
 
     var frameTick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(animEnabled, count) {
+    LaunchedEffect(animEnabled, count, blizzardBoost) {
         if (!animEnabled) return@LaunchedEffect
         var lastNs = 0L
+        val mult = if (blizzardBoost) 2.7f else 1f
         while (true) {
             withFrameNanos { now ->
                 if (lastNs != 0L) {
                     val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
                     for (i in 0 until count) {
-                        var ny = y[i] + speed[i] * dt
+                        var ny = y[i] + speed[i] * mult * dt
                         if (ny > 1.04f) ny -= 1.08f
                         y[i] = ny
-                        phase[i] += dt * 1.35f
+                        phase[i] += dt * 1.35f * mult
                     }
                     frameTick = now
                 }
@@ -138,20 +148,40 @@ fun SnowfallOverlay(
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
+        val boostA = if (blizzardBoost) 1.25f else 1f
         for (i in 0 until count) {
             val py = y[i]
             val bottomFade = if (fadeOutBottom && py > 0.70f) ((1f - py) / 0.30f).coerceIn(0f, 1f) else 1f
             val topFade = if (py < 0.08f) (py / 0.08f).coerceIn(0f, 1f) else 1f
-            val a = alpha[i] * bottomFade * topFade
+            val a = (alpha[i] * bottomFade * topFade * boostA).coerceIn(0f, 0.9f)
             if (a > 0.01f) {
-                val px = ((x[i] + sin(phase[i]) * driftAmp[i]) * w).coerceIn(0f, w)
+                val drift = if (blizzardBoost) driftAmp[i] * 2.2f else driftAmp[i]
+                val px = ((x[i] + sin(phase[i]) * drift) * w).coerceIn(0f, w)
                 val cy = py * h
                 val r = radiusDp[i].dp.toPx()
-                drawCircle(
-                    color = snowTint.copy(alpha = a),
-                    radius = r,
-                    center = Offset(px, cy),
-                )
+                if (isCrystal[i]) {
+                    val cr = r * 1.45f
+                    drawCircle(snowTint.copy(alpha = a * 0.28f), cr * 1.15f, Offset(px, cy))
+                    val strokeW = 1.dp.toPx()
+                    for (k in 0 until 3) {
+                        val ang = phase[i] * 0.25f + k * (PI.toFloat() / 3f)
+                        val dx = cos(ang) * cr
+                        val dy = sin(ang) * cr
+                        drawLine(
+                            color = snowTint.copy(alpha = a),
+                            start = Offset(px - dx, cy - dy),
+                            end = Offset(px + dx, cy + dy),
+                            strokeWidth = strokeW,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                } else {
+                    drawCircle(
+                        color = snowTint.copy(alpha = a),
+                        radius = r,
+                        center = Offset(px, cy),
+                    )
+                }
             }
         }
     }
@@ -332,6 +362,7 @@ fun WinterWordmarkHat(big: Boolean, modifier: Modifier = Modifier) {
 fun NewYearCelebrationOverlay(
     visible: Boolean,
     year: Int,
+    profileName: String? = null,
     canOpenWrapped: Boolean,
     onOpenWrapped: () -> Unit,
     onDismiss: () -> Unit,
@@ -342,36 +373,51 @@ fun NewYearCelebrationOverlay(
         exit = fadeOut(tween(NfMotion.Fast)) + scaleOut(tween(NfMotion.Fast), targetScale = 0.96f),
     ) {
         val animEnabled = rememberAnimationsEnabled()
-        val count = 32
-        val sx = remember { FloatArray(count) }
-        val sy = remember { FloatArray(count) }
-        val sr = remember { FloatArray(count) }
-        val sp = remember { FloatArray(count) }
-        val sc = remember { IntArray(count) }
+        val burstCount = 4
+        val sparksPerBurst = 18
+        val burstX = remember { floatArrayOf(0.20f, 0.80f, 0.32f, 0.72f) }
+        val burstY = remember { floatArrayOf(0.22f, 0.26f, 0.74f, 0.72f) }
+        val burstPhase = remember { floatArrayOf(0.0f, 0.35f, 0.68f, 0.18f) }
+        val sparkAngle = remember { FloatArray(burstCount * sparksPerBurst) }
+        val sparkSpeed = remember { FloatArray(burstCount * sparksPerBurst) }
+        val sparkRadius = remember { FloatArray(burstCount * sparksPerBurst) }
+        val sparkColorIdx = remember { IntArray(burstCount * sparksPerBurst) }
+
         remember {
             val rng = Random(2027)
-            for (i in 0 until count) {
-                sx[i] = rng.nextFloat()
-                sy[i] = rng.nextFloat()
-                sr[i] = 1.4f + rng.nextFloat() * 2.4f
-                sp[i] = 0.05f + rng.nextFloat() * 0.09f
-                sc[i] = i % 4
+            for (b in 0 until burstCount) {
+                for (s in 0 until sparksPerBurst) {
+                    val idx = b * sparksPerBurst + s
+                    sparkAngle[idx] = (s.toFloat() / sparksPerBurst) * (2f * PI.toFloat()) + (rng.nextFloat() - 0.5f) * 0.25f
+                    sparkSpeed[idx] = 65f + rng.nextFloat() * 85f
+                    sparkRadius[idx] = 1.5f + rng.nextFloat() * 2.0f
+                    sparkColorIdx[idx] = (b + s) % 4
+                }
             }
             true
         }
+
+        val elapsedSec = remember { FloatArray(1) }
         var tick by remember { mutableLongStateOf(0L) }
+        var shownYear by remember(visible, year) { androidx.compose.runtime.mutableIntStateOf(year - 1) }
+
+        LaunchedEffect(visible, year) {
+            if (visible) {
+                shownYear = year - 1
+                delay(420)
+                shownYear = year
+            }
+        }
+
         LaunchedEffect(visible, animEnabled) {
             if (!visible || !animEnabled) return@LaunchedEffect
+            elapsedSec[0] = 0f
             var lastNs = 0L
             while (true) {
                 withFrameNanos { now ->
                     if (lastNs != 0L) {
                         val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                        for (i in 0 until count) {
-                            var ny = sy[i] - sp[i] * dt
-                            if (ny < -0.05f) ny += 1.1f
-                            sy[i] = ny
-                        }
+                        elapsedSec[0] += dt
                         tick = now
                     }
                     lastNs = now
@@ -384,11 +430,12 @@ fun NewYearCelebrationOverlay(
         val gold = Nf.Amber
         val mint = Nf.Mint
         val ice = Color(0xFFEAF4FF)
+        val firstName = profileName?.trim()?.substringBefore(' ')?.takeIf { it.isNotBlank() }
 
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xCC05050A))
+                .background(Color(0xD405050A))
                 .clickable(remember { MutableInteractionSource() }, indication = null) { onDismiss() }
                 .padding(horizontal = 24.dp),
             contentAlignment = Alignment.Center,
@@ -396,18 +443,29 @@ fun NewYearCelebrationOverlay(
             Canvas(Modifier.fillMaxSize()) {
                 @Suppress("UNUSED_EXPRESSION")
                 tick
-                for (i in 0 until count) {
-                    val col = when (sc[i]) {
-                        0 -> gold
-                        1 -> accent
-                        2 -> accentEnd
-                        else -> if (i % 2 == 0) mint else ice
+                val tGlobal = elapsedSec[0]
+                val cycle = 2.4f
+                for (b in 0 until burstCount) {
+                    val local = ((tGlobal / cycle + burstPhase[b]) % 1f)
+                    val easeOut = 1f - (1f - local) * (1f - local)
+                    val alpha = if (local < 0.15f) local / 0.15f else ((1f - local) / 0.85f).coerceIn(0f, 1f)
+                    if (alpha <= 0.02f) continue
+                    val ox = burstX[b] * size.width
+                    val oy = burstY[b] * size.height
+                    for (s in 0 until sparksPerBurst) {
+                        val idx = b * sparksPerBurst + s
+                        val dist = sparkSpeed[idx].dp.toPx() * easeOut
+                        val grav = 28.dp.toPx() * local * local
+                        val px = ox + cos(sparkAngle[idx]) * dist
+                        val py = oy + sin(sparkAngle[idx]) * dist + grav
+                        val col = when (sparkColorIdx[idx]) {
+                            0 -> gold
+                            1 -> accent
+                            2 -> accentEnd
+                            else -> if (idx % 2 == 0) mint else ice
+                        }
+                        drawCircle(col.copy(alpha = alpha * 0.72f), sparkRadius[idx].dp.toPx(), Offset(px, py))
                     }
-                    drawCircle(
-                        color = col.copy(alpha = 0.55f),
-                        radius = sr[i].dp.toPx(),
-                        center = Offset(sx[i] * size.width, sy[i] * size.height),
-                    )
                 }
             }
 
@@ -433,10 +491,26 @@ fun NewYearCelebrationOverlay(
                     Icon(Icons.Rounded.AutoAwesome, null, tint = gold, modifier = Modifier.size(28.dp))
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
+                AnimatedContent(
+                    targetState = shownYear,
+                    transitionSpec = {
+                        (slideInVertically(tween(420, easing = NfMotion.EaseEmphasized)) { it / 2 } + fadeIn(tween(300))) togetherWith
+                            (slideOutVertically(tween(260)) { -it / 2 } + fadeOut(tween(200)))
+                    },
+                    label = "ny-year",
+                ) { yVal ->
+                    Text(
+                        "$yVal",
+                        style = Type.Hero.copy(fontSize = 36.sp),
+                        color = gold,
+                    )
+                }
+
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "С Новым $year годом!",
-                    style = Type.Display.copy(fontSize = 23.sp),
+                    if (firstName != null) "С Новым годом, $firstName!" else "С Новым $year годом!",
+                    style = Type.Display.copy(fontSize = 22.sp),
                     color = Nf.Text,
                     textAlign = TextAlign.Center,
                 )

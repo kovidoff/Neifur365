@@ -154,6 +154,7 @@ import app.neifur.seasonal.FestiveGarlandBar
 import app.neifur.seasonal.LocalWinterActive
 import app.neifur.seasonal.SnowfallOverlay
 import app.neifur.seasonal.WinterEvent
+import app.neifur.seasonal.WinterWordmarkHat
 import app.neifur.seasonal.winterCountdownText
 import app.neifur.ui.*
 import coil3.SingletonImageLoader
@@ -972,7 +973,7 @@ private fun AppearanceSection(
     }
     Column(Modifier.fillMaxWidth()) {
         // 1. Live miniature app preview reacting immediately to every preference change
-        AppearanceLivePreview(appearance)
+        AppearanceLivePreview(appearance, winterPreview = WinterEvent.ACTIVE && winterEnabled)
 
         if (WinterEvent.ACTIVE) {
             Spacer(Modifier.height(12.dp))
@@ -1232,8 +1233,17 @@ private fun AppearanceSection(
     }
 }
 
+private val PreviewSnowflakes = listOf(
+    0.11f to 0.16f, 0.24f to 0.42f, 0.37f to 0.12f, 0.52f to 0.28f,
+    0.68f to 0.15f, 0.83f to 0.34f, 0.91f to 0.62f, 0.17f to 0.78f,
+    0.44f to 0.86f, 0.74f to 0.82f, 0.61f to 0.54f, 0.29f to 0.64f,
+)
+
 @Composable
-private fun AppearanceLivePreview(appearance: AppearanceSettings) {
+private fun AppearanceLivePreview(
+    appearance: AppearanceSettings,
+    winterPreview: Boolean = false,
+) {
     val palette = LocalNfColors.current
     val accent = Nf.Violet
     val accentEnd = Nf.AccentEnd
@@ -1244,12 +1254,36 @@ private fun AppearanceLivePreview(appearance: AppearanceSettings) {
                 .clip(frameShape)
                 .background(palette.ink)
                 .border(1.dp, palette.line, frameShape)
+                .drawBehind {
+                    if (winterPreview) {
+                        PreviewSnowflakes.forEachIndexed { idx, (fx, fy) ->
+                            val r = (1.1f + (idx % 3) * 0.55f).dp.toPx()
+                            val a = 0.10f + (idx % 4) * 0.045f
+                            drawCircle(
+                                color = palette.text.copy(alpha = a),
+                                radius = r,
+                                center = Offset(size.width * fx, size.height * fy),
+                            )
+                        }
+                    }
+                }
                 .padding(14.dp),
         ) {
             Column(Modifier.fillMaxWidth()) {
                 // Mini top bar
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("neifur", style = Type.Title.copy(fontSize = 13.5.sp), color = palette.text)
+                    Box {
+                        Text("neifur", style = Type.Title.copy(fontSize = 13.5.sp), color = palette.text)
+                        if (winterPreview) {
+                            WinterWordmarkHat(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .offset(x = (-3).dp, y = (-5).dp)
+                                    .graphicsLayer { scaleX = 0.62f; scaleY = 0.62f },
+                                big = false,
+                            )
+                        }
+                    }
                     Spacer(Modifier.width(4.dp))
                     Text(
                         "365",
@@ -2711,7 +2745,7 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onOpenW
                 modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 14.dp),
             )
         }
-        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = if (winterActive) 24.dp else 18.dp, bottom = 18.dp)) {
         AnimatedContent(
             targetState = state,
             contentKey = { it::class },

@@ -53,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +76,7 @@ import app.neifur.core.userMessage
 import app.neifur.data.CachedHomeFeed
 import app.neifur.data.WatchEntry
 import app.neifur.data.a365.ListStatus
+import app.neifur.data.a365.ListsState
 import app.neifur.data.a365.ListedTitle
 import app.neifur.data.a365.Series
 import app.neifur.data.a365.WatchNextItem
@@ -92,6 +94,7 @@ import app.neifur.seasonal.SnowfallOverlay
 import app.neifur.seasonal.WinterEvent
 import app.neifur.stub
 import app.neifur.ui.*
+import coil3.compose.AsyncImage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -384,6 +387,11 @@ fun HomeScreen(
     var quickOrigin by remember { mutableStateOf("home") }
     var notice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(notice) { if (notice != null) { delay(2800); notice = null } }
+    var blizzardBoost by remember { mutableStateOf(false) }
+    var hatBounceTrigger by remember { mutableIntStateOf(0) }
+    var logoTapCount by remember { mutableIntStateOf(0) }
+    var lastLogoTapMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(blizzardBoost) { if (blizzardBoost) { delay(3200); blizzardBoost = false } }
     val showQuick: (AnimeStub, Series?, String, Boolean) -> Unit = { stub, series, origin, fromHistory ->
         quickOrigin = origin
         quick = Triple(stub, series, fromHistory)
@@ -485,6 +493,7 @@ fun HomeScreen(
                             item(key = "wrapped-invite", contentType = "wrapped-invite") {
                                 WrappedInviteCard(
                                     padH = padH,
+                                    lists = lists,
                                     onOpen = onOpenWrapped,
                                     onDismiss = {
                                         haptics.tick()
@@ -520,9 +529,10 @@ fun HomeScreen(
                                 )
                             }
                         }
+                        val winterRow = if (winterActive) filterWinterSeasonRow(data?.winter, ongoingRow) else emptyList()
                         val rows = buildList {
                             add("ongoing" to "Сейчас выходит")
-                            if (winterActive && !data?.winter.isNullOrEmpty()) {
+                            if (winterRow.isNotEmpty()) {
                                 add("winter" to "Зимний сезон")
                             }
                             add("year" to "Новинки года")
@@ -533,7 +543,7 @@ fun HomeScreen(
                             item(key = key, contentType = "row") {
                                 val list = when (key) {
                                     "ongoing" -> ongoingRow
-                                    "winter" -> data?.winter
+                                    "winter" -> winterRow
                                     "year" -> data?.thisYear
                                     "popular" -> data?.popular
                                     else -> data?.movies
@@ -562,6 +572,7 @@ fun HomeScreen(
                 count = 22,
                 maxAlpha = 0.56f,
                 fadeOutBottom = true,
+                blizzardBoost = blizzardBoost,
             )
             SnowBurstOverlay(
                 trigger = snowBurstTrigger,
@@ -607,14 +618,26 @@ fun HomeScreen(
                 .statusBarsPadding().padding(horizontal = padH, vertical = 10.dp)
         ) {
             Wordmark(
-                Modifier
+                modifier = Modifier
                     .align(Alignment.CenterStart)
                     .then(
                         if (winterActive) Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
-                            haptics.tick()
+                            val now = System.currentTimeMillis()
+                            val nextCount = if (now - lastLogoTapMs < 1400L) logoTapCount + 1 else 1
+                            lastLogoTapMs = now
+                            hatBounceTrigger++
                             snowBurstTrigger++
+                            haptics.tick()
+                            if (nextCount >= 5) {
+                                logoTapCount = 0
+                                blizzardBoost = true
+                                notice = "Метель! Счастливой зимы ❄️"
+                            } else {
+                                logoTapCount = nextCount
+                            }
                         } else Modifier
-                    )
+                    ),
+                hatBounceTrigger = hatBounceTrigger,
             )
             Row(
                 Modifier.align(Alignment.CenterEnd),
@@ -1540,15 +1563,48 @@ fun remaining(e: WatchEntry): String {
     return if (left <= 0) "почти досмотрено" else "осталось $left мин"
 }
 
+internal fun filterWinterSeasonRow(winter: List<Series>?, ongoing: List<Series>?): List<Series> {
+    val raw = winter.orEmpty()
+    if (raw.isEmpty()) return emptyList()
+    val ongoingIds = ongoing.orEmpty().mapTo(HashSet()) { it.id }
+    return raw.filter { it.id !in ongoingIds }.distinctBy { it.id }
+}
+
 @Composable
 private fun WrappedInviteCard(
     padH: androidx.compose.ui.unit.Dp,
+    lists: ListsState,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val accent = Nf.Violet
     val accentEnd = Nf.AccentEnd
     val shape = RoundedCornerShape(22.dp)
+    val preview = remember(lists.titles) {
+        val entries = lists.titles.values
+            .filter { it.entry.status != ListStatus.Planned || it.entry.watched > 0 }
+        val in2026 = entries.filter {
+            listOfNotNull(it.entry.endedAt, it.entry.updatedAt, it.entry.startedAt)
+                .any { d -> d.startsWith("2026") }
+        }
+        val active = if (in2026.size >= 3) in2026 else entries
+        val sorted = active.sortedWith(
+            compareByDescending<ListedTitle> { it.entry.score ?: 0 }
+                .thenByDescending { it.entry.watched }
+        )
+        val posters = sorted.mapNotNull { it.series?.posterUrl?.takeIf(String::isNotBlank) }.distinct().take(3)
+        val eps = active.sumOf { it.entry.watched.coerceAtLeast(0) }
+        val lead = sorted.firstOrNull()?.entry?.title
+        Triple(posters, eps, lead)
+    }
+    val (posters, epsCount, leadTitle) = preview
+    val subtitle = remember(epsCount, leadTitle) {
+        when {
+            epsCount > 0 && !leadTitle.isNullOrBlank() -> "$epsCount эп. · #1 $leadTitle"
+            epsCount > 0 -> "$epsCount эп. и открытка для Telegram"
+            else -> "Серии, любимые жанры и открытка для Telegram"
+        }
+    }
     Box(
         Modifier
             .padding(horizontal = padH)
@@ -1583,7 +1639,42 @@ private fun WrappedInviteCard(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text("Твои итоги 2026", style = Type.Title.copy(fontSize = 15.5.sp), color = Nf.Text)
-                Text("Серии, любимые жанры и открытка для Telegram", style = Type.Caption, color = Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                Text(
+                    subtitle,
+                    style = Type.Caption,
+                    color = Nf.TextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            if (posters.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier.width((26 + (posters.size - 1) * 14).dp).height(40.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    posters.asReversed().forEachIndexed { revIdx, url ->
+                        val i = posters.size - 1 - revIdx
+                        val rotation = when (i) {
+                            0 -> -6f
+                            1 -> 3f
+                            else -> 9f
+                        }
+                        AsyncImage(
+                            model = url,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .offset(x = (i * 14).dp)
+                                .size(width = 26.dp, height = 38.dp)
+                                .graphicsLayer { rotationZ = rotation }
+                                .clip(RoundedCornerShape(7.dp))
+                                .border(1.dp, Nf.Ink.copy(alpha = 0.9f), RoundedCornerShape(7.dp)),
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(8.dp))
             Box(

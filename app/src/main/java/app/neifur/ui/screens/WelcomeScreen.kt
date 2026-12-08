@@ -562,8 +562,15 @@ private fun Perk(icon: ImageVector, tint: Color, text: String) {
 
 /** "neifur" with 365 in a violet-to-pink pill: the same family as Neifur, with its own badge. */
 @Composable
-fun Wordmark(modifier: Modifier = Modifier, big: Boolean = false) {
+fun Wordmark(modifier: Modifier = Modifier, big: Boolean = false, hatBounceTrigger: Int = 0) {
     val winter = LocalWinterActive.current
+    val hatHop = remember { Animatable(0f) }
+    LaunchedEffect(hatBounceTrigger) {
+        if (hatBounceTrigger > 0 && winter) {
+            hatHop.snapTo(-6f)
+            hatHop.animateTo(0f, spring(dampingRatio = 0.45f, stiffness = 420f))
+        }
+    }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Box(contentAlignment = Alignment.TopStart) {
             Text(
@@ -575,7 +582,10 @@ fun Wordmark(modifier: Modifier = Modifier, big: Boolean = false) {
                     big = big,
                     modifier = Modifier
                         .offset(x = if (big) (-4).dp else (-2).dp, y = if (big) (-10).dp else (-5).dp)
-                        .graphicsLayer { rotationZ = -12f },
+                        .graphicsLayer {
+                            translationY = hatHop.value.dp.toPx()
+                            rotationZ = -12f + hatHop.value * 2.2f
+                        },
                 )
             }
         }

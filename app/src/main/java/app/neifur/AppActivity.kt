@@ -52,6 +52,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import app.neifur.data.a365.AccountState
 import app.neifur.seasonal.LocalWinterActive
 import app.neifur.seasonal.NewYearCelebrationOverlay
 import app.neifur.seasonal.WrappedScreen
@@ -183,6 +184,7 @@ private fun AppRoot() {
     val onboarded by container.onboardedState.collectAsStateWithLifecycle()
     val labs by container.labsState.collectAsStateWithLifecycle()
     val lists by container.lists.state.collectAsStateWithLifecycle()
+    val account by container.account.state.collectAsStateWithLifecycle()
     val newYearSeenYear by container.newYearSeenYearState.collectAsStateWithLifecycle()
     val winterActive = LocalWinterActive.current
     val newYearMode = app.neifur.seasonal.LocalNewYearMode.current
@@ -365,6 +367,7 @@ private fun AppRoot() {
                         val demo = e.arguments?.getBoolean("demo") == true
                         WrappedScreen(
                             demoMode = demo,
+                            onOpenAnime = { stub -> open(stub, "wrapped") },
                             onClose = { nav.popBackStack() },
                         )
                     }
@@ -463,6 +466,7 @@ private fun AppRoot() {
                 NewYearCelebrationOverlay(
                     visible = showNewYearModal && onboarded == true,
                     year = targetYear,
+                    profileName = (account as? AccountState.SignedIn)?.profile?.name,
                     canOpenWrapped = canOpenWrappedFromModal,
                     onOpenWrapped = {
                         showNewYearModal = false

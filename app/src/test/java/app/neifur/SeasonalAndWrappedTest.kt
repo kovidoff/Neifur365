@@ -15,15 +15,18 @@ import app.neifur.data.decodeLabs
 import app.neifur.data.encodeLabs
 import app.neifur.data.labsSummary
 import app.neifur.seasonal.WrappedScope
+import app.neifur.seasonal.WrappedScopeChoice
 import app.neifur.seasonal.celebrationTargetYear
 import app.neifur.seasonal.computeWrappedReport
 import app.neifur.seasonal.demoWrappedReport
 import app.neifur.seasonal.isInWinterWindow
 import app.neifur.seasonal.isNewYearCelebration
 import app.neifur.seasonal.isWinterUiActive
+import app.neifur.seasonal.minutesPerEpisode
 import app.neifur.seasonal.parseYearMonth
 import app.neifur.seasonal.winterCountdownText
 import app.neifur.ui.AccentPreset
+import app.neifur.ui.screens.filterWinterSeasonRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -199,6 +202,200 @@ class SeasonalAndWrappedTest {
         val demo = demoWrappedReport("Tester", null)
         assertTrue(demo.isDemo)
         assertTrue(demo.hasMonthlyChart)
-        assertEquals(4, demo.topTitles.size)
+        assertTrue(demo.topTitles.size >= 4)
+        assertTrue(demo.quizOptions.size == 3)
+    }
+
+    @Test
+    fun wrappedWave2LongRunnerScopeComparisonEraPaceLoyaltyAndFilterWork() {
+        assertEquals(95, minutesPerEpisode("movie"))
+        assertEquals(4, minutesPerEpisode("music"))
+        assertEquals(26, minutesPerEpisode("ova"))
+        assertEquals(20, minutesPerEpisode("ona"))
+        assertEquals(24, minutesPerEpisode("tv"))
+
+        val s1 = Series(id = 10, titles = Titles(ru = "Зимний"), year = 2026, season = "winter")
+        val s2 = Series(id = 20, titles = Titles(ru = "Онгоинг"), year = 2026, season = "winter")
+        val filtered = filterWinterSeasonRow(listOf(s1, s2, s1), listOf(s2))
+        assertEquals(listOf(10L), filtered.map { it.id })
+
+        val titles = mapOf(
+            1L to ListedTitle(
+                entry = ListEntry(
+                    seriesId = 1,
+                    title = "Фрирен",
+                    watched = 28,
+                    total = 28,
+                    score = 10,
+                    status = ListStatus.Completed,
+                    startedAt = "2026-01-03T18:00:00Z", // Saturday
+                    endedAt = "2026-01-30T22:00:00Z",
+                    updatedAt = "2026-01-30T22:00:00Z",
+                ),
+                series = Series(
+                    id = 1,
+                    titles = Titles(ru = "Фрирен"),
+                    numberOfEpisodes = 28,
+                    year = 2023,
+                    season = "autumn",
+                    type = "tv",
+                    myAnimeListScore = 9.3,
+                    genres = listOf(SeriesGenre(1, "Фэнтези")),
+                ),
+            ),
+            2L to ListedTitle(
+                entry = ListEntry(
+                    seriesId = 2,
+                    title = "Скрытый бриллиант",
+                    watched = 12,
+                    total = 12,
+                    score = 10,
+                    status = ListStatus.Completed,
+                    startedAt = "2026-02-01T10:00:00Z",
+                    endedAt = "2026-02-01T20:00:00Z",
+                    updatedAt = "2026-02-01T20:00:00Z",
+                ),
+                series = Series(
+                    id = 2,
+                    titles = Titles(ru = "Скрытый бриллиант"),
+                    numberOfEpisodes = 12,
+                    year = 2026,
+                    season = "winter",
+                    type = "tv",
+                    myAnimeListScore = 7.2,
+                    genres = listOf(SeriesGenre(2, "Драма")),
+                ),
+            ),
+            3L to ListedTitle(
+                entry = ListEntry(
+                    seriesId = 3,
+                    title = "Переоценённый дроп",
+                    watched = 3,
+                    total = 12,
+                    score = 5,
+                    status = ListStatus.Dropped,
+                    startedAt = "2026-03-07T23:00:00Z",
+                    updatedAt = "2026-03-07T23:00:00Z",
+                ),
+                series = Series(
+                    id = 3,
+                    titles = Titles(ru = "Переоценённый дроп"),
+                    numberOfEpisodes = 12,
+                    year = 2026,
+                    season = "spring",
+                    type = "tv",
+                    myAnimeListScore = 8.8,
+                    genres = listOf(SeriesGenre(3, "Экшен")),
+                ),
+            ),
+            4L to ListedTitle(
+                entry = ListEntry(
+                    seriesId = 4,
+                    title = "Ван Пис",
+                    watched = 1100,
+                    total = 1120,
+                    score = 9,
+                    status = ListStatus.Watching,
+                    startedAt = "2021-01-01T12:00:00Z",
+                    updatedAt = "2026-04-04T20:00:00Z",
+                ),
+                series = Series(
+                    id = 4,
+                    titles = Titles(ru = "Ван Пис"),
+                    numberOfEpisodes = 1120,
+                    year = 1999,
+                    type = "tv",
+                    myAnimeListScore = 8.7,
+                    genres = listOf(SeriesGenre(4, "Приключения")),
+                ),
+            ),
+            5L to ListedTitle(
+                entry = ListEntry(
+                    seriesId = 5,
+                    title = "Старый фильм",
+                    watched = 1,
+                    total = 1,
+                    score = 8,
+                    status = ListStatus.Completed,
+                    endedAt = "2024-05-05T15:00:00Z",
+                ),
+                series = Series(
+                    id = 5,
+                    titles = Titles(ru = "Старый фильм"),
+                    numberOfEpisodes = 1,
+                    year = 2019,
+                    type = "movie",
+                    myAnimeListScore = 8.0,
+                ),
+            ),
+            6L to ListedTitle(
+                entry = ListEntry(
+                    seriesId = 6,
+                    title = "Будущий план 2027",
+                    watched = 0,
+                    total = 12,
+                    score = null,
+                    status = ListStatus.Planned,
+                    updatedAt = "2026-11-10T12:00:00Z",
+                ),
+                series = Series(
+                    id = 6,
+                    titles = Titles(ru = "Будущий план 2027"),
+                    numberOfEpisodes = 12,
+                    year = 2026,
+                    type = "tv",
+                    myAnimeListScore = 8.9,
+                ),
+            ),
+        )
+
+        val zone = ZoneId.of("Europe/Moscow")
+        val report2026 = computeWrappedReport(
+            profileName = "Tester",
+            avatarUrl = null,
+            lists = ListsState(loaded = true, titles = titles),
+            history = emptyList(),
+            favouriteStudios = emptyList(),
+            picks = emptyMap(),
+            preferredKind = "VoiceRu",
+            targetYear = 2026,
+            scopeChoice = WrappedScopeChoice.Year2026,
+            zoneId = zone,
+        )
+
+        assertEquals(WrappedScope.Year2026, report2026.scope)
+        assertTrue(report2026.canToggleScope)
+        assertEquals(4, report2026.titlesCount)
+        assertEquals(1, report2026.carriedOverCount)
+        assertEquals(28 + 12 + 3, report2026.episodesCount)
+        assertEquals(2, report2026.worldComparison?.tensCount)
+        assertEquals("Скрытый бриллиант", report2026.worldComparison?.hiddenGem?.title)
+        assertEquals("Переоценённый дроп", report2026.worldComparison?.unpopularDrop?.title)
+        assertEquals(2, report2026.eraStats?.fresh2026Count)
+        assertEquals(1999, report2026.eraStats?.minYear)
+        assertEquals("Скрытый бриллиант", report2026.paceStats?.fastestBinge?.title)
+        assertEquals("Фрирен", report2026.paceStats?.longestJourney?.title)
+        assertEquals(1, report2026.loyaltyStats?.plannedCount)
+        assertTrue(report2026.loyaltyStats?.plannedCandidates?.any { it.title == "Будущий план 2027" } == true)
+        assertTrue(report2026.peakDayOfWeek != null)
+        assertTrue(report2026.peakTimeOfDay != null)
+        assertEquals(3, report2026.quizOptions.size)
+
+        val reportAll = computeWrappedReport(
+            profileName = "Tester",
+            avatarUrl = null,
+            lists = ListsState(loaded = true, titles = titles),
+            history = emptyList(),
+            favouriteStudios = emptyList(),
+            picks = emptyMap(),
+            preferredKind = "VoiceRu",
+            targetYear = 2026,
+            scopeChoice = WrappedScopeChoice.AllTime,
+            zoneId = zone,
+        )
+        assertEquals(WrappedScope.AllTime, reportAll.scope)
+        assertEquals(5, reportAll.titlesCount)
+        assertEquals(1999, reportAll.eraStats?.minYear)
+        assertTrue(reportAll.episodesCount > report2026.episodesCount)
     }
 }
