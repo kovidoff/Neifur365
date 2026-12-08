@@ -5,6 +5,7 @@ package app.neifur.seasonal
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -51,6 +53,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AcUnit
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -58,6 +61,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.HourglassBottom
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mic
@@ -75,6 +79,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +98,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
@@ -178,6 +184,41 @@ fun WrappedScreen(
     var scopeChoice by remember { mutableStateOf(WrappedScopeChoice.Auto) }
     val profile = (account as? AccountState.SignedIn)?.profile
 
+    BackHandler(onBack = onClose)
+
+    // Avoid flashing DEMO badge while user lists are still loading from cache/network.
+    if (!demoMode && profile != null && !lists.loaded && lists.titles.isEmpty()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Nf.Ink)
+                .systemBarsPadding()
+                .padding(24.dp),
+        ) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Nf.Surface.copy(alpha = 0.85f))
+                    .border(1.dp, Nf.Line, CircleShape)
+                    .pressable(0.9f, onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Close, "Закрыть", tint = Nf.Text, modifier = Modifier.size(18.dp))
+            }
+            Column(
+                Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(color = Nf.Violet, strokeWidth = 2.8.dp, modifier = Modifier.size(34.dp))
+                Spacer(Modifier.height(14.dp))
+                Text("Собираем твои итоги…", style = Type.Label, color = Nf.TextDim)
+            }
+        }
+        return
+    }
+
     val report = remember(demoMode, profile, lists.titles, history, studios, picks, preferredKind, scopeChoice) {
         if (demoMode || profile == null || lists.titles.isEmpty()) {
             demoWrappedReport(profile?.name ?: "Зритель", profile?.avatarUrl)
@@ -219,7 +260,7 @@ fun WrappedScreen(
         buildList {
             add(WrappedSlide.Intro)
             add(WrappedSlide.Scale)
-            if (report.quizOptions.size == 3) add(WrappedSlide.Quiz)
+            if (report.quiz != null) add(WrappedSlide.Quiz)
             if (report.topTitles.isNotEmpty()) add(WrappedSlide.TopTitles)
             add(WrappedSlide.TasteAndWorld)
             if (report.eraStats != null || report.paceStats != null) add(WrappedSlide.EraAndPace)
@@ -242,6 +283,10 @@ fun WrappedScreen(
     var pickedCardFormat by remember { mutableStateOf(WrappedCardFormat.Feed4x5) }
     var navJob by remember { mutableStateOf<Job?>(null) }
 
+    // Owned by page index so fast swipes and auto-advance never flash a full 1.0 bar onto the next segment.
+    var progressPage by remember { mutableIntStateOf(0) }
+    var progressValue by remember { mutableFloatStateOf(0f) }
+
     fun animateToPage(target: Int) {
         val clamped = target.coerceIn(0, slides.lastIndex)
         if (clamped == pager.currentPage && pager.currentPageOffsetFraction == 0f) return
@@ -261,7 +306,7 @@ fun WrappedScreen(
         }
     }
 
-    // Safety snap-back: if a swipe or system gesture ends while slightly off-center, snap crisply to currentPage.
+    // Safety snap-back: if a swipe or system gesture ends slightly off-center, snap crisply to currentPage.
     LaunchedEffect(dragged, pager.isScrollInProgress) {
         if (!dragged && !pager.isScrollInProgress && pager.currentPageOffsetFraction != 0f) {
             pager.scrollToPage(pager.currentPage)
@@ -273,19 +318,23 @@ fun WrappedScreen(
         currentSlide == WrappedSlide.LoyaltyAnd2027 ||
         currentSlide == WrappedSlide.ShareCard
 
-    val storyProgress = remember { Animatable(0f) }
     LaunchedEffect(pager, pager.currentPage, slides.size, isInteractiveSlide, lifecycle) {
-        storyProgress.snapTo(0f)
-        val isLast = pager.currentPage >= slides.lastIndex
+        val page = pager.currentPage
+        val isLast = page >= slides.lastIndex
+        progressPage = page
         if (isLast || isInteractiveSlide) {
-            storyProgress.snapTo(1f)
+            progressValue = 1f
             return@LaunchedEffect
+        }
+        progressValue = 0f
+        val durationMs = when (currentSlide) {
+            WrappedSlide.TasteAndWorld, WrappedSlide.RhythmAndMonthly, WrappedSlide.EraAndPace -> 8800f
+            else -> 6800f
         }
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (!pager.isScrollInProgress && pager.currentPageOffsetFraction != 0f) {
-                pager.scrollToPage(pager.currentPage)
+                pager.scrollToPage(page)
             }
-            val durationMs = 7200f
             var elapsedMs = 0f
             var lastNs = 0L
             while (isActive && elapsedMs < durationMs) {
@@ -296,15 +345,13 @@ fun WrappedScreen(
                     }
                     lastNs = now
                 }
-                storyProgress.snapTo((elapsedMs / durationMs).coerceIn(0f, 1f))
+                progressValue = (elapsedMs / durationMs).coerceIn(0f, 1f)
             }
-            if (elapsedMs >= durationMs && !paused && !dragged && !pager.isScrollInProgress && pager.currentPage < slides.lastIndex) {
-                animateToPage(pager.currentPage + 1)
+            if (elapsedMs >= durationMs && !paused && !dragged && !pager.isScrollInProgress && page < slides.lastIndex) {
+                animateToPage(page + 1)
             }
         }
     }
-
-    BackHandler(onBack = onClose)
 
     val appAccent = Nf.Violet
     val appAccentEnd = Nf.AccentEnd
@@ -340,23 +387,27 @@ fun WrappedScreen(
             .background(Nf.Ink)
             .drawBehind {
                 val p = ((pager.currentPage + pager.currentPageOffsetFraction) / (slides.size - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+                val centerA = Offset(size.width * (0.2f + 0.6f * p), size.height * 0.22f)
+                val rA = size.maxDimension * 0.74f
                 drawCircle(
                     Brush.radialGradient(
                         listOf(glowA.copy(alpha = 0.26f), Color.Transparent),
-                        Offset(size.width * (0.2f + 0.6f * p), size.height * 0.22f),
-                        size.maxDimension * 0.74f,
+                        centerA,
+                        rA,
                     ),
-                    radius = size.maxDimension * 0.74f,
-                    center = Offset(size.width * (0.2f + 0.6f * p), size.height * 0.22f),
+                    radius = rA,
+                    center = centerA,
                 )
+                val centerB = Offset(size.width * (0.85f - 0.6f * p), size.height * 0.76f)
+                val rB = size.maxDimension * 0.68f
                 drawCircle(
                     Brush.radialGradient(
                         listOf(glowB.copy(alpha = 0.16f), Color.Transparent),
-                        Offset(size.width * (0.85f - 0.6f * p), size.height * 0.76f),
-                        size.maxDimension * 0.68f,
+                        centerB,
+                        rB,
                     ),
-                    radius = size.maxDimension * 0.68f,
-                    center = Offset(size.width * (0.85f - 0.6f * p), size.height * 0.76f),
+                    radius = rB,
+                    center = centerB,
                 )
             },
     ) {
@@ -390,7 +441,7 @@ fun WrappedScreen(
         SnowfallOverlay(
             modifier = Modifier.fillMaxSize(),
             count = 16,
-            maxAlpha = 0.32f,
+            maxAlpha = 0.30f,
             fadeOutBottom = true,
         )
 
@@ -457,14 +508,25 @@ fun WrappedScreen(
                 beyondViewportPageCount = 1,
                 flingBehavior = PagerDefaults.flingBehavior(state = pager, snapPositionalThreshold = 0.28f),
             ) { pageIndex ->
-                val active = pager.currentPage == pageIndex
+                // Hold reveal state while swiping out; only reset once the page is settled offscreen.
+                var revealed by remember(slides.size, report.scope, pageIndex) {
+                    mutableStateOf(pager.currentPage == pageIndex)
+                }
+                LaunchedEffect(pager.currentPage, pager.settledPage, pager.isScrollInProgress, pageIndex) {
+                    if (pager.currentPage == pageIndex) {
+                        revealed = true
+                    } else if (!pager.isScrollInProgress && pager.settledPage != pageIndex) {
+                        revealed = false
+                    }
+                }
+
                 Box(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             val pageOffset = ((pager.currentPage - pageIndex) + pager.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
-                            alpha = 1f - pageOffset * 0.30f
-                            val sc = 1f - pageOffset * 0.035f
+                            alpha = 1f - pageOffset * 0.28f
+                            val sc = 1f - pageOffset * 0.032f
                             scaleX = sc
                             scaleY = sc
                         },
@@ -482,7 +544,7 @@ fun WrappedScreen(
                         when (slides[pageIndex]) {
                             WrappedSlide.Intro -> IntroSlide(
                                 report = report,
-                                active = active,
+                                active = revealed,
                                 onSelectScope = { ch ->
                                     if (scopeChoice != ch) {
                                         haptics.tick()
@@ -490,35 +552,36 @@ fun WrappedScreen(
                                     }
                                 },
                             )
-                            WrappedSlide.Scale -> ScaleSlide(report, active)
-                            WrappedSlide.Quiz -> QuizSlide(
-                                report = report,
-                                active = active,
-                                pickedId = quizPickedId,
-                                onPick = { picked ->
-                                    if (quizPickedId == null) {
-                                        quizPickedId = picked.id
-                                        val right = picked.id == report.topTitles.firstOrNull()?.id
-                                        if (right) haptics.confirm() else haptics.tick()
-                                    }
-                                },
-                                onNext = {
-                                    haptics.tick()
-                                    animateToPage(pageIndex + 1)
-                                },
-                            )
+                            WrappedSlide.Scale -> ScaleSlide(report, revealed)
+                            WrappedSlide.Quiz -> report.quiz?.let { q ->
+                                QuizSlide(
+                                    quiz = q,
+                                    active = revealed,
+                                    pickedId = quizPickedId,
+                                    onPick = { picked ->
+                                        if (quizPickedId == null) {
+                                            quizPickedId = picked.id
+                                            if (picked.id == q.winnerId) haptics.confirm() else haptics.tick()
+                                        }
+                                    },
+                                    onNext = {
+                                        haptics.tick()
+                                        animateToPage(pageIndex + 1)
+                                    },
+                                )
+                            }
                             WrappedSlide.TopTitles -> TopTitlesSlide(
                                 report = report,
-                                active = active,
+                                active = revealed,
                                 posterAccent = topPosterColor ?: Nf.Violet,
                                 onOpenAnime = onOpenAnime,
                             )
-                            WrappedSlide.TasteAndWorld -> TasteAndWorldSlide(report, active)
-                            WrappedSlide.EraAndPace -> EraAndPaceSlide(report, active)
-                            WrappedSlide.RhythmAndMonthly -> RhythmAndMonthlySlide(report, active)
+                            WrappedSlide.TasteAndWorld -> TasteAndWorldSlide(report, revealed)
+                            WrappedSlide.EraAndPace -> EraAndPaceSlide(report, revealed)
+                            WrappedSlide.RhythmAndMonthly -> RhythmAndMonthlySlide(report, revealed)
                             WrappedSlide.LoyaltyAnd2027 -> LoyaltyAnd2027Slide(
                                 report = report,
-                                active = active,
+                                active = revealed,
                                 onOpenAnime = onOpenAnime,
                             )
                             WrappedSlide.ShareCard -> ShareCardSlide(
@@ -583,7 +646,9 @@ fun WrappedScreen(
             StoryProgressBars(
                 count = slides.size,
                 currentPage = pager.currentPage,
-                progress = { storyProgress.value },
+                isStaticFull = isInteractiveSlide || pager.currentPage >= slides.lastIndex,
+                progressPageProvider = { progressPage },
+                progressProvider = { progressValue },
                 modifier = Modifier.fillMaxWidth().height(3.dp),
             )
 
@@ -607,6 +672,23 @@ fun WrappedScreen(
                     )
                 }
                 Spacer(Modifier.weight(1f))
+                AnimatedVisibility(
+                    visible = paused,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(150)),
+                ) {
+                    Text(
+                        "Пауза",
+                        style = Type.Caption.copy(fontSize = 11.sp),
+                        color = Nf.Text,
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .clip(CircleShape)
+                            .background(Nf.Surface.copy(alpha = 0.85f))
+                            .border(1.dp, Nf.Line, CircleShape)
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
                 Text(
                     "${pager.currentPage + 1} / ${slides.size}",
                     style = Type.Caption.copy(fontSize = 11.5.sp),
@@ -639,13 +721,16 @@ fun WrappedScreen(
 }
 
 /**
- * Draws all top story progress segments in a single draw-phase pass so 60fps timer ticks never trigger recomposition.
+ * Draws all top story progress segments in a single draw-phase pass so 60fps timer ticks never trigger recomposition
+ * and an outgoing full value cannot flash on the next slide.
  */
 @Composable
 private fun StoryProgressBars(
     count: Int,
     currentPage: Int,
-    progress: () -> Float,
+    isStaticFull: Boolean,
+    progressPageProvider: () -> Int,
+    progressProvider: () -> Float,
     modifier: Modifier = Modifier,
 ) {
     val trackColor = Color.White.copy(alpha = 0.18f)
@@ -657,7 +742,11 @@ private fun StoryProgressBars(
         if (segW <= 0f) return@Canvas
         val h = size.height
         val r = CornerRadius(h * 0.5f, h * 0.5f)
-        val p = progress().coerceIn(0f, 1f)
+        val activeFill = when {
+            isStaticFull -> 1f
+            progressPageProvider() == currentPage -> progressProvider().coerceIn(0f, 1f)
+            else -> 0f
+        }
         for (i in 0 until count) {
             val left = i * (segW + gap)
             drawRoundRect(
@@ -668,14 +757,14 @@ private fun StoryProgressBars(
             )
             val fill = when {
                 i < currentPage -> 1f
-                i == currentPage -> p
+                i == currentPage -> activeFill
                 else -> 0f
             }
-            if (fill > 0.005f) {
+            if (fill > 0.002f) {
                 drawRoundRect(
                     color = fillColor,
                     topLeft = Offset(left, 0f),
-                    size = Size((segW * fill).coerceAtLeast(h), h),
+                    size = Size(segW * fill, h),
                     cornerRadius = r,
                 )
             }
@@ -733,7 +822,10 @@ private fun IntroSlide(
     } else {
         "Твои итоги в Anime 365"
     }
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         WrappedReveal(active, 0) {
             SlideOverline(if (report.scope == WrappedScope.Year2026) "ИТОГИ ${report.targetYear} · ANIME 365" else "ИТОГИ ПРОФИЛЯ · ANIME 365")
         }
@@ -741,14 +833,19 @@ private fun IntroSlide(
         WrappedReveal(active, 80) {
             Box(
                 Modifier
-                    .size(144.dp)
+                    .size(152.dp)
                     .drawBehind {
+                        val r = size.minDimension * 0.50f
                         drawCircle(
-                            Brush.radialGradient(
-                                listOf(accent.copy(alpha = 0.34f), accentEnd.copy(alpha = 0.14f), Color.Transparent),
-                                center = Offset(size.width * 0.5f, size.height * 0.5f),
-                                radius = size.minDimension * 0.55f,
-                            )
+                            brush = Brush.radialGradient(
+                                0f to accent.copy(alpha = 0.32f),
+                                0.55f to accentEnd.copy(alpha = 0.12f),
+                                1f to Color.Transparent,
+                                center = center,
+                                radius = r,
+                            ),
+                            radius = r,
+                            center = center,
                         )
                     },
                 contentAlignment = Alignment.Center,
@@ -771,7 +868,7 @@ private fun IntroSlide(
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
         WrappedReveal(active, 150) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
@@ -817,7 +914,7 @@ private fun IntroSlide(
             }
         }
 
-        Spacer(Modifier.height(26.dp))
+        Spacer(Modifier.height(24.dp))
         Text("Свайпай или нажимай по краям", style = Type.Caption, color = Nf.TextMute)
     }
 }
@@ -842,6 +939,7 @@ private fun ScopePill(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun ScaleSlide(report: WrappedReport, active: Boolean) {
     val accent = Nf.Violet
+    val accentEnd = Nf.AccentEnd
     val factor by animateFloatAsState(
         targetValue = if (active) 1f else 0f,
         animationSpec = tween(720, easing = NfMotion.EaseEmphasized),
@@ -852,49 +950,72 @@ private fun ScaleSlide(report: WrappedReport, active: Boolean) {
     val animTitles = (report.titlesCount * factor).roundToInt()
     val animCompleted = (report.completedCount * factor).roundToInt()
     val (watchValue, watchSub) = formatWatchTime(animMin)
+    val epSubLabel = if (report.scope == WrappedScope.Year2026) {
+        "${pluralRu(animEp, "серия", "серии", "серий")} в ${report.targetYear} году"
+    } else {
+        "${pluralRu(animEp, "серия", "серии", "серий")} в коллекции"
+    }
 
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         WrappedReveal(active, 0) { SlideOverline("МАСШТАБ ПРОСМОТРА") }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         WrappedReveal(active, 80) {
             Column(
-                Modifier
-                    .fillMaxWidth()
-                    .drawBehind {
-                        drawCircle(
-                            Brush.radialGradient(
-                                listOf(accent.copy(alpha = 0.22f), Color.Transparent),
-                                center = Offset(size.width * 0.5f, size.height * 0.30f),
-                                radius = size.width * 0.42f,
-                            )
-                        )
-                    },
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("$animEp", style = Type.Hero.copy(fontSize = 58.sp, lineHeight = 62.sp), color = Nf.Text)
-                Text("серий за период", style = Type.Title, color = accent)
-                Spacer(Modifier.height(8.dp))
+                Text(
+                    "$animEp",
+                    style = Type.Hero.copy(fontSize = 62.sp, lineHeight = 66.sp, fontFeatureSettings = "tnum"),
+                    color = Nf.Text,
+                )
+                Text(epSubLabel, style = Type.Title, color = accent)
+                Spacer(Modifier.height(10.dp))
                 Text(report.scaleHeadline, style = Type.Label, color = Nf.Text, textAlign = TextAlign.Center)
                 Text(
                     report.scaleComparison,
                     style = Type.Caption,
                     color = Nf.TextDim,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 4.dp, start = 8.dp, end = 8.dp),
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
         }
         Spacer(Modifier.height(22.dp))
         WrappedReveal(active, 180) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    KpiCard("ВРЕМЯ", watchValue, watchSub, Nf.Violet, Modifier.weight(1f))
-                    KpiCard("ТАЙТЛОВ", "$animTitles", "до конца: $animCompleted", Nf.Mint, Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    KpiCard("ВРЕМЯ", watchValue, watchSub, accent, Modifier.weight(1f).fillMaxHeight())
+                    KpiCard("ТАЙТЛОВ", "$animTitles", "до конца: $animCompleted", Nf.Mint, Modifier.weight(1f).fillMaxHeight())
                 }
                 val fb = report.formatBreakdown
+                val totalFmt = (fb.tvCount + fb.movieCount + fb.otherCount).coerceAtLeast(1)
+                if (fb.tvCount + fb.movieCount + fb.otherCount > 0) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(Nf.Surface),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (fb.tvCount > 0) {
+                            Box(Modifier.weight(fb.tvCount.toFloat() / totalFmt).fillMaxHeight().clip(CircleShape).background(accent))
+                        }
+                        if (fb.movieCount > 0) {
+                            Box(Modifier.weight(fb.movieCount.toFloat() / totalFmt).fillMaxHeight().clip(CircleShape).background(Nf.Amber))
+                        }
+                        if (fb.otherCount > 0) {
+                            Box(Modifier.weight(fb.otherCount.toFloat() / totalFmt).fillMaxHeight().clip(CircleShape).background(accentEnd))
+                        }
+                    }
+                }
                 val parts = buildList {
                     if (fb.tvCount > 0) add("Сериалы · ${fb.tvCount}")
                     if (fb.movieCount > 0) add("Фильмы · ${fb.movieCount}")
@@ -921,6 +1042,18 @@ private fun ScaleSlide(report: WrappedReport, active: Boolean) {
                         }
                     }
                 }
+                report.bestDayRecord?.let { rec ->
+                    Text(
+                        rec,
+                        style = Type.Caption,
+                        color = Nf.Amber,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Nf.Amber.copy(alpha = 0.12f))
+                            .border(1.dp, Nf.Amber.copy(alpha = 0.28f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
     }
@@ -928,30 +1061,29 @@ private fun ScaleSlide(report: WrappedReport, active: Boolean) {
 
 @Composable
 private fun QuizSlide(
-    report: WrappedReport,
+    quiz: WrappedQuiz,
     active: Boolean,
     pickedId: Long?,
     onPick: (WrappedTitle) -> Unit,
     onNext: () -> Unit,
 ) {
-    val winnerId = report.topTitles.firstOrNull()?.id
     val answered = pickedId != null
-    val guessedRight = pickedId != null && pickedId == winnerId
+    val guessedRight = pickedId != null && pickedId == quiz.winnerId
     val optionLetters = remember { listOf("A", "B", "C") }
 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
         WrappedReveal(active, 0) { SlideOverline("ИНТЕРАКТИВ", Nf.Amber) }
         Spacer(Modifier.height(14.dp))
-        WrappedReveal(active, 80) {
+        WrappedReveal(active, 70) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    "Угадай свой #1 тайтл",
-                    style = Type.Display.copy(fontSize = 24.sp),
+                    quiz.question,
+                    style = Type.Display.copy(fontSize = 23.sp),
                     color = Nf.Text,
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    "Все три из твоего списка — кто занял первое место?",
+                    quiz.subtitle,
                     style = Type.Caption,
                     color = Nf.TextDim,
                     textAlign = TextAlign.Center,
@@ -961,65 +1093,72 @@ private fun QuizSlide(
         }
         Spacer(Modifier.height(18.dp))
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            report.quizOptions.forEachIndexed { idx, option ->
-                val isWinner = option.id == winnerId
+            quiz.options.forEachIndexed { idx, option ->
+                val isWinner = option.id == quiz.winnerId
                 val isSelected = option.id == pickedId
-                val borderTint = when {
+                val borderTarget = when {
                     !answered -> Nf.Line
                     isWinner -> Nf.Mint
                     isSelected -> Nf.Red
                     else -> Nf.Line.copy(alpha = 0.5f)
                 }
-                val bgTint = when {
+                val bgTarget = when {
                     !answered -> Nf.Surface
                     isWinner -> Nf.Mint.copy(alpha = 0.14f)
                     isSelected -> Nf.Red.copy(alpha = 0.12f)
                     else -> Nf.Surface.copy(alpha = 0.6f)
                 }
-                val letterCol = when {
+                val letterTarget = when {
                     !answered -> Nf.TextDim
                     isWinner -> Nf.Mint
                     isSelected -> Nf.Red
                     else -> Nf.TextMute
                 }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(bgTint)
-                        .border(1.2.dp, borderTint, RoundedCornerShape(18.dp))
-                        .pressable(0.97f, enabled = !answered) { onPick(option) }
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
+                val borderTint by animateColorAsState(borderTarget, tween(240), label = "qb-$idx")
+                val bgTint by animateColorAsState(bgTarget, tween(240), label = "qbg-$idx")
+                val letterCol by animateColorAsState(letterTarget, tween(240), label = "ql-$idx")
+
+                WrappedReveal(active, 110 + idx * 55) {
+                    Row(
                         Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(letterCol.copy(alpha = 0.14f))
-                            .border(1.dp, letterCol.copy(alpha = 0.35f), CircleShape),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(bgTint)
+                            .border(1.2.dp, borderTint, RoundedCornerShape(18.dp))
+                            .pressable(0.97f, enabled = !answered) { onPick(option) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(optionLetters.getOrElse(idx) { "${idx + 1}" }, style = Type.Caption, color = letterCol)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    PosterImage(
-                        option.posterUrl,
-                        Modifier.width(46.dp).aspectRatio(0.7f).clip(RoundedCornerShape(10.dp)),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(option.title, style = Type.Title.copy(fontSize = 14.5.sp), color = Nf.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        val meta = buildList {
-                            option.score?.let { add("★ $it/10") }
-                            if (option.watched > 0) add("${option.watched} эп.")
-                        }.joinToString(" · ")
-                        if (meta.isNotEmpty() && answered) {
-                            Text(meta, style = Type.Caption, color = if (isWinner) Nf.Mint else Nf.TextMute, modifier = Modifier.padding(top = 2.dp))
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(letterCol.copy(alpha = 0.14f))
+                                .border(1.dp, letterCol.copy(alpha = 0.35f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(optionLetters.getOrElse(idx) { "${idx + 1}" }, style = Type.Caption, color = letterCol)
                         }
-                    }
-                    if (answered && isWinner) {
-                        Icon(Icons.Rounded.CheckCircle, null, tint = Nf.Mint, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        PosterImage(
+                            option.posterUrl,
+                            Modifier.width(46.dp).aspectRatio(0.7f).clip(RoundedCornerShape(10.dp)),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(option.title, style = Type.Title.copy(fontSize = 14.5.sp), color = Nf.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val meta = buildList {
+                                option.score?.let { add("★ $it/10") }
+                                if (option.watched > 0) add("${option.watched} эп.")
+                                if (option.year > 0) add("${option.year}")
+                            }.joinToString(" · ")
+                            if (meta.isNotEmpty() && answered) {
+                                Text(meta, style = Type.Caption, color = if (isWinner) Nf.Mint else Nf.TextMute, modifier = Modifier.padding(top = 2.dp))
+                            }
+                        }
+                        if (answered && isWinner) {
+                            Icon(Icons.Rounded.CheckCircle, null, tint = Nf.Mint, modifier = Modifier.size(22.dp))
+                        }
                     }
                 }
             }
@@ -1034,10 +1173,17 @@ private fun QuizSlide(
             if (done) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        if (guessedRight) "В точку! Интуиция не подвела ✨" else "Почти! На первом месте оказался другой тайтл",
+                        if (guessedRight) "В точку! Интуиция не подвела ✨" else "Почти! Вот правильный ответ",
                         style = Type.Label,
                         color = if (guessedRight) Nf.Mint else Nf.Amber,
                         textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        quiz.revealCaption,
+                        style = Type.Caption,
+                        color = Nf.TextDim,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 3.dp),
                     )
                     Spacer(Modifier.height(12.dp))
                     Row(
@@ -1054,7 +1200,7 @@ private fun QuizSlide(
                     }
                 }
             } else {
-                Text("Нажми на обложку выше, чтобы проверить догадку", style = Type.Caption, color = Nf.TextMute)
+                Text("Нажми на карточку выше, чтобы проверить догадку", style = Type.Caption, color = Nf.TextMute)
             }
         }
     }
@@ -1069,6 +1215,12 @@ private fun TopTitlesSlide(
 ) {
     val top = report.topTitles
     val main = top.firstOrNull() ?: return
+    val fanProgress by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(560, easing = NfMotion.EaseEmphasized),
+        label = "podium-fan",
+    )
+
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1081,26 +1233,31 @@ private fun TopTitlesSlide(
                     .height(172.dp)
                     .fillMaxWidth()
                     .drawBehind {
+                        val r = size.height * 0.50f
                         drawCircle(
-                            Brush.radialGradient(
-                                listOf(posterAccent.copy(alpha = 0.30f), Color.Transparent),
-                                center = Offset(size.width * 0.5f, size.height * 0.5f),
-                                radius = size.height * 0.65f,
-                            )
+                            brush = Brush.radialGradient(
+                                0f to posterAccent.copy(alpha = 0.28f),
+                                0.55f to posterAccent.copy(alpha = 0.09f),
+                                1f to Color.Transparent,
+                                center = center,
+                                radius = r,
+                            ),
+                            radius = r,
+                            center = center,
                         )
                     },
                 contentAlignment = Alignment.Center,
             ) {
                 top.take(3).reversed().forEachIndexed { revIdx, item ->
                     val idx = minOf(2, top.size - 1) - revIdx
-                    val offsetX = when (idx) { 1 -> (-54).dp; 2 -> 54.dp; else -> 0.dp }
-                    val rot = when (idx) { 1 -> -7f; 2 -> 7f; else -> 0f }
+                    val targetX = when (idx) { 1 -> -54f; 2 -> 54f; else -> 0f }
+                    val targetRot = when (idx) { 1 -> -7f; 2 -> 7f; else -> 0f }
                     val sc = if (idx == 0) 1f else 0.84f
                     Box(
                         Modifier
                             .graphicsLayer {
-                                translationX = offsetX.toPx()
-                                rotationZ = rot
+                                translationX = (targetX * fanProgress).dp.toPx()
+                                rotationZ = targetRot * fanProgress
                                 scaleX = sc
                                 scaleY = sc
                             }
@@ -1131,7 +1288,11 @@ private fun TopTitlesSlide(
         Spacer(Modifier.height(12.dp))
         WrappedReveal(active, 160) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("#1 В ЛИЧНОМ РЕЙТИНГЕ", style = Type.Overline, color = Nf.Amber)
+                Text(
+                    if (report.topTitlesByScore) "#1 В ЛИЧНОМ РЕЙТИНГЕ" else "ГЛАВНЫЙ ТАЙТЛ ПО ВРЕМЕНИ",
+                    style = Type.Overline,
+                    color = Nf.Amber,
+                )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     main.title,
@@ -1168,7 +1329,7 @@ private fun TopTitlesSlide(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .pressable(0.98f) { onOpenAnime(item.toStub()) }
+                            .pressable(0.98f, enabled = !report.isDemo) { onOpenAnime(item.toStub()) }
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1232,6 +1393,7 @@ private fun TasteAndWorldSlide(report: WrappedReport, active: Boolean) {
         }
 
         if (report.topGenres.isNotEmpty()) {
+            val maxCount = report.topGenres.maxOf { it.count }.coerceAtLeast(1)
             Spacer(Modifier.height(12.dp))
             WrappedReveal(active, 160) {
                 Column(
@@ -1246,21 +1408,28 @@ private fun TasteAndWorldSlide(report: WrappedReport, active: Boolean) {
                     Text(report.genreInsight, style = Type.Label, color = Nf.Text)
                     report.topGenres.forEachIndexed { idx, genre ->
                         val tint = if (idx == 0) Nf.Violet else if (idx == 1) Nf.AccentEnd else Nf.TextDim
+                        val rel = (genre.count.toFloat() / maxCount).coerceIn(0f, 1f)
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(genre.name, style = Type.Caption, color = Nf.Text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${genre.count}", style = Type.Caption, color = tint)
+                                Text("${(genre.share * 100).roundToInt()}% · ${genre.count}", style = Type.Caption, color = tint)
                             }
                             Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Nf.Ink)) {
                                 Box(
                                     Modifier
                                         .fillMaxHeight()
-                                        .fillMaxWidth((genre.share * barProgress * 1.45f).coerceIn(0.08f, 1f))
+                                        .fillMaxWidth((rel * barProgress).coerceIn(0f, 1f))
                                         .clip(CircleShape)
                                         .background(tint),
                                 )
                             }
                         }
+                    }
+                    report.genreContrast?.let { contrast ->
+                        Text(contrast, style = Type.Caption, color = Nf.Amber, modifier = Modifier.padding(top = 2.dp))
+                    }
+                    report.topGenrePair?.let { pair ->
+                        Text(pair, style = Type.Caption, color = Nf.TextMute)
                     }
                 }
             }
@@ -1285,48 +1454,79 @@ private fun TasteAndWorldSlide(report: WrappedReport, active: Boolean) {
                     }
                     Text(wc.verdictSubtitle, style = Type.Caption, color = Nf.TextDim)
                     Text(wc.tensCaption, style = Type.Caption, color = Nf.Amber)
-                    val highlight = wc.hiddenGem ?: wc.unpopularDrop
-                    if (highlight != null) {
-                        Row(
-                            Modifier
-                                .padding(top = 4.dp)
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Nf.Ink.copy(alpha = 0.65f))
-                                .border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Rounded.Diamond, null, tint = Nf.Violet, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        highlight.title,
-                                        style = Type.Label,
-                                        color = Nf.Text,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    val wFmt = String.format(Locale.forLanguageTag("ru"), "%.1f", highlight.worldScore)
-                                    Text(
-                                        "★ ${highlight.userScore} · мир $wFmt",
-                                        style = Type.Caption.copy(fontSize = 10.5.sp),
-                                        color = Nf.Violet,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(Nf.Violet.copy(alpha = 0.14f))
-                                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                                    )
-                                }
-                                Text(highlight.caption, style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 3.dp))
-                            }
-                        }
+                    wc.hiddenGem?.let { OpinionHighlightCard(it, Nf.Violet) }
+                    wc.unpopularDrop?.let { OpinionHighlightCard(it, Nf.Red) }
+                }
+            }
+        }
+
+        report.favoriteComment?.let { comment ->
+            Spacer(Modifier.height(12.dp))
+            WrappedReveal(active, 280) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Nf.Surface)
+                        .border(1.dp, Nf.Line, RoundedCornerShape(20.dp))
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(Icons.Rounded.FormatQuote, null, tint = Nf.Violet, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Твоя заметка к «${comment.title}»",
+                            style = Type.Caption,
+                            color = Nf.TextMute,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(comment.text, style = Type.Caption, color = Nf.Text, modifier = Modifier.padding(top = 3.dp))
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OpinionHighlightCard(item: WrappedOpinion, tint: Color) {
+    val wFmt = remember(item.worldScore) { String.format(Locale.forLanguageTag("ru"), "%.1f", item.worldScore) }
+    Row(
+        Modifier
+            .padding(top = 4.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Nf.Ink.copy(alpha = 0.65f))
+            .border(1.dp, Nf.Line, RoundedCornerShape(14.dp))
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Diamond, null, tint = tint, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    item.title,
+                    style = Type.Label,
+                    color = Nf.Text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "★ ${item.userScore} · мир $wFmt",
+                    style = Type.Caption.copy(fontSize = 10.5.sp),
+                    color = tint,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(tint.copy(alpha = 0.14f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+            Text(item.caption, style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 3.dp))
         }
     }
 }
@@ -1351,14 +1551,20 @@ private fun EraAndPaceSlide(report: WrappedReport, active: Boolean) {
                 ) {
                     Text("СРЕДНИЙ ГОД РЕЛИЗОВ", style = Type.Overline, color = Nf.TextMute)
                     Spacer(Modifier.height(6.dp))
-                    Text("${era.meanYear}", style = Type.Hero.copy(fontSize = 44.sp), color = Nf.Text)
+                    Text("${era.meanYear}", style = Type.Hero.copy(fontSize = 44.sp, fontFeatureSettings = "tnum"), color = Nf.Text)
                     Text(era.eraTitle, style = Type.Title, color = eraColor)
                     Spacer(Modifier.height(6.dp))
                     Text(era.eraCaption, style = Type.Caption, color = Nf.TextDim, textAlign = TextAlign.Center)
                     if (era.maxYear > era.minYear) {
                         Spacer(Modifier.height(14.dp))
                         val span = (era.maxYear - era.minYear).coerceAtLeast(1)
-                        val dotFraction = ((era.meanYear - era.minYear).toFloat() / span).coerceIn(0.06f, 0.94f)
+                        val targetDot = ((era.meanYear - era.minYear).toFloat() / span).coerceIn(0.06f, 0.94f)
+                        val dotAnim by animateFloatAsState(
+                            targetValue = if (active) targetDot else 0.06f,
+                            animationSpec = tween(700, easing = NfMotion.EaseEmphasized),
+                            label = "era-dot",
+                        )
+                        val lineCol = Nf.Line
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -1376,7 +1582,6 @@ private fun EraAndPaceSlide(report: WrappedReport, active: Boolean) {
                                 Text("${era.maxYear}", style = Type.Caption, color = Nf.Text)
                             }
                             Spacer(Modifier.height(7.dp))
-                            val lineCol = Nf.Line
                             Canvas(Modifier.fillMaxWidth().height(10.dp)) {
                                 val cy = size.height * 0.5f
                                 val pad = 5.dp.toPx()
@@ -1386,17 +1591,19 @@ private fun EraAndPaceSlide(report: WrappedReport, active: Boolean) {
                                     start = Offset(pad, cy),
                                     end = Offset(pad + usable, cy),
                                     strokeWidth = 3.dp.toPx(),
+                                    cap = StrokeCap.Round,
                                 )
                                 drawLine(
                                     brush = Brush.horizontalGradient(listOf(eraColor.copy(alpha = 0.35f), eraColor)),
                                     start = Offset(pad, cy),
-                                    end = Offset(pad + usable * dotFraction, cy),
+                                    end = Offset(pad + usable * dotAnim, cy),
                                     strokeWidth = 3.dp.toPx(),
+                                    cap = StrokeCap.Round,
                                 )
                                 drawCircle(
                                     color = eraColor,
                                     radius = 5.dp.toPx(),
-                                    center = Offset(pad + usable * dotFraction, cy),
+                                    center = Offset(pad + usable * dotAnim, cy),
                                 )
                             }
                         }
@@ -1429,7 +1636,7 @@ private fun EraAndPaceSlide(report: WrappedReport, active: Boolean) {
                         PaceCard(
                             icon = Icons.Rounded.Bolt,
                             tint = Nf.Amber,
-                            badge = "ГЛАВНЫЙ ЗАПОЙ",
+                            badge = fast.badge,
                             item = fast,
                         )
                     }
@@ -1437,7 +1644,7 @@ private fun EraAndPaceSlide(report: WrappedReport, active: Boolean) {
                         PaceCard(
                             icon = Icons.Rounded.HourglassBottom,
                             tint = Nf.Mint,
-                            badge = "ЗАКРЫТЫЙ ДОЛГОСТРОЙ",
+                            badge = slow.badge,
                             item = slow,
                         )
                     }
@@ -1494,6 +1701,7 @@ private fun PaceCard(
 
 @Composable
 private fun RhythmAndMonthlySlide(report: WrappedReport, active: Boolean) {
+    val haptics = rememberNfHaptics()
     val barProgress by animateFloatAsState(
         targetValue = if (active) 1f else 0f,
         animationSpec = tween(720, easing = NfMotion.EaseEmphasized),
@@ -1547,6 +1755,11 @@ private fun RhythmAndMonthlySlide(report: WrappedReport, active: Boolean) {
         if (report.hasMonthlyChart) {
             val maxMonth = (report.monthlyCounts.maxOrNull() ?: 1).coerceAtLeast(1)
             val peakIndex = report.monthlyCounts.indices.maxByOrNull { report.monthlyCounts[it] } ?: 0
+            var selectedMonth by remember(report.monthlyCounts) { mutableIntStateOf(peakIndex) }
+            val selValue = report.monthlyCounts.getOrElse(selectedMonth) { 0 }
+            val selTitle = PEAK_MONTH_NAMES.getOrElse(selectedMonth) { "Декабрь" }.uppercase()
+            val headerPrefix = if (selectedMonth == peakIndex) "ПИК: $selTitle" else selTitle
+
             Spacer(Modifier.height(12.dp))
             WrappedReveal(active, 180) {
                 Column(
@@ -1558,41 +1771,59 @@ private fun RhythmAndMonthlySlide(report: WrappedReport, active: Boolean) {
                         .padding(16.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("ПИК: ${PEAK_MONTH_NAMES.getOrElse(peakIndex) { "Декабрь" }.uppercase()}", style = Type.Overline, color = Nf.Mint, modifier = Modifier.weight(1f))
-                        Text("${report.monthlyCounts[peakIndex]} тайтл.", style = Type.Caption, color = Nf.TextDim)
+                        Text(headerPrefix, style = Type.Overline, color = Nf.Mint, modifier = Modifier.weight(1f))
+                        Text(
+                            "$selValue ${pluralRu(selValue, "тайтл", "тайтла", "тайтлов")}",
+                            style = Type.Caption,
+                            color = Nf.TextDim,
+                        )
                     }
-                    Text(report.monthlyCaption, style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 3.dp, bottom = 12.dp))
+                    Text(report.monthlyCaption, style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 3.dp, bottom = 10.dp))
+
+                    // Uniform top value slot (16.dp) + uniform bar track (76.dp) across all 12 columns prevents peak inversion.
                     Row(
-                        Modifier.fillMaxWidth().height(114.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.Bottom,
                     ) {
                         report.monthlyCounts.forEachIndexed { idx, value ->
-                            val frac = if (value == 0) 0f else (value.toFloat() / maxMonth).coerceIn(0.14f, 1f)
+                            val frac = if (value == 0) 0f else (value.toFloat() / maxMonth).coerceIn(0.10f, 1f)
+                            val isSelected = idx == selectedMonth
                             val isPeak = idx == peakIndex && value > 0
                             Column(
-                                Modifier.weight(1f).fillMaxHeight(),
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(remember { MutableInteractionSource() }, indication = null) {
+                                        selectedMonth = idx
+                                        haptics.tick()
+                                    }
+                                    .padding(vertical = 2.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Bottom,
                             ) {
-                                if (isPeak) {
-                                    Text(
-                                        "$value",
-                                        style = Type.Caption.copy(fontSize = 9.5.sp),
-                                        color = Nf.Mint,
-                                        modifier = Modifier.padding(bottom = 2.dp),
-                                    )
+                                Box(Modifier.height(16.dp), contentAlignment = Alignment.BottomCenter) {
+                                    if (isSelected && value > 0) {
+                                        Text(
+                                            "$value",
+                                            style = Type.Caption.copy(fontSize = 9.5.sp),
+                                            color = if (isPeak) Nf.Mint else Nf.Violet,
+                                        )
+                                    }
                                 }
-                                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.BottomCenter) {
+                                Spacer(Modifier.height(2.dp))
+                                Box(Modifier.fillMaxWidth().height(76.dp), contentAlignment = Alignment.BottomCenter) {
                                     if (value > 0) {
                                         Box(
                                             Modifier
                                                 .fillMaxWidth(0.76f)
-                                                .fillMaxHeight((frac * barProgress).coerceAtLeast(0.08f))
+                                                .fillMaxHeight((frac * barProgress).coerceIn(0f, 1f))
                                                 .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 3.dp, bottomEnd = 3.dp))
                                                 .background(
-                                                    if (isPeak) Brush.verticalGradient(listOf(Nf.Mint, Nf.Violet.copy(alpha = 0.85f)))
-                                                    else Brush.verticalGradient(listOf(Nf.Violet.copy(alpha = 0.55f), Nf.Violet.copy(alpha = 0.30f)))
+                                                    if (isSelected || isPeak) {
+                                                        Brush.verticalGradient(listOf(Nf.Mint, Nf.Violet.copy(alpha = 0.85f)))
+                                                    } else {
+                                                        Brush.verticalGradient(listOf(Nf.Violet.copy(alpha = 0.55f), Nf.Violet.copy(alpha = 0.28f)))
+                                                    }
                                                 ),
                                         )
                                     } else {
@@ -1600,7 +1831,11 @@ private fun RhythmAndMonthlySlide(report: WrappedReport, active: Boolean) {
                                     }
                                 }
                                 Spacer(Modifier.height(5.dp))
-                                Text(MONTHS_RU[idx], style = Type.Caption.copy(fontSize = 10.sp), color = if (isPeak) Nf.Text else Nf.TextMute)
+                                Text(
+                                    MONTHS_RU[idx],
+                                    style = Type.Caption.copy(fontSize = 10.sp),
+                                    color = if (isSelected) Nf.Text else Nf.TextMute,
+                                )
                             }
                         }
                     }
@@ -1649,6 +1884,7 @@ private fun LoyaltyAnd2027Slide(
     onOpenAnime: (AnimeStub) -> Unit,
 ) {
     val loyalty = report.loyaltyStats ?: return
+    val nextYear = report.targetYear + 1
     val haptics = rememberNfHaptics()
     var pickIdx by remember(loyalty.plannedCandidates) { mutableIntStateOf(0) }
     val shuffleScale = remember { Animatable(1f) }
@@ -1660,7 +1896,7 @@ private fun LoyaltyAnd2027Slide(
     )
 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-        WrappedReveal(active, 0) { SlideOverline("ИТОГ ХАРАКТЕРА И 2027", Nf.Mint) }
+        WrappedReveal(active, 0) { SlideOverline("ИТОГ ХАРАКТЕРА И $nextYear", Nf.Mint) }
         Spacer(Modifier.height(14.dp))
 
         WrappedReveal(active, 80) {
@@ -1696,6 +1932,14 @@ private fun LoyaltyAnd2027Slide(
                 Text(loyalty.loyaltyCaption, style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 8.dp))
                 Spacer(Modifier.height(8.dp))
                 Text(loyalty.plannedCaption, style = Type.Caption, color = Nf.Violet)
+                if (report.ongoingCarryOverCount > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Встречаешь $nextYear с ${report.ongoingCarryOverCount} ${pluralRu(report.ongoingCarryOverCount, "онгоингом", "онгоингами", "онгоингами")}",
+                        style = Type.Caption,
+                        color = Nf.Mint,
+                    )
+                }
             }
         }
 
@@ -1715,12 +1959,12 @@ private fun LoyaltyAnd2027Slide(
                         .border(1.dp, Nf.Violet.copy(alpha = 0.34f), RoundedCornerShape(24.dp))
                         .padding(16.dp),
                 ) {
-                    Text("С ЧЕГО НАЧАТЬ 2027 ГОД?", style = Type.Overline, color = Nf.Amber)
+                    Text("С ЧЕГО НАЧАТЬ $nextYear ГОД?", style = Type.Overline, color = Nf.Amber)
                     Spacer(Modifier.height(10.dp))
                     AnimatedContent(
                         targetState = picked,
                         transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
-                        label = "pick-2027",
+                        label = "pick-next-year",
                     ) { item ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             PosterImage(
@@ -1733,7 +1977,11 @@ private fun LoyaltyAnd2027Slide(
                                 val sub = buildList {
                                     if (item.year > 0) add("${item.year}")
                                     item.malScore?.let { add("★ ${String.format(Locale.forLanguageTag("ru"), "%.1f", it)}") }
-                                    if (item.watched > 0) add("${item.watched} эп.")
+                                    if (item.type?.equals("movie", ignoreCase = true) == true) {
+                                        add("Фильм")
+                                    } else if (item.watched > 0) {
+                                        add("${item.watched} эп.")
+                                    }
                                 }.joinToString(" · ")
                                 if (sub.isNotEmpty()) {
                                     Text(sub, style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 4.dp))
@@ -1818,7 +2066,7 @@ private fun ShareCardSlide(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SlideOverline("ОТКРЫТКА ДЛЯ TELEGRAM", cardAccent)
+        SlideOverline("ОТКРЫТКА ИТОГОВ", cardAccent)
         Spacer(Modifier.height(10.dp))
 
         // Theme selector pills
@@ -1863,7 +2111,7 @@ private fun ShareCardSlide(
         }
 
         Spacer(Modifier.height(12.dp))
-        // Live miniature preview matching selected theme & format
+        // Live miniature preview matching selected theme & 2x2 PNG layout
         Column(
             Modifier
                 .fillMaxWidth(if (format == WrappedCardFormat.Story9x16) 0.84f else 1f)
@@ -1877,16 +2125,16 @@ private fun ShareCardSlide(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!report.avatarUrl.isNullOrBlank()) {
-                    PosterImage(report.avatarUrl, Modifier.size(40.dp).clip(CircleShape))
+                    PosterImage(report.avatarUrl, Modifier.size(38.dp).clip(CircleShape))
                 } else {
-                    Box(Modifier.size(40.dp).clip(CircleShape).background(Nf.SurfaceHi), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(38.dp).clip(CircleShape).background(Nf.SurfaceHi), contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.Person, null, tint = Nf.TextDim, modifier = Modifier.size(18.dp))
                     }
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(report.profileName, style = Type.Title.copy(fontSize = 15.sp), color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(report.archetype.title, style = Type.Caption, color = cardAccent)
+                    Text(report.profileName, style = Type.Title.copy(fontSize = 14.5.sp), color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(report.archetype.title, style = Type.Caption, color = cardAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Text(
                     if (report.scope == WrappedScope.Year2026) "${report.targetYear}" else "ИТОГИ",
@@ -1894,11 +2142,15 @@ private fun ShareCardSlide(
                     color = Nf.TextDim,
                 )
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MiniCardKpi("${report.episodesCount}", "серий", Modifier.weight(1f))
                 MiniCardKpi(watchValue, "времени", Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MiniCardKpi(scoreValue, "средняя", Modifier.weight(1f))
+                MiniCardKpi("${report.completedCount}", "завершено", Modifier.weight(1f))
             }
             if (report.topTitles.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
@@ -1907,7 +2159,7 @@ private fun ShareCardSlide(
                         Box(
                             Modifier
                                 .weight(1f)
-                                .aspectRatio(0.7f)
+                                .aspectRatio(0.75f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Nf.SurfaceHi),
                         ) {
@@ -1917,9 +2169,13 @@ private fun ShareCardSlide(
                 }
             }
             if (format == WrappedCardFormat.Story9x16) {
-                Spacer(Modifier.height(10.dp))
+                val highlight = report.worldComparison?.hiddenGem?.caption
+                    ?: report.worldComparison?.unpopularDrop?.caption
+                    ?: report.eraStats?.eraCaption
+                    ?: report.scaleComparison
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    report.eraStats?.eraCaption ?: report.scaleComparison,
+                    highlight,
                     style = Type.Caption.copy(fontSize = 10.5.sp),
                     color = Nf.TextDim,
                     maxLines = 2,
@@ -2022,10 +2278,10 @@ private fun MiniCardKpi(value: String, label: String, modifier: Modifier = Modif
         modifier
             .clip(RoundedCornerShape(14.dp))
             .background(Nf.Ink.copy(alpha = 0.62f))
-            .padding(vertical = 9.dp, horizontal = 6.dp),
+            .padding(vertical = 8.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(value, style = Type.Title.copy(fontSize = 15.sp), color = Nf.Text, maxLines = 1)
+        Text(value, style = Type.Title.copy(fontSize = 14.5.sp), color = Nf.Text, maxLines = 1)
         Text(label, style = Type.Caption.copy(fontSize = 10.sp), color = Nf.TextMute, maxLines = 1)
     }
 }

@@ -73,9 +73,9 @@ class SeasonalAndWrappedTest {
         assertTrue(isWinterUiActive(userEnabled = false, override = WinterOverride.ForceOn, today = LocalDate.of(2027, 2, 1), eventActive = false))
         assertFalse(isWinterUiActive(userEnabled = true, override = WinterOverride.ForceOff, today = LocalDate.of(2026, 12, 31), eventActive = true))
 
-        // New Year celebration window & countdown
+        // New Year celebration window & countdown (Jan 1..3 local device date)
         assertFalse(isNewYearCelebration(NewYearNightOverride.Auto, LocalDate.of(2026, 12, 7), winterActive = true))
-        assertTrue(isNewYearCelebration(NewYearNightOverride.Auto, LocalDate.of(2026, 12, 31), winterActive = true))
+        assertFalse(isNewYearCelebration(NewYearNightOverride.Auto, LocalDate.of(2026, 12, 31), winterActive = true))
         assertTrue(isNewYearCelebration(NewYearNightOverride.Auto, LocalDate.of(2027, 1, 1), winterActive = true))
         assertTrue(isNewYearCelebration(NewYearNightOverride.Auto, LocalDate.of(2027, 1, 3), winterActive = true))
         assertFalse(isNewYearCelebration(NewYearNightOverride.Auto, LocalDate.of(2027, 1, 4), winterActive = true))
@@ -87,7 +87,7 @@ class SeasonalAndWrappedTest {
 
         assertEquals("До 2027 · 25 дней", winterCountdownText(LocalDate.of(2026, 12, 7)))
         assertEquals("До 2027 · 2 дня", winterCountdownText(LocalDate.of(2026, 12, 30)))
-        assertEquals("С Новым 2027 годом!", winterCountdownText(LocalDate.of(2026, 12, 31)))
+        assertEquals("С наступающим 2027!", winterCountdownText(LocalDate.of(2026, 12, 31)))
         assertEquals("С Новым 2027 годом!", winterCountdownText(LocalDate.of(2027, 1, 1)))
         assertEquals("Зимний сезон · 2027", winterCountdownText(LocalDate.of(2027, 1, 10)))
         assertNull(winterCountdownText(LocalDate.of(2027, 2, 1)))
@@ -211,8 +211,9 @@ class SeasonalAndWrappedTest {
     fun wrappedWave2LongRunnerScopeComparisonEraPaceLoyaltyAndFilterWork() {
         assertEquals(95, minutesPerEpisode("movie"))
         assertEquals(4, minutesPerEpisode("music"))
-        assertEquals(26, minutesPerEpisode("ova"))
-        assertEquals(20, minutesPerEpisode("ona"))
+        assertEquals(5, minutesPerEpisode("short"))
+        assertEquals(24, minutesPerEpisode("ova"))
+        assertEquals(14, minutesPerEpisode("ona"))
         assertEquals(24, minutesPerEpisode("tv"))
 
         val s1 = Series(id = 10, titles = Titles(ru = "Зимний"), year = 2026, season = "winter")
@@ -230,8 +231,8 @@ class SeasonalAndWrappedTest {
                     score = 10,
                     status = ListStatus.Completed,
                     startedAt = "2026-01-03T18:00:00Z", // Saturday
-                    endedAt = "2026-01-30T22:00:00Z",
-                    updatedAt = "2026-01-30T22:00:00Z",
+                    endedAt = "2026-02-12T22:00:00Z",
+                    updatedAt = "2026-02-12T22:00:00Z",
                 ),
                 series = Series(
                     id = 1,
@@ -380,7 +381,7 @@ class SeasonalAndWrappedTest {
         assertTrue(report2026.loyaltyStats?.plannedCandidates?.any { it.title == "Будущий план 2027" } == true)
         assertTrue(report2026.peakDayOfWeek != null)
         assertTrue(report2026.peakTimeOfDay != null)
-        assertEquals(3, report2026.quizOptions.size)
+        assertEquals(0, report2026.quizOptions.size) // Only 2 podium candidates after excluding Dropped & carried-over long-runner
 
         val reportAll = computeWrappedReport(
             profileName = "Tester",
@@ -397,6 +398,7 @@ class SeasonalAndWrappedTest {
         assertEquals(WrappedScope.AllTime, reportAll.scope)
         assertEquals(5, reportAll.titlesCount)
         assertEquals(1999, reportAll.eraStats?.minYear)
+        assertEquals(3, reportAll.quizOptions.size)
         assertTrue(reportAll.episodesCount > report2026.episodesCount)
     }
 
@@ -450,5 +452,97 @@ class SeasonalAndWrappedTest {
         assertEquals(WrappedStudioKind.Raw, rawReport.favoriteStudioKind)
         assertEquals("Любимый релиз (RAW)", rawReport.favoriteStudioHeader)
         assertEquals("ОРИГИНАЛ И РИТМ", rawReport.rhythmOverline)
+    }
+
+    @Test
+    fun wrappedWave4FixesPodiumQuizSeasonsPaceLoyaltyAndStudioPriority() {
+        val zone = ZoneId.of("Europe/Moscow")
+
+        // 1. Weak manual pick (Crunchyroll) on 1 title must NOT override favouriteStudios (AniSlovo)
+        val pickConflictTitles = mapOf(
+            1L to ListedTitle(
+                entry = ListEntry(1, "Тайтл 1", watched = 12, total = 12, score = null, status = ListStatus.Completed, endedAt = "2026-05-01 20:00:00"),
+                series = Series(1, titles = Titles(ru = "Полноценный ТВ"), numberOfEpisodes = 12, year = 2026, season = "Лето 2026", type = "tv"),
+            ),
+            2L to ListedTitle(
+                entry = ListEntry(2, "Чиби ONA", watched = 25, total = 25, score = null, status = ListStatus.Completed, endedAt = "2026-06-01 21:00:00"),
+                series = Series(2, titles = Titles(ru = "Чиби ONA"), numberOfEpisodes = 25, year = 2026, season = "Лето 2026", type = "short"),
+            ),
+            3L to ListedTitle(
+                entry = ListEntry(3, "Дроп 3/10", watched = 12, total = 12, score = 3, status = ListStatus.Dropped, endedAt = "2026-07-01 22:00:00"),
+                series = Series(3, titles = Titles(ru = "Дроп 3/10"), numberOfEpisodes = 12, year = 2026, season = "Лето 2026", type = "tv"),
+            ),
+            4L to ListedTitle(
+                entry = ListEntry(4, "Второй ТВ", watched = 12, total = 12, score = null, status = ListStatus.Completed, endedAt = "2026-08-01 19:00:00"),
+                series = Series(4, titles = Titles(ru = "Второй ТВ"), numberOfEpisodes = 12, year = 2026, season = "Лето 2026", type = "tv"),
+            ),
+            5L to ListedTitle(
+                entry = ListEntry(5, "Редактированный из 2023", watched = 24, total = 24, score = 10, status = ListStatus.Completed, startedAt = "2023-01-01 12:00:00", endedAt = "2023-03-01 12:00:00", updatedAt = "2026-11-01 12:00:00"),
+                series = Series(5, titles = Titles(ru = "Редактированный из 2023"), numberOfEpisodes = 24, year = 2022, season = "Зима 2022", type = "tv"),
+            ),
+            // One-click mark (< 10 min) must be rejected as fastest binge
+            6L to ListedTitle(
+                entry = ListEntry(6, "Фейк запой", watched = 12, total = 12, score = null, status = ListStatus.Completed, startedAt = "2026-09-01 12:00:00", endedAt = "2026-09-01 12:00:02"),
+                series = Series(6, titles = Titles(ru = "Фейк запой"), numberOfEpisodes = 12, year = 2026, season = "Осень 2026", type = "tv"),
+            ),
+            // Ongoing split-cour (> 45 days, same release year) gets friendly seasonal badge
+            7L to ListedTitle(
+                entry = ListEntry(7, "Онгоинг года", watched = 20, total = 20, score = null, status = ListStatus.Completed, startedAt = "2026-01-10 20:00:00", endedAt = "2026-06-20 20:00:00"),
+                series = Series(7, titles = Titles(ru = "Онгоинг года"), numberOfEpisodes = 20, year = 2026, season = "Зима 2026", type = "tv"),
+            ),
+        )
+
+        val report = computeWrappedReport(
+            profileName = "SubFriend",
+            avatarUrl = null,
+            lists = ListsState(loaded = true, titles = pickConflictTitles),
+            history = emptyList(),
+            favouriteStudios = listOf("SubRu|anislovo" to "AniSlovo"),
+            picks = mapOf("1" to "SubRu|crunchyroll"), // only 1 manual pick
+            preferredKind = "SubRu",
+            targetYear = 2026,
+            scopeChoice = WrappedScopeChoice.Year2026,
+            zoneId = zone,
+        )
+
+        // AniSlovo wins over 1-title fallback Crunchyroll
+        assertEquals("AniSlovo", report.favoriteStudio)
+        assertEquals(WrappedStudioKind.Subtitles, report.favoriteStudioKind)
+        // Old 2023 Completed title updated in 2026 was NOT pulled into 2026
+        assertFalse(report.topTitles.any { it.id == 5L })
+        // Dropped & short chibi never win #1 over unrated full TV
+        assertFalse(report.topTitlesByScore)
+        assertFalse(report.topTitles.first().id == 2L || report.topTitles.first().id == 3L)
+        assertEquals("Онгоинг года", report.topTitles.first().title)
+        // Russian season "Лето 2026" parsed properly with neuter verb "подарило"
+        assertEquals("Лето 2026", report.eraStats?.bestSeason2026?.label)
+        assertTrue(report.eraStats?.bestSeason2026?.caption?.contains("подарило") == true)
+        // 1-click fake binge rejected, same-year long season gets seasonal badge
+        assertNull(report.paceStats?.fastestBinge)
+        assertEquals("САМЫЙ ДОЛГИЙ СЕЗОН ВМЕСТЕ", report.paceStats?.longestJourney?.badge)
+        // Loyal when dropped == 0 shows no fake 100% / "брошено лишь 0" — dropped is actually 1 here so pct is present; test 0-drop separately
+        assertTrue(report.loyaltyStats?.loyaltyPercent != null)
+
+        // 0-drop LoyaltyStats test
+        val noDropLists = ListsState(
+            loaded = true,
+            titles = mapOf(
+                1L to titled(1, "Один", 12, 9, ListStatus.Completed, endedAt = "2026-10-01 20:00:00"),
+                2L to titled(2, "Два", 12, 8, ListStatus.Completed, endedAt = "2026-10-10 20:00:00"),
+                3L to titled(3, "Три", 12, 9, ListStatus.Completed, endedAt = "2026-10-20 20:00:00"),
+                4L to titled(4, "Четыре", 12, 8, ListStatus.Completed, endedAt = "2026-10-25 20:00:00"),
+            ),
+        )
+        val noDropReport = computeWrappedReport(
+            profileName = "NoDrops",
+            avatarUrl = null,
+            lists = noDropLists,
+            history = emptyList(),
+            favouriteStudios = emptyList(),
+            picks = emptyMap(),
+            preferredKind = "VoiceRu",
+        )
+        assertNull(noDropReport.loyaltyStats?.loyaltyPercent)
+        assertEquals("Без единого дропа", noDropReport.loyaltyStats?.loyaltyTitle)
     }
 }

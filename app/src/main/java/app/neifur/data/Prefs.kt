@@ -159,7 +159,17 @@ class Prefs(private val context: Context) {
     private val KEY_NEW_YEAR_SEEN_YEAR = intPreferencesKey("new_year_seen_year")
 
     /** What belongs to one Anime 365 account rather than to the phone: put aside when another account signs in. */
-    private val accountKeys = listOf(KEY_HISTORY, KEY_PICKS, KEY_ALERTS_SEEN, KEY_ALERTS_CHECKED, KEY_CHANNEL_CHECKED, KEY_PENDING_WATCHED)
+    private val accountKeys = listOf(
+        KEY_HISTORY,
+        KEY_PICKS,
+        KEY_FAVOURITE_STUDIOS,
+        KEY_KIND,
+        KEY_WRAPPED_DISMISSED,
+        KEY_ALERTS_SEEN,
+        KEY_ALERTS_CHECKED,
+        KEY_CHANNEL_CHECKED,
+        KEY_PENDING_WATCHED,
+    )
     private val stashSer = MapSerializer(String.serializer(), MapSerializer(String.serializer(), String.serializer()))
 
     private val historySer = ListSerializer(WatchEntry.serializer())

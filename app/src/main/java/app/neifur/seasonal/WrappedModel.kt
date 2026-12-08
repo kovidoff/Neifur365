@@ -7,9 +7,11 @@ import app.neifur.data.a365.ListedTitle
 import app.neifur.data.a365.ListsState
 import app.neifur.data.a365.TranslationKind
 import java.time.DayOfWeek
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -47,6 +49,14 @@ data class WrappedTitle(
         score = malScore,
     )
 }
+
+data class WrappedQuiz(
+    val question: String,
+    val subtitle: String,
+    val options: List<WrappedTitle>,
+    val winnerId: Long,
+    val revealCaption: String,
+)
 
 data class WrappedGenre(
     val name: String,
@@ -95,6 +105,13 @@ data class WrappedWorldComparison(
     val unpopularDrop: WrappedOpinion?,
 )
 
+data class WrappedCommentQuote(
+    val title: String,
+    val score: Int?,
+    val text: String,
+    val totalComments: Int,
+)
+
 data class WrappedSeasonPeak(
     val seasonKey: String,
     val label: String,
@@ -122,6 +139,7 @@ data class WrappedPaceItem(
     val watched: Int,
     val days: Int,
     val caption: String,
+    val badge: String = "ЗАКРЫТЫЙ ДОЛГОСТРОЙ",
 )
 
 data class WrappedPaceStats(
@@ -154,13 +172,18 @@ data class WrappedReport(
     val meanScore: Double?,
     val ratedCount: Int,
     val topTitles: List<WrappedTitle>,
-    val quizOptions: List<WrappedTitle>,
+    val topTitlesByScore: Boolean = true,
+    val quiz: WrappedQuiz? = null,
     val marathonTitle: WrappedTitle?,
     val formatBreakdown: WrappedFormatBreakdown,
     val scaleHeadline: String,
     val scaleComparison: String,
+    val scaleEpisodesLabel: String = "серий",
+    val bestDayRecord: String? = null,
     val topGenres: List<WrappedGenre>,
     val genreInsight: String,
+    val genreContrast: String? = null,
+    val topGenrePair: String? = null,
     val favoriteStudio: String?,
     val favoriteStudioKind: WrappedStudioKind = WrappedStudioKind.Voice,
     val favoriteStudioHeader: String = "Любимая студия озвучки",
@@ -172,20 +195,28 @@ data class WrappedReport(
     val monthlyCounts: List<Int>,
     val monthlyCaption: String,
     val worldComparison: WrappedWorldComparison?,
+    val favoriteComment: WrappedCommentQuote? = null,
     val eraStats: WrappedEraStats?,
     val paceStats: WrappedPaceStats?,
     val loyaltyStats: WrappedLoyaltyStats?,
+    val ongoingCarryOverCount: Int = 0,
     val archetype: WrappedArchetype,
     val isDemo: Boolean = false,
 ) {
+    val quizOptions: List<WrappedTitle>
+        get() = quiz?.options.orEmpty()
+
     val hasMonthlyChart: Boolean
         get() = scope == WrappedScope.Year2026 && monthlyCounts.count { it > 0 } >= 2
 }
 
 private val YEAR_MONTH_REGEX = Regex("""^\s*(\d{4})-(\d{2})""")
 private val A365_SPACE_DT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+private val A365_SERVER_ZONE = ZoneId.of("Europe/Moscow")
 
-/** Parses `yyyy-MM` prefix from ISO timestamps such as `2026-11-24T19:10:00Z` or `2026-11-24 19:10:00`. */
+private data class ParsedDateTime(val zdt: ZonedDateTime, val hasExplicitTime: Boolean)
+
+/** Parses `yyyy-MM` prefix from ISO or space-separated timestamps. */
 internal fun parseYearMonth(iso: String?): Pair<Int, Int>? {
     if (iso.isNullOrBlank()) return null
     val match = YEAR_MONTH_REGEX.find(iso) ?: return null
@@ -195,38 +226,58 @@ internal fun parseYearMonth(iso: String?): Pair<Int, Int>? {
     return year to month
 }
 
-internal fun parseDateTime(iso: String?, zoneId: ZoneId = ZoneId.systemDefault()): ZonedDateTime? {
+private fun parseDateTimeMeta(iso: String?, zoneId: ZoneId = ZoneId.systemDefault()): ParsedDateTime? {
     val raw = iso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    runCatching { return OffsetDateTime.parse(raw).atZoneSameInstant(zoneId) }
-    runCatching { return ZonedDateTime.parse(raw).withZoneSameInstant(zoneId) }
-    runCatching { return LocalDateTime.parse(raw).atZone(zoneId) }
-    runCatching { return LocalDateTime.parse(raw, A365_SPACE_DT).atZone(zoneId) }
-    runCatching { return LocalDate.parse(raw.take(10)).atTime(18, 0).atZone(zoneId) }
+    runCatching {
+        val odt = OffsetDateTime.parse(raw)
+        val hasTime = odt.toLocalTime() != LocalTime.MIDNIGHT
+        return ParsedDateTime(odt.atZoneSameInstant(zoneId), hasTime)
+    }
+    runCatching {
+        val zdt = ZonedDateTime.parse(raw)
+        val hasTime = zdt.toLocalTime() != LocalTime.MIDNIGHT
+        return ParsedDateTime(zdt.withZoneSameInstant(zoneId), hasTime)
+    }
+    runCatching {
+        val ldt = LocalDateTime.parse(raw)
+        val hasTime = ldt.toLocalTime() != LocalTime.MIDNIGHT
+        return ParsedDateTime(ldt.atZone(A365_SERVER_ZONE).withZoneSameInstant(zoneId), hasTime)
+    }
+    runCatching {
+        val ldt = LocalDateTime.parse(raw, A365_SPACE_DT)
+        val hasTime = ldt.toLocalTime() != LocalTime.MIDNIGHT
+        return ParsedDateTime(ldt.atZone(A365_SERVER_ZONE).withZoneSameInstant(zoneId), hasTime)
+    }
+    runCatching {
+        val ld = LocalDate.parse(raw.take(10))
+        return ParsedDateTime(ld.atTime(18, 0).atZone(A365_SERVER_ZONE).withZoneSameInstant(zoneId), hasExplicitTime = false)
+    }
     return null
 }
+
+internal fun parseDateTime(iso: String?, zoneId: ZoneId = ZoneId.systemDefault()): ZonedDateTime? =
+    parseDateTimeMeta(iso, zoneId)?.zdt
 
 internal fun minutesPerEpisode(type: String?): Int = when (type?.lowercase()) {
     "movie" -> 95
     "music" -> 4
-    "ova", "special", "tv_special" -> 26
-    "ona" -> 20
+    "short" -> 5
+    "pv", "cm" -> 3
+    "ova", "special", "tv_special" -> 24
+    "ona" -> 14
     else -> 24
 }
 
-private fun formatKindLabel(preferredKind: String): String = when (preferredKind) {
-    TranslationKind.SubRu.name -> "Русские субтитры"
-    TranslationKind.Raw.name -> "Оригинал (RAW)"
-    TranslationKind.VoiceEn.name -> "Английская озвучка"
-    TranslationKind.SubEn.name -> "Английские субтитры"
-    else -> "Русская озвучка"
-}
+private fun formatKindLabel(preferredKind: String): String =
+    TranslationKind.entries.firstOrNull { it.name.equals(preferredKind, ignoreCase = true) }?.title
+        ?: "Русская озвучка"
 
 private fun studioNameFromPick(pickKey: String): String? {
     val raw = pickKey.substringAfter('|', "").trim()
     return raw.takeIf { it.isNotEmpty() }?.replaceFirstChar { it.uppercase() }
 }
 
-private fun pluralRu(n: Int, one: String, few: String, many: String): String {
+internal fun pluralRu(n: Int, one: String, few: String, many: String): String {
     val m10 = abs(n) % 10
     val m100 = abs(n) % 100
     return when {
@@ -238,6 +289,21 @@ private fun pluralRu(n: Int, one: String, few: String, many: String): String {
 
 private fun formatNumRu(v: Double): String =
     String.format(Locale.forLanguageTag("ru"), "%.1f", v).replace('.', ',')
+
+private fun monthGenitiveRu(month: Int): String = when (month) {
+    1 -> "января"
+    2 -> "февраля"
+    3 -> "марта"
+    4 -> "апреля"
+    5 -> "мая"
+    6 -> "июня"
+    7 -> "июля"
+    8 -> "августа"
+    9 -> "сентября"
+    10 -> "октября"
+    11 -> "ноября"
+    else -> "декабря"
+}
 
 private fun effectiveWatchedFor(t: ListedTitle): Int {
     val w = t.entry.watched.coerceAtLeast(0)
@@ -257,34 +323,48 @@ private fun isCarriedOverLongRunner(t: ListedTitle, scope: WrappedScope, targetY
     return startYear < targetYear && effectiveWatchedFor(t) > 36
 }
 
+private fun filterHistoryForScope(
+    history: List<WatchEntry>,
+    scope: WrappedScope,
+    targetYear: Int,
+    zoneId: ZoneId,
+): List<Pair<WatchEntry, ZonedDateTime>> = history.mapNotNull { entry ->
+    if (entry.updatedAt <= 0L) return@mapNotNull null
+    val zdt = Instant.ofEpochMilli(entry.updatedAt).atZone(zoneId)
+    if (scope == WrappedScope.Year2026 && zdt.year != targetYear) return@mapNotNull null
+    entry to zdt
+}
+
 private fun collectActivityTimestamps(
     titles: List<ListedTitle>,
-    history: List<WatchEntry>,
+    historyEntries: List<Pair<WatchEntry, ZonedDateTime>>,
     zoneId: ZoneId,
+    requireExplicitTime: Boolean,
 ): List<ZonedDateTime> {
     val out = ArrayList<ZonedDateTime>()
-    history.forEach { e ->
-        if (e.updatedAt > 0L) {
-            out += Instant.ofEpochMilli(e.updatedAt).atZone(zoneId)
-        }
-    }
+    historyEntries.forEach { (_, zdt) -> out += zdt }
     titles.forEach { item ->
-        val dt = parseDateTime(item.entry.endedAt, zoneId)
-            ?: parseDateTime(item.entry.updatedAt, zoneId)
-            ?: parseDateTime(item.entry.startedAt, zoneId)
-        if (dt != null) out += dt
+        val parsed = parseDateTimeMeta(item.entry.endedAt, zoneId)
+            ?: parseDateTimeMeta(item.entry.updatedAt, zoneId)
+            ?: parseDateTimeMeta(item.entry.startedAt, zoneId)
+        if (parsed != null && (!requireExplicitTime || parsed.hasExplicitTime)) {
+            out += parsed.zdt
+        }
     }
     return out
 }
 
 private fun detectTimeOfDay(
     titles: List<ListedTitle>,
-    history: List<WatchEntry>,
+    historyEntries: List<Pair<WatchEntry, ZonedDateTime>>,
     zoneId: ZoneId,
 ): WrappedTimeOfDay? {
-    // Prefer local WatchEntry timestamps when available; fall back or enrich with Anime 365 entry timestamps.
-    val historyTimes = history.filter { it.updatedAt > 0L }.map { Instant.ofEpochMilli(it.updatedAt).atZone(zoneId) }
-    val allTimes = if (historyTimes.size >= 3) historyTimes else collectActivityTimestamps(titles, history, zoneId)
+    val historyTimes = historyEntries.map { it.second }
+    val allTimes = if (historyTimes.size >= 3) {
+        historyTimes
+    } else {
+        collectActivityTimestamps(titles, historyEntries, zoneId, requireExplicitTime = true)
+    }
     if (allTimes.size < 3) return null
 
     val buckets = IntArray(4) // 0=night(22..4), 1=evening(17..21), 2=day(11..16), 3=morning(5..10)
@@ -309,10 +389,10 @@ private fun detectTimeOfDay(
 
 private fun detectDayOfWeek(
     titles: List<ListedTitle>,
-    history: List<WatchEntry>,
+    historyEntries: List<Pair<WatchEntry, ZonedDateTime>>,
     zoneId: ZoneId,
 ): WrappedDayOfWeek? {
-    val allTimes = collectActivityTimestamps(titles, history, zoneId)
+    val allTimes = collectActivityTimestamps(titles, historyEntries, zoneId, requireExplicitTime = false)
     if (allTimes.size < 4) return null
     val counts = IntArray(7)
     allTimes.forEach { dt -> counts[dt.dayOfWeek.value - 1]++ }
@@ -328,6 +408,15 @@ private fun detectDayOfWeek(
         DayOfWeek.SATURDAY -> "Суббота"
         DayOfWeek.SUNDAY -> "Воскресенье"
     }
+    val accusative = when (day) {
+        DayOfWeek.MONDAY -> "понедельник"
+        DayOfWeek.TUESDAY -> "вторник"
+        DayOfWeek.WEDNESDAY -> "среду"
+        DayOfWeek.THURSDAY -> "четверг"
+        DayOfWeek.FRIDAY -> "пятницу"
+        DayOfWeek.SATURDAY -> "субботу"
+        DayOfWeek.SUNDAY -> "воскресенье"
+    }
     val weekendHits = counts[4] + counts[5] + counts[6]
     val caption = when {
         day == DayOfWeek.SATURDAY || day == DayOfWeek.SUNDAY ->
@@ -335,11 +424,24 @@ private fun detectDayOfWeek(
         day == DayOfWeek.FRIDAY ->
             "Идеальное завершение рабочей недели за любимым аниме"
         weekendHits * 2 >= counts.sum() ->
-            "Пик пришёлся на $label, но к выходным ты стабильно набираешь обороты"
+            "Пик пришёлся на $accusative, но к выходным ты стабильно набираешь обороты"
         else ->
             "Самый активный аниме-день в твоём календаре"
     }
     return WrappedDayOfWeek(label, caption)
+}
+
+private fun detectBestDayRecord(historyEntries: List<Pair<WatchEntry, ZonedDateTime>>): String? {
+    val genuine = historyEntries.filter { (e, _) -> e.finished || e.positionSec >= 180L }
+    if (genuine.size < 3) return null
+    val byDay = genuine
+        .groupBy { (_, zdt) -> zdt.toLocalDate() }
+        .maxByOrNull { (_, list) -> list.distinctBy { it.first.animeId to it.first.episode }.size }
+        ?: return null
+    val count = byDay.value.distinctBy { it.first.animeId to it.first.episode }.size
+    if (count < 3) return null
+    val d = byDay.key
+    return "Рекорд дня: ${d.dayOfMonth} ${monthGenitiveRu(d.monthValue)} — $count ${pluralRu(count, "серия", "серии", "серий")}"
 }
 
 private fun buildScaleCopy(
@@ -347,10 +449,13 @@ private fun buildScaleCopy(
     estimatedMinutes: Int,
     completedCount: Int,
     carriedOverCount: Int,
+    targetYear: Int,
     scope: WrappedScope,
-): Pair<String, String> {
+): Triple<String, String, String> {
     val hours = estimatedMinutes / 60
-    val period = if (scope == WrappedScope.Year2026) "за 2026 год" else "в коллекции"
+    val period = if (scope == WrappedScope.Year2026) "за $targetYear год" else "в коллекции"
+    val epWord = pluralRu(episodesCount, "серия", "серии", "серий")
+    val episodesLabel = if (scope == WrappedScope.Year2026) "$epWord в $targetYear году" else "$epWord в коллекции"
     val headline = when {
         hours >= 300 -> "Кинематографический размах $period"
         hours >= 140 -> "Полный год больших историй и финалов"
@@ -359,8 +464,9 @@ private fun buildScaleCopy(
         else -> "Тёплое начало большой аниме-истории"
     }
     val moviesEquiv = (estimatedMinutes / 120).coerceAtLeast(1)
+    val lotrCount = (hours / 11).coerceAtLeast(1)
     val baseComp = when {
-        hours >= 200 -> "Это как пересмотреть «Властелина колец» больше ${hours / 11} раз подряд"
+        hours >= 200 -> "Это как пересмотреть «Властелина колец» больше $lotrCount ${pluralRu(lotrCount, "раза", "раз", "раз")} подряд"
         hours >= 80 -> "Столько же длится около $moviesEquiv полнометражных фильмов в кинотеатре"
         hours >= 20 -> "Около $hours ${pluralRu(hours, "часа", "часов", "часов")} в историях, к которым хочется возвращаться"
         else -> "$episodesCount ${pluralRu(episodesCount, "серия", "серии", "серий")} и $completedCount ${pluralRu(completedCount, "завершённый финал", "завершённых финала", "завершённых финалов")}"
@@ -368,7 +474,7 @@ private fun buildScaleCopy(
     val suffix = if (carriedOverCount > 0) {
         " · ещё $carriedOverCount ${pluralRu(carriedOverCount, "долгострой", "долгостроя", "долгостроев")} тянутся с прошлых лет"
     } else ""
-    return headline to (baseComp + suffix)
+    return Triple(headline, baseComp + suffix, episodesLabel)
 }
 
 private fun buildWorldComparison(source: List<ListedTitle>): WrappedWorldComparison? {
@@ -380,7 +486,7 @@ private fun buildWorldComparison(source: List<ListedTitle>): WrappedWorldCompari
         tensCount == 0 -> "Десятку в этом периоде не получил никто — держишь планку высоко"
         tensCount == 1 -> "Всего одна идеальная «десятка» — тем ценнее награда"
         tensCount in 2..4 -> "$tensCount ${pluralRu(tensCount, "безупречный шедевр", "безупречных шедевра", "безупречных шедевров")} на 10/10"
-        else -> "$tensCount десяток — когда история попадает в сердце, оценок не жалеешь"
+        else -> "$tensCount ${pluralRu(tensCount, "десятка", "десятки", "десяток")} — когда история попадает в сердце, оценок не жалеешь"
     }
 
     val pairs = source.mapNotNull { t ->
@@ -388,7 +494,7 @@ private fun buildWorldComparison(source: List<ListedTitle>): WrappedWorldCompari
         val ws = t.series?.score?.takeIf { it > 0.0 } ?: return@mapNotNull null
         Triple(t, us, ws)
     }
-    if (pairs.isEmpty()) {
+    if (pairs.size < 3) {
         val avg = userRated.average()
         return WrappedWorldComparison(
             avgDelta = 0.0,
@@ -449,11 +555,25 @@ private fun buildWorldComparison(source: List<ListedTitle>): WrappedWorldCompari
     )
 }
 
-private fun seasonTitleRu(season: String?): String? = when (season?.lowercase()) {
+/**
+ * Normalizes both Russian ("Осень 2026", "Лето") and English ("fall", "winter") season strings from Anime 365.
+ */
+internal fun normalizeSeasonKey(season: String?): String? {
+    val raw = season?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+    return when {
+        raw.contains("зима") || raw.contains("winter") -> "winter"
+        raw.contains("весна") || raw.contains("spring") -> "spring"
+        raw.contains("лето") || raw.contains("summer") -> "summer"
+        raw.contains("осень") || raw.contains("fall") || raw.contains("autumn") -> "fall"
+        else -> null
+    }
+}
+
+private fun seasonTitleRu(canonicalKey: String?): String? = when (canonicalKey) {
     "winter" -> "Зима"
     "spring" -> "Весна"
     "summer" -> "Лето"
-    "fall", "autumn" -> "Осень"
+    "fall" -> "Осень"
     else -> null
 }
 
@@ -465,9 +585,14 @@ private fun buildEraStats(
     val withYear = source.filter { (it.series?.year ?: 0) > 1960 }
     if (withYear.isEmpty()) return null
 
+    val tieBreaker = compareByDescending<ListedTitle> { it.entry.score ?: 0 }
+        .thenByDescending { effectiveWatchedFor(it) }
+        .thenByDescending { it.series?.score ?: 0.0 }
+        .thenBy { (it.series?.title ?: it.entry.title).lowercase() }
+
     val meanYear = withYear.map { it.series!!.year }.average().roundToInt()
-    val oldest = withYear.minByOrNull { it.series!!.year }
-    val newest = withYear.maxByOrNull { it.series!!.year }
+    val oldest = withYear.minWithOrNull(compareBy<ListedTitle> { it.series!!.year }.then(tieBreaker))
+    val newest = withYear.maxWithOrNull(compareBy<ListedTitle> { it.series!!.year }.thenDescending(tieBreaker))
     val minYear = oldest?.series?.year ?: meanYear
     val maxYear = newest?.series?.year ?: meanYear
 
@@ -483,15 +608,27 @@ private fun buildEraStats(
 
     val seasonBest = if (scope == WrappedScope.Year2026) {
         withYear
-            .filter { it.series?.year == targetYear && seasonTitleRu(it.series.season) != null }
-            .groupBy { it.series!!.season!!.lowercase() }
+            .mapNotNull { item ->
+                if (item.series?.year != targetYear) return@mapNotNull null
+                val key = normalizeSeasonKey(item.series.season) ?: return@mapNotNull null
+                key to item
+            }
+            .groupBy({ it.first }, { it.second })
             .entries
-            .maxWithOrNull(compareBy<Map.Entry<String, List<ListedTitle>>> { it.value.size }.thenBy { it.value.mapNotNull { t -> t.entry.score }.averageOrZero() })
+            .maxWithOrNull(
+                compareBy<Map.Entry<String, List<ListedTitle>>> { it.value.size }
+                    .thenBy { it.value.mapNotNull { t -> t.entry.score?.takeIf { s -> s in 1..10 } }.averageOrZero() }
+            )
             ?.let { (key, group) ->
                 val lbl = "${seasonTitleRu(key)} $targetYear"
                 val avg = group.mapNotNull { it.entry.score?.takeIf { s -> s in 1..10 } }.takeIf { it.isNotEmpty() }?.average()
-                val cap = if (avg != null) "$lbl подарила ${group.size} ${pluralRu(group.size, "тайтл", "тайтла", "тайтлов")} со средней ${formatNumRu(avg)}"
-                else "$lbl стала самым плотным сезоном новинок ($targetYear)"
+                val verbGave = if (key == "summer") "подарило" else "подарила"
+                val verbBecame = if (key == "summer") "стало" else "стала"
+                val cap = if (avg != null) {
+                    "$lbl $verbGave ${group.size} ${pluralRu(group.size, "тайтл", "тайтла", "тайтлов")} со средней ${formatNumRu(avg)}"
+                } else {
+                    "$lbl $verbBecame самым плотным сезоном новинок ($targetYear)"
+                }
                 WrappedSeasonPeak(key, lbl, group.size, avg, cap)
             }
     } else null
@@ -512,48 +649,96 @@ private fun buildEraStats(
 
 private fun List<Int>.averageOrZero(): Double = if (isEmpty()) 0.0 else average()
 
+private data class PaceEntry(
+    val title: ListedTitle,
+    val watched: Int,
+    val days: Int,
+    val estimatedMinutes: Int,
+    val startYear: Int,
+    val exactMinutesBetween: Long?,
+)
+
 private fun buildPaceStats(
     source: List<ListedTitle>,
     zoneId: ZoneId,
 ): WrappedPaceStats? {
+    val ignoredTypes = setOf("music", "short", "pv", "cm")
     val intervals = source.mapNotNull { item ->
-        val start = parseDateTime(item.entry.startedAt, zoneId)?.toLocalDate() ?: return@mapNotNull null
-        val end = parseDateTime(item.entry.endedAt, zoneId)?.toLocalDate() ?: return@mapNotNull null
-        if (end.isBefore(start)) return@mapNotNull null
-        val days = (ChronoUnit.DAYS.between(start, end).toInt() + 1).coerceAtLeast(1)
+        if (item.status != ListStatus.Completed || item.airing) return@mapNotNull null
+        val type = item.series?.type?.lowercase()
+        if (type in ignoredTypes) return@mapNotNull null
+        val startMeta = parseDateTimeMeta(item.entry.startedAt, zoneId) ?: return@mapNotNull null
+        val endMeta = parseDateTimeMeta(item.entry.endedAt, zoneId) ?: return@mapNotNull null
+        val startDate = startMeta.zdt.toLocalDate()
+        val endDate = endMeta.zdt.toLocalDate()
+        if (endDate.isBefore(startDate)) return@mapNotNull null
+        val days = (ChronoUnit.DAYS.between(startDate, endDate).toInt() + 1).coerceAtLeast(1)
         val watched = effectiveWatchedFor(item)
-        Triple(item, watched, days)
+        if (watched <= 0) return@mapNotNull null
+        val exactMins = if (startMeta.hasExplicitTime && endMeta.hasExplicitTime) {
+            Duration.between(startMeta.zdt, endMeta.zdt).toMinutes()
+        } else null
+        PaceEntry(
+            title = item,
+            watched = watched,
+            days = days,
+            estimatedMinutes = watched * minutesPerEpisode(type),
+            startYear = startDate.year,
+            exactMinutesBetween = exactMins,
+        )
     }
     if (intervals.isEmpty()) return null
 
     val fastest = intervals
-        .filter { (_, w, d) -> w >= 6 && d <= 14 }
-        .maxWithOrNull(compareBy<Triple<ListedTitle, Int, Int>> { it.second.toFloat() / it.third }.thenBy { it.second })
-        ?.let { (t, w, d) ->
+        .filter { entry ->
+            val bulkClick = entry.exactMinutesBetween != null && entry.exactMinutesBetween < 10L && entry.watched >= 6
+            val unrealisticDay = entry.days == 1 && entry.watched > 36
+            entry.watched >= 6 && entry.days <= 14 && !bulkClick && !unrealisticDay
+        }
+        .maxWithOrNull(
+            compareBy<PaceEntry> { it.estimatedMinutes.toFloat() / it.days }
+                .thenBy { it.watched }
+        )
+        ?.let { entry ->
+            val t = entry.title
             val cap = when {
-                d == 1 -> "$w ${pluralRu(w, "серия", "серии", "серий")} за один присест — оторваться было невозможно"
-                else -> "$w ${pluralRu(w, "серия", "серии", "серий")} всего за $d ${pluralRu(d, "день", "дня", "дней")}"
+                entry.days == 1 -> "${entry.watched} ${pluralRu(entry.watched, "серия", "серии", "серий")} за один присест — оторваться было невозможно"
+                else -> "${entry.watched} ${pluralRu(entry.watched, "серия", "серии", "серий")} всего за ${entry.days} ${pluralRu(entry.days, "день", "дня", "дней")}"
             }
             WrappedPaceItem(
                 title = t.series?.title ?: t.entry.title,
                 posterUrl = t.series?.posterUrl ?: t.series?.posterUrlSmall ?: t.entry.posterUrl,
-                watched = w,
-                days = d,
+                watched = entry.watched,
+                days = entry.days,
                 caption = cap,
+                badge = "ГЛАВНЫЙ ЗАПОЙ",
             )
         }
 
     val longest = intervals
-        .filter { (_, _, d) -> d >= 21 }
-        .maxByOrNull { it.third }
-        ?.let { (t, w, d) ->
-            val cap = "Путь длиной в $d ${pluralRu(d, "день", "дня", "дней")} — и всё-таки дошёл до финальных титров"
+        .mapNotNull { entry ->
+            val relYear = entry.title.series?.year ?: 0
+            val finishedCatalogBeforeStart = relYear in 1961 until entry.startYear
+            val qualifies = if (finishedCatalogBeforeStart) entry.days >= 35 else entry.days >= 45
+            if (!qualifies) null else entry to finishedCatalogBeforeStart
+        }
+        .maxByOrNull { (entry, _) -> entry.days }
+        ?.let { (entry, isOldCatalogBacklog) ->
+            val t = entry.title
+            val d = entry.days
+            val badge = if (isOldCatalogBacklog) "ЗАКРЫТЫЙ ДОЛГОСТРОЙ" else "САМЫЙ ДОЛГИЙ СЕЗОН ВМЕСТЕ"
+            val cap = if (isOldCatalogBacklog) {
+                "Путь длиной в $d ${pluralRu(d, "день", "дня", "дней")} — и всё-таки дошёл до финальных титров"
+            } else {
+                "Шёл с тобой $d ${pluralRu(d, "день", "дня", "дней")} от первой серии до финала"
+            }
             WrappedPaceItem(
                 title = t.series?.title ?: t.entry.title,
                 posterUrl = t.series?.posterUrl ?: t.series?.posterUrlSmall ?: t.entry.posterUrl,
-                watched = w,
+                watched = entry.watched,
                 days = d,
                 caption = cap,
+                badge = badge,
             )
         }
 
@@ -565,32 +750,68 @@ private fun buildLoyaltyStats(all: List<ListedTitle>): WrappedLoyaltyStats? {
     val completed = all.count { it.status == ListStatus.Completed }
     val dropped = all.count { it.status == ListStatus.Dropped }
     val onHold = all.count { it.status == ListStatus.OnHold }
+    val watching = all.count { it.status == ListStatus.Watching }
     val decided = completed + dropped
-    val loyaltyPercent = if (decided >= 3) (completed * 100 / decided).coerceIn(0, 100) else null
 
-    val (loyaltyTitle, loyaltyCaption) = when {
-        loyaltyPercent == null -> "Финалы в процессе" to "Твои главные развязки и оценки ещё впереди"
-        loyaltyPercent >= 92 -> "До конца с каждой историей" to "$loyaltyPercent% начатых тайтлов ты доводишь до финала · брошено лишь $dropped"
-        loyaltyPercent >= 75 -> "Уверенная верность сюжету" to "$loyaltyPercent% досмотрены до титров · время на паузе и дропах не тратишь ($dropped)"
-        loyaltyPercent >= 50 -> "Честный отбор" to "Досматриваешь $loyaltyPercent%, но без сожалений закрываешь то, что не зацепило ($dropped)"
-        else -> "Безжалостный фильтр" to "Даёшь шанс многим, но до финала доходят только избранные ($loyaltyPercent%)"
-    }.let { (t, c) ->
-        if (onHold >= 5 && loyaltyPercent != null) t to "$c · ещё $onHold ждут своего момента в «Отложено»" else t to c
+    val loyaltyPercent: Int?
+    val loyaltyTitle: String
+    val loyaltyCaption: String
+
+    when {
+        completed == 0 && dropped == 0 -> {
+            loyaltyPercent = null
+            loyaltyTitle = "Финалы в процессе"
+            loyaltyCaption = "Твои главные развязки и оценки ещё впереди"
+        }
+        dropped == 0 -> {
+            loyaltyPercent = null
+            if (onHold == 0) {
+                loyaltyTitle = "Без единого дропа"
+                val base = "$completed ${pluralRu(completed, "тайтл доведён", "тайтла доведены", "тайтлов доведены")} до финальных титров"
+                loyaltyCaption = if (watching > 0) "$base · ещё $watching сейчас в процессе" else base
+            } else {
+                loyaltyTitle = "Без дропов, но на паузе"
+                loyaltyCaption = "$completed завершено и ни одного в «Брошено», но $onHold ${pluralRu(onHold, "тайтл ждёт", "тайтла ждут", "тайтлов ждут")} возвращения в «Отложено»"
+            }
+        }
+        decided < 3 -> {
+            loyaltyPercent = null
+            loyaltyTitle = "Финалы в процессе"
+            loyaltyCaption = "Твои главные развязки и оценки ещё впереди"
+        }
+        else -> {
+            val pct = (completed * 100 / decided).coerceIn(0, 100)
+            loyaltyPercent = pct
+            val compVsDrop = "$completed до финала против $dropped ${pluralRu(dropped, "брошенного", "брошенных", "брошенных")}"
+            val (t, c) = when {
+                pct >= 90 -> "До конца с каждой историей" to "$compVsDrop — почти всё начатое досматриваешь до титров"
+                pct >= 72 -> "Уверенная верность сюжету" to "$compVsDrop — знаешь, какие истории стоит довести до конца"
+                pct >= 50 -> "Честный отбор" to "$compVsDrop — без сожалений закрываешь то, что не зацепило"
+                else -> "Безжалостный фильтр" to "$compVsDrop — до финала доходят только избранные"
+            }
+            loyaltyTitle = t
+            loyaltyCaption = if (onHold >= 4) {
+                "$c · ещё $onHold ${pluralRu(onHold, "тайтл ждёт", "тайтла ждут", "тайтлов ждут")} в «Отложено»"
+            } else c
+        }
     }
 
     val planned = all.filter { it.status == ListStatus.Planned }
-    if (loyaltyPercent == null && planned.isEmpty()) return null
+    if (completed == 0 && dropped == 0 && planned.isEmpty()) return null
 
     val plannedHours = (planned.sumOf { t ->
-        val eps = (t.total ?: 12).coerceIn(1, 24)
+        val eps = (t.total ?: 12).coerceIn(1, 100)
         eps * minutesPerEpisode(t.series?.type)
     } / 60).coerceAtLeast(if (planned.isNotEmpty()) 1 else 0)
 
+    val pCountWord = pluralRu(planned.size, "тайтл", "тайтла", "тайтлов")
+    val pHistWord = pluralRu(planned.size, "история", "истории", "историй")
+    val pHoursWord = pluralRu(plannedHours, "час", "часа", "часов")
     val plannedCaption = when {
-        planned.isEmpty() -> "Список планов чист — полный простор для открытий 2027 года"
-        planned.size <= 5 -> "Аккуратный задел на январь: ${planned.size} ${pluralRu(planned.size, "тайтл", "тайтла", "тайтлов")} (~$plannedHours ч)"
-        planned.size <= 20 -> "В очереди ждёт ${planned.size} ${pluralRu(planned.size, "история", "истории", "историй")} — хватит примерно на $plannedHours часов"
-        else -> "Целый сугроб планов: ${planned.size} тайтлов на ~$plannedHours часов вперёд"
+        planned.isEmpty() -> "Список планов чист — полный простор для новых открытий"
+        planned.size <= 5 -> "Аккуратный задел на старт: ${planned.size} $pCountWord (~$plannedHours ч)"
+        planned.size <= 20 -> "В очереди ждёт ${planned.size} $pHistWord — хватит примерно на $plannedHours $pHoursWord"
+        else -> "Целый сугроб планов: ${planned.size} $pCountWord примерно на $plannedHours $pHoursWord вперёд"
     }
 
     val candidates = planned
@@ -628,6 +849,7 @@ private fun buildLoyaltyStats(all: List<ListedTitle>): WrappedLoyaltyStats? {
 
 private fun pickArchetype(
     titles: List<ListedTitle>,
+    all: List<ListedTitle>,
     episodesCount: Int,
     worldComparison: WrappedWorldComparison?,
     eraStats: WrappedEraStats?,
@@ -635,16 +857,21 @@ private fun pickArchetype(
     timeOfDay: WrappedTimeOfDay?,
     topGenres: List<WrappedGenre>,
     rewatchesCount: Int,
+    scope: WrappedScope,
+    targetYear: Int,
 ): WrappedArchetype {
     val active = titles.filter { it.entry.watched > 0 || it.status == ListStatus.Completed }
     val movieShare = if (active.isNotEmpty()) active.count { it.series?.isMovie == true }.toFloat() / active.size else 0f
     val ongoingCount = titles.count { it.airing && it.status == ListStatus.Watching }
     val topGenre = topGenres.firstOrNull()?.name.orEmpty().lowercase()
+    val completedAll = all.count { it.status == ListStatus.Completed }
+    val onHoldAll = all.count { it.status == ListStatus.OnHold }
+    val droppedAll = all.count { it.status == ListStatus.Dropped }
 
     return when {
         rewatchesCount >= 3 -> WrappedArchetype(
             title = "Хранитель классики",
-            tagline = "Не боишься пересматривать любимые миры снова и снова ($rewatchesCount повтор.)",
+            tagline = "Не боишься пересматривать любимые миры снова и снова ($rewatchesCount ${pluralRu(rewatchesCount, "пересмотр", "пересмотра", "пересмотров")})",
             badge = "ПЕРЕСМОТРЫ",
         )
         movieShare >= 0.45f && active.size >= 3 -> WrappedArchetype(
@@ -672,8 +899,8 @@ private fun pickArchetype(
             tagline = "Золотая классика прошлых десятилетий звучит для тебя громче трендов",
             badge = "КЛАССИКА",
         )
-        eraStats != null && eraStats.fresh2026Percent >= 65 -> WrappedArchetype(
-            title = "Пульс 2026 года",
+        scope == WrappedScope.Year2026 && eraStats != null && eraStats.fresh2026Percent >= 65 -> WrappedArchetype(
+            title = "Пульс $targetYear года",
             tagline = "Живёшь исключительно свежими премьерами этого года",
             badge = "НОВИНКИ",
         )
@@ -682,7 +909,7 @@ private fun pickArchetype(
             tagline = "«Ещё одна серия перед сном» стабильно превращается в целый сезон",
             badge = "НОЧНАЯ СМЕНА",
         )
-        loyaltyStats?.loyaltyPercent != null && loyaltyStats.loyaltyPercent >= 93 && titles.size >= 8 -> WrappedArchetype(
+        (loyaltyStats?.loyaltyPercent ?: 0) >= 90 && completedAll >= 10 && onHoldAll * 3 <= completedAll && droppedAll * 10 <= completedAll -> WrappedArchetype(
             title = "Человек финала",
             tagline = "Если уж нажал Play — обязательно дойдёшь до финальных титров",
             badge = "ВЕРНОСТЬ",
@@ -705,6 +932,110 @@ private fun pickArchetype(
     }
 }
 
+private fun titlePodiumOrderIndex(type: String?): Int = when (type?.lowercase()) {
+    "movie", "tv", null -> 3
+    "ova" -> 2
+    "ona", "special", "tv_special" -> 1
+    else -> 0 // short, music, pv, cm
+}
+
+private fun watchWeightFor(t: ListedTitle): Int {
+    val w = effectiveWatchedFor(t)
+    val base = w * minutesPerEpisode(t.series?.type) + t.entry.rewatches.coerceAtLeast(0) * 240
+    val mult = when (t.series?.type?.lowercase()) {
+        "short", "music", "pv", "cm" -> 0.45
+        else -> 1.0
+    }
+    return (base * mult).roundToInt()
+}
+
+private fun buildObjectiveQuiz(
+    podiumMapped: List<WrappedTitle>,
+    paceStats: WrappedPaceStats?,
+    profileName: String,
+    sourceSize: Int,
+): WrappedQuiz? {
+    if (podiumMapped.size < 3) return null
+    val shift = abs(profileName.hashCode() + sourceSize) % 3
+    fun shuffledThree(winner: WrappedTitle, d1: WrappedTitle, d2: WrappedTitle): List<WrappedTitle> {
+        val list = listOf(winner, d1, d2)
+        return listOf(list[shift], list[(shift + 1) % 3], list[(shift + 2) % 3])
+    }
+
+    // 1. Score winner with clear margin
+    val top1 = podiumMapped.first()
+    val s1 = top1.score
+    if (s1 != null && s1 >= 8) {
+        val distractors = podiumMapped.drop(1).filter { (it.score ?: 0) <= s1 - 1 }.take(2)
+        if (distractors.size == 2) {
+            return WrappedQuiz(
+                question = "Угадай свой главный хит по оценке",
+                subtitle = "Все три из твоей коллекции — кто получил высший балл?",
+                options = shuffledThree(top1, distractors[0], distractors[1]),
+                winnerId = top1.id,
+                revealCaption = "Твоя оценка $s1/10 — безоговорочный лидер периода",
+            )
+        }
+    }
+
+    // 2. Watch time leader with >= 30% lead (works cleanly when viewer leaves scores unset)
+    val byMinutes = podiumMapped.sortedByDescending { it.watched * minutesPerEpisode(it.type) + it.rewatches * 240 }
+    val timeWin = byMinutes.first()
+    val winMins = timeWin.watched * minutesPerEpisode(timeWin.type) + timeWin.rewatches * 240
+    if (winMins >= 120) {
+        val distractors = byMinutes.drop(1).filter { cand ->
+            val m = cand.watched * minutesPerEpisode(cand.type) + cand.rewatches * 240
+            m > 0 && m * 1.3 <= winMins
+        }.take(2)
+        if (distractors.size == 2) {
+            val hrs = (winMins / 60).coerceAtLeast(1)
+            return WrappedQuiz(
+                question = "На какое аниме ушло больше всего часов?",
+                subtitle = "Посчитали по просмотренным сериям и формату",
+                options = shuffledThree(timeWin, distractors[0], distractors[1]),
+                winnerId = timeWin.id,
+                revealCaption = "${timeWin.watched} ${pluralRu(timeWin.watched, "серия", "серии", "серий")} — около $hrs ${pluralRu(hrs, "часа", "часов", "часов")} просмотра",
+            )
+        }
+    }
+
+    // 3. Earliest release year (>= 3 year gap)
+    val withYear = podiumMapped.filter { it.year > 1960 }.sortedBy { it.year }
+    if (withYear.size >= 3) {
+        val oldest = withYear.first()
+        val others = withYear.filter { it.year >= oldest.year + 3 }.take(2)
+        if (others.size == 2) {
+            return WrappedQuiz(
+                question = "Какой из этих тайтлов вышел раньше всех?",
+                subtitle = "Проверим интуицию на возраст твоих находок",
+                options = shuffledThree(oldest, others[0], others[1]),
+                winnerId = oldest.id,
+                revealCaption = "Релиз ${oldest.year} года — самый ранний в этой тройке",
+            )
+        }
+    }
+
+    // 4. Fastest binge from PaceStats
+    val fast = paceStats?.fastestBinge
+    if (fast != null) {
+        val fastTitle = podiumMapped.firstOrNull { it.title == fast.title }
+        if (fastTitle != null) {
+            val others = podiumMapped.filter { it.id != fastTitle.id }.take(2)
+            if (others.size == 2) {
+                return WrappedQuiz(
+                    question = "Какой тайтл ты посмотрел быстрее всего?",
+                    subtitle = "Рекордсмен по темпу от первой серии до финала",
+                    options = shuffledThree(fastTitle, others[0], others[1]),
+                    winnerId = fastTitle.id,
+                    revealCaption = fast.caption,
+                )
+            }
+        }
+    }
+
+    return null
+}
+
 fun computeWrappedReport(
     profileName: String,
     avatarUrl: String?,
@@ -720,9 +1051,17 @@ fun computeWrappedReport(
     val all = lists.titles.values.toList()
     val year2026 = all.filter { item ->
         val e = item.entry
-        val dates = listOf(e.endedAt, e.startedAt, e.updatedAt).mapNotNull(::parseYearMonth)
-        dates.any { it.first == targetYear } &&
-            (e.watched > 0 || e.status == ListStatus.Completed || e.status == ListStatus.Watching)
+        val activeEntry = e.watched > 0 || e.status == ListStatus.Completed || e.status == ListStatus.Watching
+        if (!activeEntry) return@filter false
+        val endedYm = parseYearMonth(e.endedAt)
+        val startedYm = parseYearMonth(e.startedAt)
+        val updatedYm = parseYearMonth(e.updatedAt)
+        if (e.status == ListStatus.Completed && endedYm != null) {
+            // Do not pull old completed anime into targetYear just because updatedAt changed on rating edit.
+            endedYm.first == targetYear || startedYm?.first == targetYear
+        } else {
+            listOfNotNull(endedYm, startedYm, updatedYm).any { it.first == targetYear }
+        }
     }
     val allActive = all.filter {
         it.entry.watched > 0 || it.status == ListStatus.Completed || it.status == ListStatus.Watching
@@ -749,7 +1088,13 @@ fun computeWrappedReport(
     val scores = source.mapNotNull { it.entry.score?.takeIf { s -> s in 1..10 } }
     val meanScore = if (scores.isEmpty()) null else scores.average()
 
-    val mappedTitles = source.map { t ->
+    val podiumCandidates = regularSource.filter {
+        it.status != ListStatus.Dropped && it.status != ListStatus.Planned
+    }.ifEmpty { regularSource }
+
+    val topTitlesByScore = podiumCandidates.count { (it.entry.score ?: 0) >= 7 } >= 3
+
+    val podiumMapped = podiumCandidates.map { t ->
         val s = t.series
         val userScore = t.entry.score?.takeIf { sc -> sc in 1..10 }
         val watched = effectiveWatchedFor(t)
@@ -757,10 +1102,14 @@ fun computeWrappedReport(
             userScore == 10 && t.entry.rewatches > 0 -> "Твоя безоговорочная 10/10 и пересмотр — главный хит года"
             userScore == 10 -> "Безоговорочная десятка — лучший тайтл в твоём личном рейтинге"
             userScore != null && userScore >= 9 -> "Высокая оценка $userScore/10 и $watched ${pluralRu(watched, "серия", "серии", "серий")} на одном дыхании"
+            !topTitlesByScore && watched > 0 -> {
+                val hrs = ((watched * minutesPerEpisode(s?.type)) / 60).coerceAtLeast(1)
+                "$watched ${pluralRu(watched, "серия", "серии", "серий")} (~$hrs ч) — главный тайтл периода по времени"
+            }
             watched > 0 -> "$watched ${pluralRu(watched, "серия", "серии", "серий")} — самая сильная история этого периода"
             else -> "Главный выбор в твоей коллекции Anime 365"
         }
-        WrappedTitle(
+        val wt = WrappedTitle(
             id = t.entry.seriesId,
             title = s?.title ?: t.entry.title,
             posterUrl = s?.posterUrl ?: s?.posterUrlSmall ?: t.entry.posterUrl,
@@ -773,57 +1122,108 @@ fun computeWrappedReport(
             type = s?.type,
             topOneCaption = caption,
         )
-    }
+        t to wt
+    }.sortedWith(
+        if (topTitlesByScore) {
+            compareByDescending<Pair<ListedTitle, WrappedTitle>> { it.second.score?.takeIf { s -> s >= 7 } ?: 0 }
+                .thenByDescending { if (it.first.status == ListStatus.Completed) 1 else 0 }
+                .thenByDescending { titlePodiumOrderIndex(it.second.type) }
+                .thenByDescending { watchWeightFor(it.first) }
+                .thenByDescending { it.second.malScore ?: 0.0 }
+                .thenBy { it.second.title.lowercase() }
+        } else {
+            compareByDescending<Pair<ListedTitle, WrappedTitle>> { if (it.first.status == ListStatus.Completed) 1 else 0 }
+                .thenByDescending { titlePodiumOrderIndex(it.second.type) }
+                .thenByDescending { watchWeightFor(it.first) }
+                .thenByDescending { it.second.score?.takeIf { s -> s >= 7 } ?: 0 }
+                .thenByDescending { it.second.malScore ?: 0.0 }
+                .thenBy { it.second.title.lowercase() }
+        }
+    ).map { it.second }
 
-    val topTitles = mappedTitles
-        .sortedWith(
-            compareByDescending<WrappedTitle> { it.score ?: 0 }
-                .thenByDescending { it.watched + it.rewatches * 12 }
-                .thenByDescending { it.malScore ?: 0.0 }
-                .thenBy { it.title.lowercase() }
-        )
-        .take(5)
+    val topTitles = podiumMapped.take(5)
 
-    val quizOptions = if (topTitles.size >= 3) {
-        val trio = listOf(topTitles[0], topTitles[1], topTitles[2])
-        val shift = abs(profileName.hashCode() + source.size) % 3
-        listOf(trio[shift], trio[(shift + 1) % 3], trio[(shift + 2) % 3])
-    } else emptyList()
-
-    val marathonTitle = mappedTitles
-        .filter { (it.watched > 0 || it.rewatches > 0) && !isCarriedOverLongRunner(source.first { s -> s.entry.seriesId == it.id }, scope, targetYear) }
+    val marathonTitle = regularSource
+        .filter { it.entry.watched > 0 || it.entry.rewatches > 0 }
         .maxWithOrNull(
-            compareBy<WrappedTitle> { it.watched + it.rewatches * 12 }
-                .thenBy { it.score ?: 0 }
+            compareBy<ListedTitle> { watchWeightFor(it) }
+                .thenBy { it.entry.score ?: 0 }
         )
+        ?.let { t -> podiumMapped.firstOrNull { it.id == t.entry.seriesId } ?: topTitles.firstOrNull() }
 
     val tvCount = source.count { val tp = it.series?.type?.lowercase(); tp == null || tp == "tv" || tp == "ona" }
     val movieCount = source.count { it.series?.type?.lowercase() == "movie" }
     val otherCount = (source.size - tvCount - movieCount).coerceAtLeast(0)
     val formatBreakdown = WrappedFormatBreakdown(tvCount, movieCount, otherCount)
-    val (scaleHeadline, scaleComparison) = buildScaleCopy(episodesCount, estimatedMinutes, completedCount, carriedOverCount, scope)
+    val (scaleHeadline, scaleComparison, scaleEpisodesLabel) = buildScaleCopy(
+        episodesCount = episodesCount,
+        estimatedMinutes = estimatedMinutes,
+        completedCount = completedCount,
+        carriedOverCount = carriedOverCount,
+        targetYear = targetYear,
+        scope = scope,
+    )
 
+    // Genre share out of titles that carry genres (plus top pair & watch-vs-love contrast)
     val genreCounts = HashMap<String, Int>()
+    val genreScores = HashMap<String, MutableList<Int>>()
+    val pairCounts = HashMap<Pair<String, String>, Int>()
+    var titlesWithGenres = 0
     source.forEach { t ->
-        t.series?.genres.orEmpty()
+        val gs = t.series?.genres.orEmpty()
             .mapNotNull { it.title.trim().takeIf(String::isNotEmpty) }
             .distinct()
-            .forEach { name -> genreCounts[name] = (genreCounts[name] ?: 0) + 1 }
+        if (gs.isNotEmpty()) {
+            titlesWithGenres++
+            gs.forEach { name ->
+                genreCounts[name] = (genreCounts[name] ?: 0) + 1
+                t.entry.score?.takeIf { it in 1..10 }?.let { sc ->
+                    genreScores.getOrPut(name) { mutableListOf() }.add(sc)
+                }
+            }
+            for (i in gs.indices) {
+                for (j in i + 1 until gs.size) {
+                    val a = gs[i]
+                    val b = gs[j]
+                    val pair = if (a <= b) a to b else b to a
+                    pairCounts[pair] = (pairCounts[pair] ?: 0) + 1
+                }
+            }
+        }
     }
-    val genreTotal = genreCounts.values.sum().coerceAtLeast(1)
+    val genreDenom = titlesWithGenres.coerceAtLeast(1)
     val topGenres = genreCounts.entries
         .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
         .take(4)
-        .map { (name, count) -> WrappedGenre(name, count, count.toFloat() / genreTotal) }
+        .map { (name, count) -> WrappedGenre(name, count, (count.toFloat() / genreDenom).coerceIn(0f, 1f)) }
 
     val topG = topGenres.firstOrNull()
     val genreInsight = when {
         topG == null -> "Твоя коллекция охватывает самые разные жанры без рамок"
-        topG.share >= 0.34f -> "«${topG.name}» — твоя главная вселенная (${(topG.share * 100).roundToInt()}% от всех тегов)"
+        topG.share >= 0.45f -> "«${topG.name}» — твоя главная вселенная (в ${(topG.share * 100).roundToInt()}% тайтлов)"
         topGenres.size >= 2 -> "В основе — «${topG.name}» и «${topGenres[1].name}», идеальный тандем"
         else -> "Разносторонний вкус с фокусом на «${topG.name}»"
     }
 
+    val topGenrePair = pairCounts.entries
+        .filter { it.value >= 2 }
+        .maxWithOrNull(compareBy<Map.Entry<Pair<String, String>, Int>> { it.value }.thenBy { it.key.first })
+        ?.let { (pair, cnt) ->
+            "Любимый микс: ${pair.first} + ${pair.second} ($cnt ${pluralRu(cnt, "тайтл", "тайтла", "тайтлов")})"
+        }
+
+    val genreContrast = if (topG != null) {
+        val topGList = genreScores[topG.name]
+        val topGAvg = if (topGList != null && topGList.size >= 3) topGList.average() else null
+        val bestRated = genreScores.entries
+            .filter { it.key != topG.name && it.value.size >= 3 }
+            .maxByOrNull { it.value.average() }
+        if (topGAvg != null && bestRated != null && bestRated.value.average() - topGAvg >= 0.5) {
+            "Чаще всего включаешь «${topG.name}» (ср. ${formatNumRu(topGAvg)}), но выше всех оцениваешь «${bestRated.key}» (${formatNumRu(bestRated.value.average())})"
+        } else null
+    } else null
+
+    // Studio / Subtitles detection: scope-aware + episode-weighted picks, deferring to favouriteStudios when < 3 manual picks
     val prettyByKey = HashMap<String, String>()
     val prettyByName = HashMap<String, String>()
     favouriteStudios.forEach { (rawKey, label) ->
@@ -837,28 +1237,38 @@ fun computeWrappedReport(
         }
     }
 
-    val topPick = picks.values
-        .mapNotNull { raw ->
-            val studioPart = raw.substringAfter('|', "").trim()
-            if (studioPart.isEmpty()) null else raw.trim().lowercase() to raw.trim()
-        }
-        .groupingBy { it.first }
-        .eachCount()
-        .maxByOrNull { it.value }
-        ?.key
+    val sourceById = source.associateBy { it.entry.seriesId.toString() }
+    val allById = lists.titles.mapKeys { it.key.toString() }
+    val scopedPicks = picks.entries.filter { it.key in sourceById }.ifEmpty {
+        picks.entries.filter { it.key in allById }.ifEmpty { picks.entries.toList() }
+    }
 
-    val favFirst = favouriteStudios.firstOrNull { it.second.isNotBlank() }
+    data class PickAgg(val normKey: String, var titleCount: Int, var episodeWeight: Int)
+    val agg = HashMap<String, PickAgg>()
+    scopedPicks.forEach { (idStr, rawVal) ->
+        val studioPart = rawVal.substringAfter('|', "").trim()
+        if (studioPart.isEmpty()) return@forEach
+        val norm = rawVal.trim().lowercase()
+        val weight = (sourceById[idStr] ?: allById[idStr])?.let(::effectiveWatchedFor)?.coerceAtLeast(1) ?: 1
+        val item = agg.getOrPut(norm) { PickAgg(norm, 0, 0) }
+        item.titleCount++
+        item.episodeWeight += weight
+    }
+    val topPick = agg.values.maxWithOrNull(compareBy<PickAgg> { it.episodeWeight }.thenBy { it.titleCount })
+
+    val favMatchingKind = favouriteStudios.firstOrNull { (k, lbl) ->
+        lbl.isNotBlank() && k.substringBefore('|', "").equals(preferredKind, ignoreCase = true)
+    } ?: favouriteStudios.firstOrNull { it.second.isNotBlank() }
+
+    val usedFavOverWeakPicks = favMatchingKind != null && (topPick == null || topPick.titleCount < 3)
     val (favoriteStudio, rawStudioKindPrefix) = when {
+        usedFavOverWeakPicks -> favMatchingKind!!.second.trim() to favMatchingKind.first.substringBefore('|', "").trim().lowercase()
         topPick != null -> {
-            val studioPart = topPick.substringAfter('|', "").trim()
-            val name = prettyByKey[topPick]
+            val studioPart = topPick.normKey.substringAfter('|', "").trim()
+            val name = prettyByKey[topPick.normKey]
                 ?: prettyByName[studioPart]
-                ?: studioNameFromPick(topPick)
-            val kindPrefix = topPick.substringBefore('|', "")
-            name to kindPrefix
-        }
-        favFirst != null -> {
-            favFirst.second.trim() to favFirst.first.substringBefore('|', "").trim().lowercase()
+                ?: studioNameFromPick(topPick.normKey)
+            name to topPick.normKey.substringBefore('|', "")
         }
         else -> null to preferredKind.trim().lowercase()
     }
@@ -874,10 +1284,10 @@ fun computeWrappedReport(
         WrappedStudioKind.Subtitles -> Triple(
             "ПЕРЕВОД И РИТМ",
             if (favoriteStudio != null) "Любимые субтитры" else "Основной формат",
-            if (favoriteStudio != null) {
-                "Перевод и субтитры, с которыми чаще всего проходили серии этого года"
-            } else {
-                "Предпочитаешь смотреть в оригинале с субтитрами"
+            when {
+                favoriteStudio == null -> "Предпочитаешь смотреть в оригинале с субтитрами"
+                usedFavOverWeakPicks -> "Твой главный выбор субтитров для новых серий"
+                else -> "Перевод и субтитры, с которыми чаще всего проходили серии этого года"
             },
         )
         WrappedStudioKind.Raw -> Triple(
@@ -892,24 +1302,26 @@ fun computeWrappedReport(
         WrappedStudioKind.Voice -> Triple(
             "ОЗВУЧКА И РИТМ",
             if (favoriteStudio != null) "Любимая студия озвучки" else "Основной формат",
-            if (favoriteStudio != null) {
-                "Голоса и интонации, с которыми чаще всего звучали серии этого года"
-            } else {
-                "Ставишь на $prefLabel в качестве основного выбора"
+            when {
+                favoriteStudio == null -> "Ставишь на $prefLabel в качестве основного выбора"
+                usedFavOverWeakPicks -> "Твой главный выбор озвучки для новых серий"
+                else -> "Голоса и интонации, с которыми чаще всего звучали серии этого года"
             },
         )
     }
 
-    val peakTimeOfDay = detectTimeOfDay(source, history, zoneId)
-    val peakDayOfWeek = detectDayOfWeek(source, history, zoneId)
+    val scopedHistory = filterHistoryForScope(history, scope, targetYear, zoneId)
+    val peakTimeOfDay = detectTimeOfDay(source, scopedHistory, zoneId)
+    val peakDayOfWeek = detectDayOfWeek(source, scopedHistory, zoneId)
+    val bestDayRecord = detectBestDayRecord(scopedHistory)
 
     val monthly = IntArray(12)
     if (scope == WrappedScope.Year2026) {
         year2026.forEach { item ->
-            val ym = parseYearMonth(item.entry.endedAt)
-                ?: parseYearMonth(item.entry.updatedAt)
-                ?: parseYearMonth(item.entry.startedAt)
-            if (ym != null && ym.first == targetYear) {
+            val ym = listOf(item.entry.endedAt, item.entry.updatedAt, item.entry.startedAt)
+                .mapNotNull(::parseYearMonth)
+                .firstOrNull { it.first == targetYear }
+            if (ym != null) {
                 monthly[ym.second - 1]++
             }
         }
@@ -917,18 +1329,38 @@ fun computeWrappedReport(
     val monthPeakIdx = monthly.indices.maxByOrNull { monthly[it] } ?: 11
     val peakCount = monthly[monthPeakIdx]
     val monthlyCaption = when {
-        peakCount >= 6 -> "Настоящий всплеск просмотра — сразу $peakCount тайтлов в одном месяце!"
+        peakCount >= 6 -> "Настоящий всплеск просмотра — сразу $peakCount ${pluralRu(peakCount, "тайтл", "тайтла", "тайтлов")} в одном месяце!"
         peakCount >= 3 -> "Самый насыщенный отрезок твоего аниме-календаря"
         else -> "Ровный и спокойный темп на протяжении всего года"
     }
 
     val worldComparison = buildWorldComparison(source)
     val eraStats = buildEraStats(source, scope, targetYear)
-    val paceStats = buildPaceStats(source, zoneId)
+    val paceStats = buildPaceStats(regularSource, zoneId)
     val loyaltyStats = buildLoyaltyStats(all)
+    val quiz = buildObjectiveQuiz(podiumMapped, paceStats, profileName, source.size)
+    val ongoingCarryOverCount = all.count { it.airing && it.status == ListStatus.Watching }
+
+    val commentEntries = source.filter { !it.entry.comment.isNullOrBlank() }
+    val favoriteComment = commentEntries
+        .maxWithOrNull(
+            compareBy<ListedTitle> { it.entry.score ?: 0 }
+                .thenBy { it.entry.comment!!.trim().length }
+        )
+        ?.let { t ->
+            val raw = t.entry.comment!!.trim()
+            val clipped = if (raw.length > 150) raw.take(147).trimEnd() + "…" else raw
+            WrappedCommentQuote(
+                title = t.series?.title ?: t.entry.title,
+                score = t.entry.score?.takeIf { it in 1..10 },
+                text = clipped,
+                totalComments = commentEntries.size,
+            )
+        }
 
     val archetype = pickArchetype(
         titles = source,
+        all = all,
         episodesCount = episodesCount,
         worldComparison = worldComparison,
         eraStats = eraStats,
@@ -936,6 +1368,8 @@ fun computeWrappedReport(
         timeOfDay = peakTimeOfDay,
         topGenres = topGenres,
         rewatchesCount = rewatchesCount,
+        scope = scope,
+        targetYear = targetYear,
     )
 
     return WrappedReport(
@@ -953,13 +1387,18 @@ fun computeWrappedReport(
         meanScore = meanScore,
         ratedCount = scores.size,
         topTitles = topTitles,
-        quizOptions = quizOptions,
+        topTitlesByScore = topTitlesByScore,
+        quiz = quiz,
         marathonTitle = marathonTitle,
         formatBreakdown = formatBreakdown,
         scaleHeadline = scaleHeadline,
         scaleComparison = scaleComparison,
+        scaleEpisodesLabel = scaleEpisodesLabel,
+        bestDayRecord = bestDayRecord,
         topGenres = topGenres,
         genreInsight = genreInsight,
+        genreContrast = genreContrast,
+        topGenrePair = topGenrePair,
         favoriteStudio = favoriteStudio,
         favoriteStudioKind = favoriteStudioKind,
         favoriteStudioHeader = favoriteStudioHeader,
@@ -971,9 +1410,11 @@ fun computeWrappedReport(
         monthlyCounts = monthly.toList(),
         monthlyCaption = monthlyCaption,
         worldComparison = worldComparison,
+        favoriteComment = favoriteComment,
         eraStats = eraStats,
         paceStats = paceStats,
         loyaltyStats = loyaltyStats,
+        ongoingCarryOverCount = ongoingCarryOverCount,
         archetype = archetype,
         isDemo = false,
     )
@@ -981,11 +1422,11 @@ fun computeWrappedReport(
 
 fun demoWrappedReport(profileName: String, avatarUrl: String?): WrappedReport {
     val top = listOf(
-        WrappedTitle(1, "Провожающая в последний путь Фрирен", null, 28, 10, 1, 9.3, 2024, "fall", "tv", "Твоя безоговорочная 10/10 и пересмотр — главный хит года"),
-        WrappedTitle(2, "Врата Штейна", null, 24, 10, 0, 9.1, 2011, "spring", "tv"),
-        WrappedTitle(3, "Re:Zero. Жизнь с нуля в альтернативном мире", null, 25, 9, 0, 8.7, 2024, "fall", "tv"),
-        WrappedTitle(4, "Монолог фармацевта", null, 24, 9, 0, 8.9, 2025, "winter", "tv"),
-        WrappedTitle(5, "Даже у студсовета есть косяки!", null, 13, 8, 0, 7.1, 2010, "summer", "tv"),
+        WrappedTitle(1, "Провожающая в последний путь Фрирен", null, 28, 10, 1, 9.3, 2024, "Осень 2023", "tv", "Твоя безоговорочная 10/10 и пересмотр — главный хит года"),
+        WrappedTitle(2, "Врата Штейна", null, 24, 10, 0, 9.1, 2011, "Весна 2011", "tv"),
+        WrappedTitle(3, "Re:Zero. Жизнь с нуля в альтернативном мире", null, 25, 9, 0, 8.7, 2024, "Осень 2024", "tv"),
+        WrappedTitle(4, "Монолог фармацевта", null, 24, 9, 0, 8.9, 2025, "Зима 2025", "tv"),
+        WrappedTitle(5, "Даже у студсовета есть косяки!", null, 13, 8, 0, 7.1, 2010, "Лето 2010", "tv"),
     )
     return WrappedReport(
         profileName = profileName.ifBlank { "Nikodim Kovidov" },
@@ -1002,24 +1443,35 @@ fun demoWrappedReport(profileName: String, avatarUrl: String?): WrappedReport {
         meanScore = 8.74,
         ratedCount = 21,
         topTitles = top,
-        quizOptions = listOf(top[1], top[0], top[2]),
+        topTitlesByScore = true,
+        quiz = WrappedQuiz(
+            question = "Угадай свой главный хит по оценке",
+            subtitle = "Все три из твоей коллекции — кто получил высший балл?",
+            options = listOf(top[2], top[0], top[4]),
+            winnerId = top[0].id,
+            revealCaption = "Твоя оценка 10/10 — безоговорочный лидер периода",
+        ),
         marathonTitle = top[0],
         formatBreakdown = WrappedFormatBreakdown(tvCount = 23, movieCount = 3, otherCount = 2),
         scaleHeadline = "Полноценный год больших историй и финалов",
         scaleComparison = "Столько же длится около 68 полнометражных фильмов в кинотеатре",
+        scaleEpisodesLabel = "серий в 2026 году",
+        bestDayRecord = "Рекорд дня: 14 ноября — 7 серий",
         topGenres = listOf(
-            WrappedGenre("Фэнтези", 12, 0.36f),
-            WrappedGenre("Приключения", 9, 0.27f),
-            WrappedGenre("Драма", 7, 0.21f),
-            WrappedGenre("Экшен", 5, 0.16f),
+            WrappedGenre("Фэнтези", 12, 0.43f),
+            WrappedGenre("Приключения", 9, 0.32f),
+            WrappedGenre("Драма", 7, 0.25f),
+            WrappedGenre("Экшен", 5, 0.18f),
         ),
-        genreInsight = "«Фэнтези» — твоя главная вселенная (36% от всех тегов)",
+        genreInsight = "В основе — «Фэнтези» и «Приключения», идеальный тандем",
+        genreContrast = "Чаще всего включаешь «Фэнтези» (ср. 8,4), но выше всех оцениваешь «Драму» (9,2)",
+        topGenrePair = "Любимый микс: Драма + Фэнтези (6 тайтлов)",
         favoriteStudio = "AniLibria",
         favoriteStudioKind = WrappedStudioKind.Voice,
         favoriteStudioHeader = "Любимая студия озвучки",
         rhythmOverline = "ОЗВУЧКА И РИТМ",
         preferredFormatLabel = "Русская озвучка",
-        studioCaption = "Голос и интонация, с которыми чаще всего звучали серии этого года",
+        studioCaption = "Голоса и интонации, с которыми чаще всего звучали серии этого года",
         peakTimeOfDay = WrappedTimeOfDay("Вечерний уют", "Главное время с 17:00 до 22:00 (54% активности)"),
         peakDayOfWeek = WrappedDayOfWeek("Суббота", "Выходные созданы для аниме-марафонов без будильника"),
         monthlyCounts = listOf(2, 1, 3, 2, 1, 2, 3, 2, 3, 4, 3, 2),
@@ -1030,9 +1482,17 @@ fun demoWrappedReport(profileName: String, avatarUrl: String?): WrappedReport {
             verdictSubtitle = "Твои оценки в среднем на +0,6 выше мирового рейтинга",
             tensCount = 4,
             tensCaption = "4 безупречных шедевра на 10/10",
-            hiddenGem = WrappedOpinion("Даже у студсовета есть косяки!", null, 9, 7.1, 1.9, "Твоя оценка 9 против мировых 7,1 — разглядел алмаз там, где другие прошли мимо"),
+            hiddenGem = WrappedOpinion(
+                title = "Даже у студсовета есть косяки!",
+                posterUrl = null,
+                userScore = 9,
+                worldScore = 7.1,
+                delta = 1.9,
+                caption = "Твоя оценка 9 против мировых 7,1 — разглядел алмаз там, где другие прошли мимо",
+            ),
             unpopularDrop = null,
         ),
+        favoriteComment = null,
         eraStats = WrappedEraStats(
             meanYear = 2019,
             minYear = 2009,
@@ -1042,29 +1502,30 @@ fun demoWrappedReport(profileName: String, avatarUrl: String?): WrappedReport {
             fresh2026Count = 11,
             fresh2026Percent = 39,
             eraTitle = "Золотое десятилетие",
-            eraCaption = "Опираешься на хиты прошлых лет и точечно добавляешь новинки (2019 ср.)",
+            eraCaption = "Опираешься на хиты 2010-х и точечно добавляешь свежее (2019 ср.)",
             bestSeason2026 = WrappedSeasonPeak("fall", "Осень 2026", 5, 8.9, "Осень 2026 подарила 5 тайтлов со средней 8,9"),
         ),
         paceStats = WrappedPaceStats(
-            fastestBinge = WrappedPaceItem("Врата Штейна", null, 24, 2, "24 серии всего за 2 дня — оторваться было невозможно"),
-            longestJourney = WrappedPaceItem("Провожающая в последний путь Фрирен", null, 28, 64, "Путь длиной в 64 дня — и всё-таки дошёл до финальных титров"),
+            fastestBinge = WrappedPaceItem("Врата Штейна", null, 24, 2, "24 серии всего за 2 дня — оторваться было невозможно", "ГЛАВНЫЙ ЗАПОЙ"),
+            longestJourney = WrappedPaceItem("Провожающая в последний путь Фрирен", null, 28, 64, "Путь длиной в 64 дня — и всё-таки дошёл до финальных титров", "ЗАКРЫТЫЙ ДОЛГОСТРОЙ"),
         ),
         loyaltyStats = WrappedLoyaltyStats(
             loyaltyPercent = 90,
-            loyaltyTitle = "Уверенная верность сюжету",
-            loyaltyCaption = "90% начатых тайтлов досмотрены до титров · брошено лишь 2",
+            loyaltyTitle = "До конца с каждой историей",
+            loyaltyCaption = "19 до финала против 2 брошенных — почти всё начатое досматриваешь до титров",
             plannedCount = 18,
             plannedHours = 86,
             plannedCaption = "В очереди ждёт 18 историй — хватит примерно на 86 часов",
             plannedCandidates = listOf(
-                WrappedTitle(101, "Стальной алхимик: Братство", null, 64, null, 0, 9.1, 2009, "spring", "tv"),
-                WrappedTitle(102, "Твоё имя", null, 1, null, 0, 8.9, 2016, "summer", "movie"),
-                WrappedTitle(103, "Атака титанов: Финал", null, 28, null, 0, 8.8, 2023, "fall", "tv"),
+                WrappedTitle(101, "Стальной алхимик: Братство", null, 64, null, 0, 9.1, 2009, "Весна 2009", "tv"),
+                WrappedTitle(102, "Твоё имя", null, 1, null, 0, 8.9, 2016, "Лето 2016", "movie"),
+                WrappedTitle(103, "Атака титанов: Финал", null, 28, null, 0, 8.8, 2023, "Осень 2023", "tv"),
             ),
         ),
+        ongoingCarryOverCount = 3,
         archetype = WrappedArchetype(
             title = "Щедрый ценитель",
-            tagline = "Умеешь находить тайтлы, которые попадают точно в сердце",
+            tagline = "Умеешь находить магию в каждом хорошем тайтле и щедро благодарить оценкой",
             badge = "ЦЕНИТЕЛЬ",
         ),
         isDemo = true,

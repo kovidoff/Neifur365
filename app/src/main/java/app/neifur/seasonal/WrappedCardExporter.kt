@@ -197,7 +197,7 @@ suspend fun exportWrappedCardPng(
 
     val padX = 68f
     val contentW = width - padX * 2f
-    val topMargin = if (isStory) 118f else 70f
+    val topMargin = if (isStory) 118f else 54f
 
     // Header: wordmark + Anime 365 scope pill
     val wordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -245,8 +245,8 @@ suspend fun exportWrappedCardPng(
     canvas.drawText(scopeText, pillRect.centerX(), pillRect.centerY() + 7f, pillPaint)
 
     // Profile + Archetype block
-    val profTop = if (isStory) topMargin + 110f else topMargin + 96f
-    val avSize = if (isStory) 124f else 110f
+    val profTop = if (isStory) topMargin + 110f else topMargin + 78f
+    val avSize = if (isStory) 124f else 96f
     val avRect = RectF(padX, profTop, padX + avSize, profTop + avSize)
     canvas.drawCircle(
         avRect.centerX(), avRect.centerY(), avSize * 0.5f + 5f,
@@ -279,20 +279,22 @@ suspend fun exportWrappedCardPng(
         textSize = 40f
     }
     val clippedName = TextUtils.ellipsize(report.profileName, nameTp, width - padX - nameX, TextUtils.TruncateAt.END).toString()
-    canvas.drawText(clippedName, nameX, profTop + 48f, nameTp)
-    canvas.drawText(
+    canvas.drawText(clippedName, nameX, profTop + (if (isStory) 48f else 42f), nameTp)
+    val archTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(manrope, Typeface.BOLD)
+        color = accentColor
+        textSize = if (isStory) 24f else 22f
+        letterSpacing = 0.06f
+    }
+    val clippedArch = TextUtils.ellipsize(
         report.archetype.title.uppercase(Locale.forLanguageTag("ru")),
-        nameX,
-        profTop + 92f,
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(manrope, Typeface.BOLD)
-            color = accentColor
-            textSize = 24f
-            letterSpacing = 0.06f
-        },
-    )
+        archTp,
+        width - padX - nameX,
+        TextUtils.TruncateAt.END,
+    ).toString()
+    canvas.drawText(clippedArch, nameX, profTop + (if (isStory) 92f else 78f), archTp)
 
-    var cursorY = avRect.bottom + (if (isStory) 46f else 36f)
+    var cursorY = avRect.bottom + (if (isStory) 46f else 28f)
     if (isStory) {
         val tagTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = manrope
@@ -315,16 +317,18 @@ suspend fun exportWrappedCardPng(
     val scoreValue = report.meanScore?.let {
         String.format(Locale.forLanguageTag("ru"), "%.2f", it).trimEnd('0').trimEnd(',', '.')
     } ?: "—"
+    val titlesWord = pluralRu(report.titlesCount, "тайтл", "тайтла", "тайтлов")
+    val rewatchWord = pluralRu(report.rewatchesCount, "пересмотр", "пересмотра", "пересмотров")
     val kpis = listOf(
-        Triple("СЕРИЙ", report.episodesCount.toString(), "${report.titlesCount} тайтлов"),
+        Triple("СЕРИЙ", report.episodesCount.toString(), "${report.titlesCount} $titlesWord"),
         Triple("ВРЕМЯ", watchValue, watchSub),
         Triple("СРЕДНЯЯ", scoreValue, report.worldComparison?.verdictTitle ?: if (report.ratedCount > 0) "оценка зрителя" else "без оценок"),
-        Triple("ЗАВЕРШЕНО", report.completedCount.toString(), if (report.rewatchesCount > 0) "+ ${report.rewatchesCount} повтор." else "тайтлов до конца"),
+        Triple("ЗАВЕРШЕНО", report.completedCount.toString(), if (report.rewatchesCount > 0) "+ ${report.rewatchesCount} $rewatchWord" else "досмотрено до конца"),
     )
 
-    val gap = 22f
+    val gap = if (isStory) 22f else 18f
     val tileW = (contentW - gap) / 2f
-    val tileH = if (isStory) 204f else 184f
+    val tileH = if (isStory) 204f else 160f
     val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(surface, 238) }
     val tileBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -350,11 +354,11 @@ suspend fun exportWrappedCardPng(
             },
         )
         canvas.drawText(
-            value, left + 28f, top + if (isStory) 122f else 112f,
+            value, left + 28f, top + if (isStory) 122f else 104f,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = Typeface.create(unbounded, Typeface.BOLD)
                 color = textCol
-                textSize = 52f
+                textSize = if (value.length > 5) 44f else 52f
             },
         )
         val subTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -363,10 +367,10 @@ suspend fun exportWrappedCardPng(
             textSize = 21f
         }
         val clippedSub = TextUtils.ellipsize(sub, subTp, tileW - 52f, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(clippedSub, left + 28f, top + if (isStory) 168f else 154f, subTp)
+        canvas.drawText(clippedSub, left + 28f, top + if (isStory) 168f else 138f, subTp)
     }
 
-    cursorY += tileH * 2f + gap + (if (isStory) 56f else 48f)
+    cursorY += tileH * 2f + gap + (if (isStory) 56f else 36f)
 
     // Top-3 titles poster strip
     canvas.drawText(
@@ -386,8 +390,8 @@ suspend fun exportWrappedCardPng(
     if (shownTitles.isNotEmpty()) {
         val posterGap = 24f
         val posterW = (contentW - posterGap * 2f) / 3f
-        val posterH = posterW / 0.70f
-        val postersTop = cursorY + 24f
+        val posterH = if (isStory) posterW / 0.70f else posterW / 0.75f
+        val postersTop = cursorY + (if (isStory) 24f else 20f)
         val titleTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(manrope, Typeface.BOLD)
             color = textCol
@@ -435,14 +439,19 @@ suspend fun exportWrappedCardPng(
         val insightRect = RectF(padX, insightTop, width - padX, insightTop + 172f)
         canvas.drawRoundRect(insightRect, 26f, 26f, tilePaint)
         canvas.drawRoundRect(insightRect, 26f, 26f, tileBorder)
+        val gem = report.worldComparison?.hiddenGem
+        val drop = report.worldComparison?.unpopularDrop
         val highlightHeader = when {
-            report.worldComparison?.hiddenGem != null -> "СКРЫТЫЙ АЛМАЗ"
+            gem != null -> "СКРЫТЫЙ АЛМАЗ"
+            drop != null -> "ПРОТИВ МНЕНИЯ БОЛЬШИНСТВА"
             report.eraStats != null -> "АНИМЕ-ЭПОХА · ${report.eraStats.meanYear}"
             else -> "ИНСАЙТ ГОДА"
         }
         val highlightBody = when {
-            report.worldComparison?.hiddenGem != null ->
-                "${report.worldComparison.hiddenGem.title} — твоя ${report.worldComparison.hiddenGem.userScore} против мировых ${String.format(Locale.forLanguageTag("ru"), "%.1f", report.worldComparison.hiddenGem.worldScore)}"
+            gem != null ->
+                "${gem.title} — твоя ${gem.userScore} против мировых ${String.format(Locale.forLanguageTag("ru"), "%.1f", gem.worldScore)}"
+            drop != null ->
+                "${drop.title} — у тебя ${drop.userScore} против мировых ${String.format(Locale.forLanguageTag("ru"), "%.1f", drop.worldScore)}"
             report.eraStats != null -> report.eraStats.eraCaption
             else -> report.scaleComparison
         }
@@ -472,16 +481,25 @@ suspend fun exportWrappedCardPng(
     }
 
     // Bottom footer summary pill
-    val footerTop = height - (if (isStory) 168f else 132f)
-    val footerRect = RectF(padX, footerTop, width - padX, footerTop + 82f)
+    val footerTop = height - (if (isStory) 168f else 114f)
+    val footerH = if (isStory) 82f else 74f
+    val footerRect = RectF(padX, footerTop, width - padX, footerTop + footerH)
     canvas.drawRoundRect(footerRect, 24f, 24f, tilePaint)
     canvas.drawRoundRect(footerRect, 24f, 24f, tileBorder)
+    val studioFooter = when {
+        report.favoriteStudio != null && report.favoriteStudioKind == WrappedStudioKind.Subtitles ->
+            "${report.favoriteStudio} (субтитры)"
+        report.favoriteStudio != null && report.favoriteStudioKind == WrappedStudioKind.Raw ->
+            "${report.favoriteStudio} (RAW)"
+        report.favoriteStudio != null -> report.favoriteStudio
+        else -> report.preferredFormatLabel
+    }
     val summaryParts = buildList {
         val genres = report.topGenres.take(2).joinToString(" · ") { it.name }
         if (genres.isNotEmpty()) add(genres)
-        report.favoriteStudio?.let { add(it) }
+        add(studioFooter)
         report.peakDayOfWeek?.let { add(it.dayLabel) }
-    }.joinToString("  •  ").ifEmpty { report.preferredFormatLabel }
+    }.joinToString("  •  ")
     val footerTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(manrope, Typeface.BOLD)
         color = textDimCol

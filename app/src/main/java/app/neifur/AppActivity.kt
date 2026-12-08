@@ -71,7 +71,9 @@ import app.neifur.ui.screens.SettingsScreen
 import app.neifur.ui.screens.SettingsSection
 import app.neifur.ui.screens.SettingsSectionScreen
 import app.neifur.ui.screens.WelcomeScreen
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.LocalDate
 
 class AppActivity : ComponentActivity() {
     private val reseatRunnable = Runnable {
@@ -100,11 +102,16 @@ class AppActivity : ComponentActivity() {
             val appearance by container.appearanceState.collectAsStateWithLifecycle()
             val labs by container.labsState.collectAsStateWithLifecycle()
             val winterEnabled by container.winterEnabledState.collectAsStateWithLifecycle()
-            val winterActive = remember(winterEnabled, labs.winterOverride) {
-                isWinterUiActive(winterEnabled, labs.winterOverride)
+            var today by remember { mutableStateOf(LocalDate.now()) }
+            LifecycleResumeEffect(Unit) {
+                today = LocalDate.now()
+                onPauseOrDispose {}
             }
-            val newYearMode = remember(winterActive, labs.newYearNightOverride) {
-                isNewYearCelebration(labs.newYearNightOverride, winterActive = winterActive)
+            val winterActive = remember(winterEnabled, labs.winterOverride, today) {
+                isWinterUiActive(winterEnabled, labs.winterOverride, today = today)
+            }
+            val newYearMode = remember(winterActive, labs.newYearNightOverride, today) {
+                isNewYearCelebration(labs.newYearNightOverride, today = today, winterActive = winterActive)
             }
             NeifurTheme(appearance, winterActive = winterActive, newYearMode = newYearMode) {
                 val inkArgb = Nf.Ink.toArgb()
@@ -188,7 +195,12 @@ private fun AppRoot() {
     val newYearSeenYear by container.newYearSeenYearState.collectAsStateWithLifecycle()
     val winterActive = LocalWinterActive.current
     val newYearMode = app.neifur.seasonal.LocalNewYearMode.current
-    val targetYear = remember { celebrationTargetYear() }
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    LifecycleResumeEffect(Unit) {
+        today = LocalDate.now()
+        onPauseOrDispose {}
+    }
+    val targetYear = remember(today) { celebrationTargetYear(today) }
     var showNewYearModal by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(newYearMode, onboarded, newYearSeenYear) {
@@ -343,7 +355,6 @@ private fun AppRoot() {
                             onOpenSection = { s -> if (s != section) nav.navigate("settings/${s.route}") },
                             onOpenWrapped = openWrapped,
                             onShowNewYear = {
-                                scope.launch { container.prefs.setNewYearSeenYear(targetYear) }
                                 showNewYearModal = true
                             },
                             onBack = { nav.popBackStack() },

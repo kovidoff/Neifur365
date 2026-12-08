@@ -260,7 +260,7 @@ class HomeVm(private val c: Container) : ViewModel() {
                     val movies = async { c.a365.catalog(type = "movie", limit = 24) }
                     val winter = async {
                         if (WinterEvent.ACTIVE) {
-                            runCatchingCancellable { c.a365.catalog(season = "winter", limit = 24) }.getOrDefault(emptyList())
+                            runCatchingCancellable { c.a365.catalog(season = "Зима $year", limit = 24) }.getOrDefault(emptyList())
                         } else emptyList()
                     }
                     HomeFeed(
@@ -1608,17 +1608,15 @@ private fun WrappedInviteCard(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Icon(Icons.Rounded.ChevronRight, null, tint = accent, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(6.dp))
             Box(
                 Modifier
-                    .size(28.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .background(Nf.Ink.copy(alpha = 0.55f))
                     .pressable(0.88f, onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Close, "Скрыть", tint = Nf.TextMute, modifier = Modifier.size(15.dp))
+                Icon(Icons.Rounded.Close, "Скрыть", tint = Nf.TextMute, modifier = Modifier.size(16.dp))
             }
         }
     }

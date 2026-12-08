@@ -39,14 +39,12 @@ fun isNewYearCelebration(
     if (!winterActive) return false
     return when (override) {
         NewYearNightOverride.ForceOn -> true
-        NewYearNightOverride.Auto ->
-            (today.monthValue == 12 && today.dayOfMonth == 31) ||
-                (today.monthValue == 1 && today.dayOfMonth <= 3)
+        NewYearNightOverride.Auto -> today.monthValue == 1 && today.dayOfMonth <= 3
     }
 }
 
 fun celebrationTargetYear(today: LocalDate = LocalDate.now()): Int =
-    if (today.monthValue == 12) today.year + 1 else today.year
+    if (today.monthValue == 1) today.year else today.year + 1
 
 private fun pluralDays(n: Long): String {
     val m10 = (n % 10).toInt()
@@ -63,11 +61,11 @@ fun winterCountdownText(
     override: NewYearNightOverride = NewYearNightOverride.Auto,
 ): String? {
     val targetYear = celebrationTargetYear(today)
-    if (override == NewYearNightOverride.ForceOn ||
-        (today.monthValue == 12 && today.dayOfMonth == 31) ||
-        (today.monthValue == 1 && today.dayOfMonth <= 3)
-    ) {
+    if (override == NewYearNightOverride.ForceOn || (today.monthValue == 1 && today.dayOfMonth <= 3)) {
         return "С Новым $targetYear годом!"
+    }
+    if (today.monthValue == 12 && today.dayOfMonth == 31) {
+        return "С наступающим $targetYear!"
     }
     if (today.monthValue == 12 && today.dayOfMonth in 1..30) {
         val nextJan1 = LocalDate.of(today.year + 1, 1, 1)

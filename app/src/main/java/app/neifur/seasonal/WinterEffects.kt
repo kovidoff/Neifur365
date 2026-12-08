@@ -1,22 +1,20 @@
 package app.neifur.seasonal
 
 import android.provider.Settings
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -52,20 +50,29 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import app.neifur.ui.Nf
 import app.neifur.ui.NfMotion
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
+import app.neifur.ui.rememberNfHaptics
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -93,6 +100,7 @@ fun SnowfallOverlay(
     fadeOutBottom: Boolean = true,
 ) {
     val animEnabled = rememberAnimationsEnabled()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val x = remember(count) { FloatArray(count) }
     val y = remember(count) { FloatArray(count) }
     val radiusDp = remember(count) { FloatArray(count) }
@@ -119,22 +127,24 @@ fun SnowfallOverlay(
     }
 
     var frameTick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(animEnabled, count) {
+    LaunchedEffect(animEnabled, count, lifecycle) {
         if (!animEnabled) return@LaunchedEffect
-        var lastNs = 0L
-        while (true) {
-            withFrameNanos { now ->
-                if (lastNs != 0L) {
-                    val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    for (i in 0 until count) {
-                        var ny = y[i] + speed[i] * dt
-                        if (ny > 1.04f) ny -= 1.08f
-                        y[i] = ny
-                        phase[i] += dt * 1.35f
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastNs = 0L
+            while (true) {
+                withFrameNanos { now ->
+                    if (lastNs != 0L) {
+                        val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                        for (i in 0 until count) {
+                            var ny = y[i] + speed[i] * dt
+                            if (ny > 1.04f) ny -= 1.08f
+                            y[i] = ny
+                            phase[i] += dt * 1.35f
+                        }
+                        frameTick = now
                     }
-                    frameTick = now
+                    lastNs = now
                 }
-                lastNs = now
             }
         }
     }
@@ -189,6 +199,7 @@ fun SnowfallOverlay(
 @Composable
 fun FestiveGarlandBar(modifier: Modifier = Modifier) {
     val animEnabled = rememberAnimationsEnabled()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val phase = if (animEnabled) {
         val tr = rememberInfiniteTransition(label = "garland")
         tr.animateFloat(
@@ -288,25 +299,53 @@ fun NewYearCelebrationOverlay(
     onOpenWrapped: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    BackHandler(enabled = visible, onBack = onDismiss)
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(NfMotion.Medium)) + scaleIn(tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized), initialScale = 0.94f),
         exit = fadeOut(tween(NfMotion.Fast)) + scaleOut(tween(NfMotion.Fast), targetScale = 0.96f),
     ) {
-        var shownYear by remember(visible, year) { androidx.compose.runtime.mutableIntStateOf(year - 1) }
+        val animEnabled = rememberAnimationsEnabled()
+        val haptics = rememberNfHaptics()
+        val roll = remember(visible, year) { Animatable(if (animEnabled) 0f else 1f) }
+        val glowPulse = remember(visible, year) { Animatable(if (animEnabled) 0f else 0.25f) }
 
-        LaunchedEffect(visible, year) {
-            if (visible) {
-                shownYear = year - 1
-                delay(420)
-                shownYear = year
+        LaunchedEffect(visible, year, animEnabled) {
+            if (!visible) return@LaunchedEffect
+            if (!animEnabled) {
+                roll.snapTo(1f)
+                glowPulse.snapTo(0.25f)
+                return@LaunchedEffect
             }
+            roll.snapTo(0f)
+            glowPulse.snapTo(0f)
+            delay(620)
+            haptics.tick()
+            roll.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 220f))
+            haptics.confirm()
+            glowPulse.animateTo(1f, tween(220))
+            glowPulse.animateTo(0.25f, tween(520))
         }
+
+        val prevStr = remember(year) { (year - 1).toString() }
+        val nextStr = remember(year) { year.toString() }
+        val commonPrefixLen = remember(prevStr, nextStr) {
+            val lim = minOf(prevStr.length, nextStr.length)
+            var idx = 0
+            while (idx < lim && prevStr[idx] == nextStr[idx]) idx++
+            idx
+        }
+        val fixedPrefix = nextStr.substring(0, commonPrefixLen)
+        val oldSuffix = prevStr.substring(commonPrefixLen)
+        val newSuffix = nextStr.substring(commonPrefixLen)
 
         val accent = Nf.Violet
         val accentEnd = Nf.AccentEnd
         val gold = Nf.Amber
+        val neutralText = Nf.Text
+        val yearColor = lerp(neutralText, gold, roll.value.coerceIn(0f, 1f))
         val firstName = profileName?.trim()?.substringBefore(' ')?.takeIf { it.isNotBlank() }
+        val density = LocalDensity.current
 
         Box(
             Modifier
@@ -346,31 +385,78 @@ fun NewYearCelebrationOverlay(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                AnimatedContent(
-                    targetState = shownYear,
-                    transitionSpec = {
-                        (slideInVertically(tween(420, easing = NfMotion.EaseEmphasized)) { it / 2 } + fadeIn(tween(300))) togetherWith
-                            (slideOutVertically(tween(260)) { -it / 2 } + fadeOut(tween(200)))
-                    },
-                    label = "ny-year",
-                ) { yVal ->
-                    Text(
-                        "$yVal",
-                        style = Type.Hero.copy(fontSize = 36.sp),
-                        color = gold,
-                    )
+                val yearStyle = Type.Hero.copy(fontSize = 38.sp, lineHeight = 44.sp, fontFeatureSettings = "tnum")
+                val glowA = gold
+                Box(
+                    Modifier
+                        .drawBehind {
+                            val g = glowPulse.value.coerceIn(0f, 1f)
+                            if (g > 0.01f) {
+                                val r = size.maxDimension * (0.65f + 0.25f * g)
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        0f to glowA.copy(alpha = 0.28f * g),
+                                        0.55f to accent.copy(alpha = 0.10f * g),
+                                        1f to Color.Transparent,
+                                        center = center,
+                                        radius = r,
+                                    ),
+                                    radius = r,
+                                    center = center,
+                                )
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (fixedPrefix.isNotEmpty()) {
+                            Text(fixedPrefix, style = yearStyle, color = yearColor)
+                        }
+                        Box(Modifier.clipToBounds(), contentAlignment = Alignment.Center) {
+                            val rollPx = with(density) { 42.dp.toPx() }
+                            val cam = 12f * density.density
+                            val r = roll.value
+                            if (oldSuffix.isNotEmpty() && r < 0.99f) {
+                                Text(
+                                    oldSuffix,
+                                    style = yearStyle,
+                                    color = yearColor,
+                                    modifier = Modifier.graphicsLayer {
+                                        translationY = -r * rollPx
+                                        rotationX = r * 70f
+                                        alpha = (1f - r * 1.25f).coerceIn(0f, 1f)
+                                        cameraDistance = cam
+                                    },
+                                )
+                            }
+                            if (newSuffix.isNotEmpty()) {
+                                Text(
+                                    newSuffix,
+                                    style = yearStyle,
+                                    color = yearColor,
+                                    modifier = Modifier.graphicsLayer {
+                                        translationY = (1f - r) * rollPx
+                                        rotationX = -(1f - r) * 70f
+                                        alpha = ((r - 0.10f) / 0.90f).coerceIn(0f, 1f)
+                                        cameraDistance = cam
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (firstName != null) "С Новым годом, $firstName!" else "С Новым $year годом!",
                     style = Type.Display.copy(fontSize = 22.sp),
-                    color = Nf.Text,
+                    color = neutralText,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Пусть в новом году будет больше уютных вечеров, любимых историй и тайтлов на 10 из 10.",
+                    "Пусть в\u00A0новом году будет больше уютных вечеров, любимых историй и\u00A0тайтлов на\u00A010\u00A0из\u00A010.",
                     style = Type.Body,
                     color = Nf.TextDim,
                     textAlign = TextAlign.Center,
@@ -391,7 +477,7 @@ fun NewYearCelebrationOverlay(
                     ) {
                         Icon(Icons.Rounded.AcUnit, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Открыть Итоги 2026", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Ink)
+                        Text("Открыть Итоги ${year - 1}", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Ink)
                     }
                 }
 
