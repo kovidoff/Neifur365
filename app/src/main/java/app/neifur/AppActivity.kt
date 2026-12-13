@@ -113,7 +113,7 @@ class AppActivity : ComponentActivity() {
             val newYearMode = remember(winterActive, labs.newYearNightOverride, today) {
                 isNewYearCelebration(labs.newYearNightOverride, today = today, winterActive = winterActive)
             }
-            NeifurTheme(appearance, winterActive = winterActive, newYearMode = newYearMode) {
+            NeifurTheme(appearance, winterActive = winterActive, newYearMode = newYearMode, today = today) {
                 val inkArgb = Nf.Ink.toArgb()
                 SideEffect { window.decorView.setBackgroundColor(inkArgb) }
                 AppRoot()
@@ -195,24 +195,22 @@ private fun AppRoot() {
     val newYearSeenYear by container.newYearSeenYearState.collectAsStateWithLifecycle()
     val winterActive = LocalWinterActive.current
     val newYearMode = app.neifur.seasonal.LocalNewYearMode.current
-    var today by remember { mutableStateOf(LocalDate.now()) }
-    LifecycleResumeEffect(Unit) {
-        today = LocalDate.now()
-        onPauseOrDispose {}
-    }
+    val today = app.neifur.seasonal.LocalTodayDate.current
     val targetYear = remember(today) { celebrationTargetYear(today) }
     var showNewYearModal by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(newYearMode, onboarded, newYearSeenYear) {
-        if (newYearMode && onboarded == true && newYearSeenYear < targetYear) {
+    LaunchedEffect(newYearMode, onboarded, newYearSeenYear, targetYear, labs.newYearNightOverride) {
+        val seenYear = newYearSeenYear
+        if (newYearMode && onboarded == true && seenYear != null && seenYear < targetYear) {
             showNewYearModal = true
-            container.prefs.setNewYearSeenYear(targetYear)
+            if (labs.newYearNightOverride == app.neifur.data.NewYearNightOverride.Auto) {
+                container.prefs.setNewYearSeenYear(targetYear)
+            }
         }
     }
 
     val openWrapped: (Boolean) -> Unit = { demo ->
-        val useDemo = demo || labs.wrappedDemo
-        nav.navigate("wrapped?demo=$useDemo") { launchSingleTop = true }
+        nav.navigate("wrapped?demo=$demo") { launchSingleTop = true }
     }
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
@@ -352,7 +350,7 @@ private fun AppRoot() {
                             section,
                             owner = owner,
                             onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
-                            onOpenSection = { s -> if (s != section) nav.navigate("settings/${s.route}") },
+                            onOpenSection = { s -> if (s != section) nav.navigate("settings/${s.route}") { launchSingleTop = true } },
                             onOpenWrapped = openWrapped,
                             onShowNewYear = {
                                 showNewYearModal = true
@@ -576,7 +574,8 @@ private fun BottomBar(current: String, onSelect: (String) -> Unit) {
                         .clickable(remember { MutableInteractionSource() }, indication = null) {
                             if (!selected) haptics.tick()
                             onSelect(tab.route)
-                        },
+                        }
+                        .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale })

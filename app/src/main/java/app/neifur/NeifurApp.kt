@@ -165,8 +165,9 @@ class Container(app: Application) {
         .stateIn(scope, SharingStarted.Eagerly, true)
     val wrappedDismissedState: StateFlow<Boolean> = prefs.wrappedDismissed
         .stateIn(scope, SharingStarted.Eagerly, false)
-    val newYearSeenYearState: StateFlow<Int> = prefs.newYearSeenYear
-        .stateIn(scope, SharingStarted.Eagerly, 0)
+    val newYearSeenYearState: StateFlow<Int?> = prefs.newYearSeenYear
+        .map<Int, Int?> { it }
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     val downloads = DownloadManager(app, a365, prefs, http, scope, networkKey)
     val channels = ChannelPilot(a365, prefs, account, scope) {

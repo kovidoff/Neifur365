@@ -106,10 +106,10 @@ class CatalogAndStatsTest {
 
     @Test
     fun formatWatchTimeCoversMinutesHoursAndDays() {
-        assertEquals("0 ч" to "пока без серий", formatWatchTime(0))
-        assertEquals("48 мин" to "меньше часа", formatWatchTime(48))
-        assertEquals("15 ч" to "примерно по 24 мин", formatWatchTime(911))
-        assertEquals("48 ч" to "≈ 2,0 дн.", formatWatchTime(48 * 60))
+        assertEquals("0\u00A0ч" to "пока без\u00A0серий", formatWatchTime(0))
+        assertEquals("48\u00A0мин" to "меньше часа", formatWatchTime(48))
+        assertEquals("15\u00A0ч" to "примерно по\u00A024\u00A0мин", formatWatchTime(911))
+        assertEquals("48\u00A0ч" to "≈\u00A02,0\u00A0дн.", formatWatchTime(48 * 60))
     }
 
     @Test

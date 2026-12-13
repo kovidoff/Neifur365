@@ -88,7 +88,7 @@ import app.neifur.stub
 import app.neifur.ui.*
 import kotlinx.coroutines.launch
 
-data class LibraryNotice(val text: String, val onUndo: (() -> Unit)? = null)
+data class LibraryNotice(val text: String, val isError: Boolean = false, val onUndo: (() -> Unit)? = null)
 
 enum class ListQuickFilter(val label: String) {
     All("Все"),
@@ -136,11 +136,11 @@ class LibraryVm(private val c: Container) : ViewModel() {
     fun ensureAiredCounts(force: Boolean = false) = c.lists.ensureAiredCounts(force)
 
     fun bump(t: ListedTitle) = viewModelScope.launch {
-        c.lists.bump(t.entry.seriesId).onFailure { notice = LibraryNotice(it.userMessage()) }
+        c.lists.bump(t.entry.seriesId).onFailure { notice = LibraryNotice(it.userMessage(), isError = true) }
     }
 
     fun change(t: ListedTitle, s: ListStatus?, watched: Int, score: Int?, comment: String? = null) = viewModelScope.launch {
-        c.lists.set(t.entry.seriesId, s, watched, score, comment = comment).onFailure { notice = LibraryNotice(it.userMessage()) }
+        c.lists.set(t.entry.seriesId, s, watched, score, comment = comment).onFailure { notice = LibraryNotice(it.userMessage(), isError = true) }
     }
 
     fun quickRemove(t: ListedTitle) = viewModelScope.launch {
@@ -149,7 +149,7 @@ class LibraryVm(private val c: Container) : ViewModel() {
         val prevScore = t.entry.score
         notice = LibraryNotice("Убрано из списка") { restore(t, prevStatus, prevWatched, prevScore) }
         c.lists.set(t.entry.seriesId, null, 0, null)
-            .onFailure { undoGen++; notice = LibraryNotice(it.userMessage()) }
+            .onFailure { undoGen++; notice = LibraryNotice(it.userMessage(), isError = true) }
     }
 
     fun quickComplete(t: ListedTitle) = viewModelScope.launch {
@@ -159,7 +159,7 @@ class LibraryVm(private val c: Container) : ViewModel() {
         val nextWatched = quickWatchedFor(ListStatus.Completed, prevWatched, t.total, t.aired, t.series?.isMovie == true)
         notice = LibraryNotice("Перенесено в «Просмотрено»") { restore(t, prevStatus, prevWatched, prevScore) }
         c.lists.set(t.entry.seriesId, ListStatus.Completed, nextWatched, prevScore)
-            .onFailure { undoGen++; notice = LibraryNotice(it.userMessage()) }
+            .onFailure { undoGen++; notice = LibraryNotice(it.userMessage(), isError = true) }
     }
 
     private fun restore(t: ListedTitle, prevStatus: ListStatus?, prevWatched: Int, prevScore: Int?) {
@@ -167,7 +167,7 @@ class LibraryVm(private val c: Container) : ViewModel() {
         undoGen++
         viewModelScope.launch {
             c.lists.set(t.entry.seriesId, prevStatus, prevWatched, prevScore, series = t.series, title = t.entry.title, comment = t.entry.comment)
-                .onFailure { notice = LibraryNotice(it.userMessage()) }
+                .onFailure { notice = LibraryNotice(it.userMessage(), isError = true) }
         }
     }
 
@@ -363,6 +363,7 @@ fun LibraryScreen(
 
         NfToast(
             message = vm.notice?.text,
+            isError = vm.notice?.isError == true,
             actionLabel = if (vm.notice?.onUndo != null) "Отменить" else null,
             onAction = vm.notice?.onUndo,
             modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp).padding(bottom = bottomBarContentPadding(6.dp)),
@@ -664,6 +665,7 @@ private fun SwipeableWideRow(
     SwipeToDismissBox(
         state = dismissState,
         modifier = modifier.fillMaxWidth().clip(shape),
+        enableDismissFromStartToEnd = t.status != ListStatus.Completed,
         backgroundContent = {
             val dir = dismissState.dismissDirection
             var lastDir by remember { mutableStateOf(SwipeToDismissBoxValue.StartToEnd) }

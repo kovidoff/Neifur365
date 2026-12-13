@@ -151,11 +151,14 @@ import app.neifur.data.labsSummary
 import app.neifur.downloads.formatBytes
 import app.neifur.nfViewModel
 import app.neifur.seasonal.FestiveGarlandBar
+import app.neifur.seasonal.LocalTodayDate
 import app.neifur.seasonal.LocalWinterActive
 import app.neifur.seasonal.SnowfallOverlay
 import app.neifur.seasonal.WinterEvent
 import app.neifur.seasonal.WinterWordmarkHat
+import app.neifur.seasonal.isInWinterWindow
 import app.neifur.seasonal.winterCountdownText
+import app.neifur.seasonal.wrappedTargetYear
 import app.neifur.ui.*
 import coil3.SingletonImageLoader
 import kotlinx.coroutines.Dispatchers
@@ -413,12 +416,10 @@ fun SettingsScreen(
     val channel by vm.channel.collectAsStateWithLifecycle()
     val appearance by vm.appearance.collectAsStateWithLifecycle()
     var alertsPermitted by remember { mutableStateOf(EpisodeAlerts.permitted(ctx)) }
-    var activeIcon by remember { mutableStateOf(AppIconManager.current(ctx)) }
     var confirmLogout by remember { mutableStateOf(false) }
 
     LifecycleResumeEffect(Unit) {
         alertsPermitted = EpisodeAlerts.permitted(ctx)
-        activeIcon = AppIconManager.current(ctx)
         vm.measureCache(ctx)
         onPauseOrDispose {}
     }
@@ -427,6 +428,7 @@ fun SettingsScreen(
     val signedIn = acc is AccountState.SignedIn
     val (alertsLine, alertsWarn) = alertsSummary(signedIn, alertsOn, alertsPermitted, alertsMyStudio)
     val activeMirror = vm.mirrors?.firstOrNull { it.active }?.host
+        ?: vm.base?.removePrefix("https://")?.substringBefore("/")
     val anyMirrorWorking = vm.mirrors?.any { it.ok }
     val activeChannel = channel.setup?.let { s -> s.channels.firstOrNull { it.id == s.current }?.label }
     val (connLine, connWarn) = connectionSummary(activeMirror, anyMirrorWorking, if (signedIn) activeChannel else null)
@@ -511,8 +513,9 @@ fun SettingsScreen(
                             }
                         }
                         .padding(
-                            top = if (winterActive) 8.dp else 0.dp,
                             start = if (winterActive) 4.dp else 0.dp,
+                            top = if (winterActive) 8.dp else 0.dp,
+                            end = if (winterActive) 4.dp else 0.dp,
                         ),
                 ) {
                     Wordmark()
@@ -872,6 +875,7 @@ fun SettingsSectionScreen(
                         appearance = appearance,
                         activeIcon = activeIcon,
                         winterEnabled = winterEnabled,
+                        winterOverride = labs.winterOverride,
                         onToggleWinter = vm::setWinterEnabled,
                         onUpdate = vm::updateAppearance,
                         onOpenIcons = { onOpenSection(SettingsSection.AppIcon) },
@@ -966,6 +970,7 @@ private fun AppearanceSection(
     appearance: AppearanceSettings,
     activeIcon: AppIcon,
     winterEnabled: Boolean,
+    winterOverride: WinterOverride,
     onToggleWinter: (Boolean) -> Unit,
     onUpdate: ((AppearanceSettings) -> AppearanceSettings) -> Unit,
     onOpenIcons: () -> Unit,
@@ -973,6 +978,9 @@ private fun AppearanceSection(
 ) {
     val haptics = rememberNfHaptics()
     val winterActive = LocalWinterActive.current
+    val today = LocalTodayDate.current
+    val wrappedYear = remember(today) { wrappedTargetYear(today) }
+    val showWinterToggle = WinterEvent.ACTIVE && (isInWinterWindow(today) || winterOverride != WinterOverride.Auto)
     val accents = remember(winterActive, appearance.accent) {
         AccentPreset.entries.filter { preset ->
             val okSystem = preset != AccentPreset.System || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -982,15 +990,19 @@ private fun AppearanceSection(
     }
     Column(Modifier.fillMaxWidth()) {
         // 1. Live miniature app preview reacting immediately to every preference change
-        AppearanceLivePreview(appearance, winterPreview = WinterEvent.ACTIVE && winterEnabled)
+        AppearanceLivePreview(appearance, winterPreview = winterActive)
 
-        if (WinterEvent.ACTIVE) {
+        if (showWinterToggle) {
             Spacer(Modifier.height(12.dp))
             Card {
                 ToggleRow(
                     icon = Icons.Rounded.AcUnit,
                     title = "Новогоднее оформление",
-                    hint = "Лёгкий снег, зимний декор и Итоги года 2026",
+                    hint = if (winterOverride != WinterOverride.Auto) {
+                        "Сейчас зафиксировано в Labs (${winterOverride.title})"
+                    } else {
+                        "Лёгкий снег, зимний декор и\u00A0Итоги\u00A0$wrappedYear"
+                    },
                     checked = winterEnabled,
                 ) { on ->
                     haptics.tick()
@@ -1600,7 +1612,7 @@ private fun HeroStyleTile(style: HomeHeroStyle, selected: Boolean, modifier: Mod
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(style.title, style = Type.Label.copy(fontSize = 12.sp), color = labelColor, maxLines = 1)
+        Text(style.title, style = Type.Label.copy(fontSize = 12.sp), color = labelColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -2319,12 +2331,13 @@ private fun LabsSection(
         }
 
         Spacer(Modifier.height(12.dp))
+        val labsWrappedYear = wrappedTargetYear(LocalTodayDate.current)
         Card {
             SettingTitle("Быстрые проверки", "Запуск сезонных экранов и сброс состояний")
             DebugActionRow(
                 icon = Icons.Rounded.AcUnit,
                 tint = Nf.Violet,
-                title = "Открыть Итоги 2026 (демо)",
+                title = "Открыть Итоги\u00A0$labsWrappedYear (демо)",
                 subtitle = "Показывает все слайды с тестовыми данными",
             ) {
                 haptics.tick()
@@ -2334,7 +2347,7 @@ private fun LabsSection(
             DebugActionRow(
                 icon = Icons.Rounded.Celebration,
                 tint = Nf.Amber,
-                title = "Показать поздравление 31 декабря",
+                title = "Показать новогоднее поздравление",
                 subtitle = "Принудительно открыть новогоднее окно сейчас",
             ) {
                 haptics.confirm()
@@ -2720,13 +2733,15 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onOpenW
     val lists by vm.lists.collectAsStateWithLifecycle()
     val labs by vm.labs.collectAsStateWithLifecycle()
     val winterActive = LocalWinterActive.current
+    val today = LocalTodayDate.current
+    val wrappedYear = remember(today) { wrappedTargetYear(today) }
     val ctx = LocalContext.current
     var signIn by remember { mutableStateOf(false) }
     val padH = rememberScreenLayout().horizontalPadding
     val accent = Nf.Violet
     val accentEnd = Nf.AccentEnd
-    val countdown = remember(winterActive, labs.newYearNightOverride) {
-        if (winterActive) winterCountdownText(override = labs.newYearNightOverride) else null
+    val countdown = remember(winterActive, labs.newYearNightOverride, today) {
+        if (winterActive) winterCountdownText(today = today, override = labs.newYearNightOverride) else null
     }
     // Soft ambient radial glow avoids muddy diagonal color bands regardless of which accent preset is active.
     Box(
@@ -2795,8 +2810,8 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onOpenW
                     }
 
                     // Dedicated subscription status bar (with end date or quick subscribe button).
-                    val badge = remember(s.profile.subscribed, s.profile.subscribedUntil) {
-                        formatSubscriptionBadge(s.profile.subscribed, s.profile.subscribedUntil)
+                    val badge = remember(s.profile.subscribed, s.profile.subscribedUntil, today) {
+                        formatSubscriptionBadge(s.profile.subscribed, s.profile.subscribedUntil, today = today)
                     }
                     if (badge != null) {
                         val tint = if (badge.warning) Nf.Amber else Nf.Mint
@@ -2854,42 +2869,81 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onOpenW
                     }
 
                     if (winterActive && (countdown != null || (lists.loaded && lists.titles.isNotEmpty()))) {
-                        Row(
-                            Modifier.padding(top = 12.dp).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (countdown != null) {
-                                Row(
-                                    Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(Nf.Ink.copy(alpha = 0.55f))
-                                        .border(1.dp, Nf.Line, RoundedCornerShape(13.dp))
-                                        .padding(horizontal = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.Rounded.AcUnit, null, tint = Nf.Violet, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(7.dp))
-                                    Text(countdown, style = Type.Caption, color = Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val hasWrapped = lists.loaded && lists.titles.isNotEmpty()
+                        BoxWithConstraints(Modifier.padding(top = 12.dp).fillMaxWidth()) {
+                            val stackVertical = countdown != null && hasWrapped &&
+                                (maxWidth < 340.dp || countdown.length > 14)
+                            if (stackVertical) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(38.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(Nf.Ink.copy(alpha = 0.55f))
+                                            .border(1.dp, Nf.Line, RoundedCornerShape(13.dp))
+                                            .padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Rounded.AcUnit, null, tint = Nf.Violet, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(countdown, style = Type.Caption, color = Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(38.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(Brush.horizontalGradient(listOf(Nf.Violet, Nf.AccentEnd)))
+                                            .pressable(0.95f, onClick = onOpenWrapped)
+                                            .padding(horizontal = 13.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, null, tint = Nf.Ink, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Итоги\u00A0$wrappedYear", style = Type.Label, color = Nf.Ink, maxLines = 1, softWrap = false)
+                                    }
                                 }
-                            }
-                            if (lists.loaded && lists.titles.isNotEmpty()) {
+                            } else {
                                 Row(
-                                    Modifier
-                                        .then(if (countdown == null) Modifier.fillMaxWidth() else Modifier)
-                                        .height(38.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(Brush.horizontalGradient(listOf(Nf.Violet, Nf.AccentEnd)))
-                                        .pressable(0.95f, onClick = onOpenWrapped)
-                                        .padding(horizontal = 13.dp),
-                                    horizontalArrangement = Arrangement.Center,
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(Icons.Rounded.AutoAwesome, null, tint = Nf.Ink, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Итоги 2026", style = Type.Label, color = Nf.Ink, maxLines = 1)
+                                    if (countdown != null) {
+                                        Row(
+                                            Modifier
+                                                .weight(1f)
+                                                .height(38.dp)
+                                                .clip(RoundedCornerShape(13.dp))
+                                                .background(Nf.Ink.copy(alpha = 0.55f))
+                                                .border(1.dp, Nf.Line, RoundedCornerShape(13.dp))
+                                                .padding(horizontal = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.AcUnit, null, tint = Nf.Violet, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(7.dp))
+                                            Text(countdown, style = Type.Caption, color = Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    if (hasWrapped) {
+                                        Row(
+                                            Modifier
+                                                .then(if (countdown == null) Modifier.fillMaxWidth() else Modifier)
+                                                .height(38.dp)
+                                                .clip(RoundedCornerShape(13.dp))
+                                                .background(Brush.horizontalGradient(listOf(Nf.Violet, Nf.AccentEnd)))
+                                                .pressable(0.95f, onClick = onOpenWrapped)
+                                                .padding(horizontal = 13.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.AutoAwesome, null, tint = Nf.Ink, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Итоги\u00A0$wrappedYear", style = Type.Label, color = Nf.Ink, maxLines = 1, softWrap = false)
+                                        }
+                                    }
                                 }
                             }
                         }

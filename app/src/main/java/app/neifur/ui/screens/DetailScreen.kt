@@ -1160,7 +1160,16 @@ private fun LazyListScope.detailMediaItems(
                             listStatus = ra.id.toLongOrNull()?.let { listedByMal[it]?.status },
                             onLongClick = { onQuickAnime(s, "rel-$id") },
                         )
-                        r.relationText?.let { Text(it, style = Type.Caption, color = accent, maxLines = 1, modifier = Modifier.padding(top = 3.dp)) }
+                        r.relationText?.let {
+                            Text(
+                                it,
+                                style = Type.Caption,
+                                color = accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 3.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1541,7 +1550,9 @@ private fun WatchButton(
                     else -> Spacer(Modifier.size(0.dp))
                 }
             }
-            Spacer(Modifier.width(8.dp))
+            if (loading || isError || active) {
+                Spacer(Modifier.width(8.dp))
+            }
             AnimatedContent(label, label = "wbl", transitionSpec = { (fadeIn(tween(220)) + slideInVertically { it / 2 }) togetherWith (fadeOut(tween(120)) + slideOutVertically { -it / 2 }) }) { l ->
                 Text(l, style = Type.Title, color = if (active) Nf.Ink else Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,7 +63,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -98,6 +101,7 @@ fun SnowfallOverlay(
     count: Int = 24,
     maxAlpha: Float = 0.62f,
     fadeOutBottom: Boolean = true,
+    active: Boolean = true,
 ) {
     val animEnabled = rememberAnimationsEnabled()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -127,8 +131,8 @@ fun SnowfallOverlay(
     }
 
     var frameTick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(animEnabled, count, lifecycle) {
-        if (!animEnabled) return@LaunchedEffect
+    LaunchedEffect(animEnabled, active, count, lifecycle) {
+        if (!animEnabled || !active) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNs = 0L
             while (true) {
@@ -151,6 +155,7 @@ fun SnowfallOverlay(
 
     val snowTint = Color(0xFFEAF4FF)
     Canvas(modifier) {
+        if (!active) return@Canvas
         @Suppress("UNUSED_EXPRESSION")
         frameTick
         val w = size.width
@@ -200,16 +205,21 @@ fun SnowfallOverlay(
 fun FestiveGarlandBar(modifier: Modifier = Modifier) {
     val animEnabled = rememberAnimationsEnabled()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val phase = if (animEnabled) {
-        val tr = rememberInfiniteTransition(label = "garland")
-        tr.animateFloat(
-            initialValue = 0f,
-            targetValue = (2 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
-            label = "garland-phase",
-        ).value
-    } else {
-        0f
+    var phase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(animEnabled, lifecycle) {
+        if (!animEnabled) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastNs = 0L
+            while (true) {
+                withFrameNanos { now ->
+                    if (lastNs != 0L) {
+                        val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                        phase = (phase + dt * (2f * PI.toFloat() / 4.2f)) % (2f * PI.toFloat())
+                    }
+                    lastNs = now
+                }
+            }
+        }
     }
 
     val line = Nf.Line
@@ -449,15 +459,15 @@ fun NewYearCelebrationOverlay(
 
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (firstName != null) "С Новым годом, $firstName!" else "С Новым $year годом!",
-                    style = Type.Display.copy(fontSize = 22.sp),
+                    if (firstName != null) "С\u00A0Новым годом, $firstName!" else "С\u00A0Новым\u00A0$year\u00A0годом!",
+                    style = Type.Display.copy(fontSize = 22.sp, lineBreak = LineBreak.Heading),
                     color = neutralText,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "Пусть в\u00A0новом году будет больше уютных вечеров, любимых историй и\u00A0тайтлов на\u00A010\u00A0из\u00A010.",
-                    style = Type.Body,
+                    style = Type.Body.copy(lineBreak = LineBreak.Paragraph),
                     color = Nf.TextDim,
                     textAlign = TextAlign.Center,
                 )
@@ -477,7 +487,14 @@ fun NewYearCelebrationOverlay(
                     ) {
                         Icon(Icons.Rounded.AcUnit, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Открыть Итоги ${year - 1}", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Ink)
+                        Text(
+                            "Открыть Итоги\u00A0${year - 1}",
+                            style = Type.Title.copy(fontSize = 15.sp),
+                            color = Nf.Ink,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 

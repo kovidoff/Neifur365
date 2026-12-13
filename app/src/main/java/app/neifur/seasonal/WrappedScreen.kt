@@ -111,6 +111,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -178,6 +179,8 @@ fun WrappedScreen(
     val haptics = rememberNfHaptics()
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val today = LocalTodayDate.current
+    val targetYear = remember(today) { wrappedTargetYear(today) }
 
     val account by container.account.state.collectAsStateWithLifecycle()
     val lists by container.lists.state.collectAsStateWithLifecycle()
@@ -187,47 +190,84 @@ fun WrappedScreen(
     val preferredKind by container.preferredKindState.collectAsStateWithLifecycle()
 
     var scopeChoice by remember { mutableStateOf(WrappedScopeChoice.Auto) }
+    var localDemo by remember(demoMode) { mutableStateOf(demoMode) }
     val profile = (account as? AccountState.SignedIn)?.profile
 
     var metaByMalId by remember { mutableStateOf<Map<Long, WrappedTitleMeta>>(emptyMap()) }
-    var metaReady by remember(demoMode) { mutableStateOf(demoMode) }
+    var metaReady by remember(localDemo) { mutableStateOf(localDemo) }
     var prepProgress by remember {
-        mutableStateOf(WrappedLoadProgress(0.16f, "Читаем списки Anime 365…"))
+        mutableStateOf(WrappedLoadProgress(0.16f, "Читаем списки Anime\u00A0365…"))
     }
+    var listsTimedOut by remember { mutableStateOf(false) }
+    var retryTick by remember { mutableIntStateOf(0) }
+    var canSkipMeta by remember { mutableStateOf(false) }
 
-    LaunchedEffect(demoMode, profile?.id, lists.loaded) {
-        if (demoMode || profile == null) {
+    LaunchedEffect(localDemo, profile?.id, lists.loaded, retryTick) {
+        if (localDemo || profile == null) {
             metaReady = true
             return@LaunchedEffect
         }
         if (!lists.loaded) {
-            prepProgress = WrappedLoadProgress(0.20f, "Читаем списки Anime 365…")
+            listsTimedOut = false
+            prepProgress = WrappedLoadProgress(0.20f, "Читаем списки Anime\u00A0365…")
+            if (retryTick > 0) container.lists.refresh() else container.lists.refreshIfStale()
             return@LaunchedEffect
         }
+        listsTimedOut = false
         if (lists.titles.isEmpty()) {
             metaReady = true
             return@LaunchedEffect
         }
-        metaByMalId = loadWrappedMetadata(ctx, container.shikimori, lists.titles) { p ->
+        metaByMalId = loadWrappedMetadata(ctx, container.shikimori, lists.titles, targetYear = targetYear) { p ->
             prepProgress = p
         }
         metaReady = true
     }
 
+    LaunchedEffect(localDemo, profile?.id, lists.loaded, retryTick) {
+        if (!localDemo && profile != null && !lists.loaded) {
+            delay(7000L)
+            if (!lists.loaded) listsTimedOut = true
+        }
+    }
+
+    LaunchedEffect(localDemo, lists.loaded, metaReady) {
+        if (!localDemo && lists.loaded && !metaReady) {
+            canSkipMeta = false
+            delay(4000L)
+            canSkipMeta = true
+        }
+    }
+
     BackHandler(onBack = onClose)
 
     // Atmospheric preparation screen while Anime 365 lists and lightweight Shikimori metadata load (cached on disk).
-    if (!demoMode && profile != null && (!lists.loaded || !metaReady)) {
+    if (!localDemo && profile != null && (!lists.loaded || !metaReady)) {
         PreparingWrappedView(
             progress = prepProgress,
-            targetYear = 2026,
+            targetYear = targetYear,
+            listsTimedOut = listsTimedOut,
+            canSkip = lists.loaded && !metaReady && canSkipMeta,
+            onRetry = {
+                haptics.tick()
+                retryTick++
+            },
+            onSkip = {
+                haptics.tick()
+                metaReady = true
+            },
+            onOpenDemo = {
+                haptics.tick()
+                localDemo = true
+                metaReady = true
+            },
             onClose = onClose,
         )
         return
     }
 
-    val report = remember(demoMode, profile, lists.titles, history, studios, picks, preferredKind, scopeChoice, metaByMalId) {
-        if (demoMode || profile == null || lists.titles.isEmpty()) {
+    val report = remember(localDemo, profile, lists.titles, history, studios, picks, preferredKind, targetYear, scopeChoice, metaByMalId) {
+        if (localDemo || profile == null || lists.titles.isEmpty()) {
             demoWrappedReport(profile?.name ?: "Зритель", profile?.avatarUrl)
         } else {
             computeWrappedReport(
@@ -238,10 +278,23 @@ fun WrappedScreen(
                 favouriteStudios = studios,
                 picks = picks,
                 preferredKind = preferredKind,
+                targetYear = targetYear,
                 scopeChoice = scopeChoice,
                 metaByMalId = metaByMalId,
             )
         }
+    }
+
+    if (!localDemo && profile != null && lists.loaded && !report.hasActivity) {
+        EmptyWrappedView(
+            targetYear = targetYear,
+            onOpenDemo = {
+                haptics.confirm()
+                localDemo = true
+            },
+            onClose = onClose,
+        )
+        return
     }
 
     val topPosterUrl = report.topTitles.firstOrNull()?.posterUrl
@@ -495,7 +548,7 @@ fun WrappedScreen(
                             paused = false
                         }
                         val elapsed = lastUpTime - downTime
-                        if (!moved && !wasConsumed && elapsed < 280L && !isInteractiveSlide && !pager.isScrollInProgress) {
+                        if (!moved && !wasConsumed && elapsed < 280L && !pager.isScrollInProgress) {
                             when {
                                 downX < size.width * 0.20f && pager.currentPage > 0 -> {
                                     haptics.tick()
@@ -813,7 +866,14 @@ private fun SlideOverline(text: String, accent: Color = Nf.Violet) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(Icons.Rounded.AcUnit, null, tint = accent, modifier = Modifier.size(13.dp))
-        Text(text, style = Type.Overline, color = accent)
+        Text(
+            text,
+            style = Type.Overline,
+            color = accent,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -826,16 +886,19 @@ private fun IntroSlide(
     val accent = Nf.Violet
     val accentEnd = Nf.AccentEnd
     val heading = if (report.scope == WrappedScope.Year2026) {
-        "Твой ${report.targetYear} в Anime 365"
+        "Твой\u00A0${report.targetYear} в\u00A0Anime\u00A0365"
     } else {
-        "Твои итоги в Anime 365"
+        "Твои итоги в\u00A0Anime\u00A0365"
     }
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         WrappedReveal(active, 0) {
-            SlideOverline(if (report.scope == WrappedScope.Year2026) "ИТОГИ ${report.targetYear} · ANIME 365" else "ИТОГИ ПРОФИЛЯ · ANIME 365")
+            SlideOverline(
+                if (report.scope == WrappedScope.Year2026) "ИТОГИ\u00A0${report.targetYear} · ANIME\u00A0365"
+                else "ИТОГИ ПРОФИЛЯ · ANIME\u00A0365"
+            )
         }
         Spacer(Modifier.height(22.dp))
         WrappedReveal(active, 80) {
@@ -889,14 +952,14 @@ private fun IntroSlide(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     heading,
-                    style = Type.Hero.copy(fontSize = 30.sp, lineHeight = 36.sp),
+                    style = Type.Hero.copy(fontSize = 30.sp, lineHeight = 36.sp, lineBreak = LineBreak.Heading),
                     color = Nf.Text,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Собрали всё, что ты смотрел, оценивал и доводил до финальных титров по истории Anime 365 и Neifur.",
-                    style = Type.Body,
+                    "Собрали всё, что ты смотрел, оценивал и\u00A0доводил до\u00A0финальных титров по\u00A0истории Anime\u00A0365 и\u00A0Neifur.",
+                    style = Type.Body.copy(lineBreak = LineBreak.Paragraph),
                     color = Nf.TextDim,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 10.dp),
@@ -916,14 +979,14 @@ private fun IntroSlide(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     val is2026 = report.scope == WrappedScope.Year2026
-                    ScopePill("${report.targetYear} год", is2026) { onSelectScope(WrappedScopeChoice.Year2026) }
-                    ScopePill("Всё время", !is2026) { onSelectScope(WrappedScopeChoice.AllTime) }
+                    ScopePill("${report.targetYear}\u00A0год", is2026) { onSelectScope(WrappedScopeChoice.Year2026) }
+                    ScopePill("Всё\u00A0время", !is2026) { onSelectScope(WrappedScopeChoice.AllTime) }
                 }
             }
         }
 
         Spacer(Modifier.height(24.dp))
-        Text("Свайпай или нажимай по краям", style = Type.Caption, color = Nf.TextMute)
+        Text("Свайпай или нажимай по\u00A0краям", style = Type.Caption, color = Nf.TextMute)
     }
 }
 
@@ -936,6 +999,8 @@ private fun ScopePill(label: String, selected: Boolean, onClick: () -> Unit) {
         label,
         style = Type.Label.copy(fontSize = 12.5.sp),
         color = fg,
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier
             .clip(CircleShape)
             .background(bg)
@@ -959,9 +1024,9 @@ private fun ScaleSlide(report: WrappedReport, active: Boolean) {
     val animCompleted = (report.completedCount * factor).roundToInt()
     val (watchValue, watchSub) = formatWatchTime(animMin)
     val epSubLabel = if (report.scope == WrappedScope.Year2026) {
-        "${pluralRu(animEp, "серия", "серии", "серий")} в ${report.targetYear} году"
+        "${pluralRu(animEp, "серия", "серии", "серий")} в\u00A0${report.targetYear}\u00A0году"
     } else {
-        "${pluralRu(animEp, "серия", "серии", "серий")} в коллекции"
+        "${pluralRu(animEp, "серия", "серии", "серий")} в\u00A0коллекции"
     }
 
     Column(
@@ -982,10 +1047,10 @@ private fun ScaleSlide(report: WrappedReport, active: Boolean) {
                 )
                 Text(epSubLabel, style = Type.Title, color = accent)
                 Spacer(Modifier.height(10.dp))
-                Text(report.scaleHeadline, style = Type.Label, color = Nf.Text, textAlign = TextAlign.Center)
+                Text(report.scaleHeadline, style = Type.Label.copy(lineBreak = LineBreak.Heading), color = Nf.Text, textAlign = TextAlign.Center)
                 Text(
                     report.scaleComparison,
-                    style = Type.Caption,
+                    style = Type.Caption.copy(lineBreak = LineBreak.Paragraph),
                     color = Nf.TextDim,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 4.dp),
@@ -1003,7 +1068,7 @@ private fun ScaleSlide(report: WrappedReport, active: Boolean) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     KpiCard("ВРЕМЯ", watchValue, effectiveWatchSub, accent, Modifier.weight(1f).fillMaxHeight())
-                    KpiCard("ТАЙТЛОВ", "$animTitles", "до конца: $animCompleted", Nf.Mint, Modifier.weight(1f).fillMaxHeight())
+                    KpiCard("ТАЙТЛОВ", "$animTitles", "до\u00A0конца:\u00A0$animCompleted", Nf.Mint, Modifier.weight(1f).fillMaxHeight())
                 }
                 val fb = report.formatBreakdown
                 val totalFmt = (fb.tvCount + fb.movieCount + fb.otherCount).coerceAtLeast(1)
@@ -1058,6 +1123,7 @@ private fun ScaleSlide(report: WrappedReport, active: Boolean) {
                         rec,
                         style = Type.Caption,
                         color = Nf.Amber,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(Nf.Amber.copy(alpha = 0.12f))
@@ -1089,7 +1155,7 @@ private fun QuizSlide(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     quiz.question,
-                    style = Type.Display.copy(fontSize = 23.sp),
+                    style = Type.Display.copy(fontSize = 23.sp, lineBreak = LineBreak.Heading),
                     color = Nf.Text,
                     textAlign = TextAlign.Center,
                 )
@@ -1159,8 +1225,11 @@ private fun QuizSlide(
                         Column(Modifier.weight(1f)) {
                             Text(option.title, style = Type.Title.copy(fontSize = 14.5.sp), color = Nf.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val meta = buildList {
-                                option.score?.let { add("★ $it/10") }
-                                if (option.watched > 0) add("${option.watched} эп.")
+                                option.score?.let { add("★\u00A0$it/10") }
+                                if (quiz.question.contains("часов") && option.minutesTotal > 0) {
+                                    add("≈\u00A0${formatWatchTime(option.minutesTotal).first}")
+                                }
+                                if (option.watched > 0) add("${option.watched}\u00A0эп.")
                                 if (option.year > 0) add("${option.year}")
                             }.joinToString(" · ")
                             if (meta.isNotEmpty() && answered) {
@@ -1211,7 +1280,12 @@ private fun QuizSlide(
                     }
                 }
             } else {
-                Text("Нажми на карточку выше, чтобы проверить догадку", style = Type.Caption, color = Nf.TextMute)
+                Text(
+                    "Нажми на\u00A0карточку выше, чтобы проверить догадку",
+                    style = Type.Caption,
+                    color = Nf.TextMute,
+                    textAlign = TextAlign.Center,
+                )
             }
         }
     }
@@ -1236,7 +1310,12 @@ private fun TopTitlesSlide(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        WrappedReveal(active, 0) { SlideOverline("ПЬЕДЕСТАЛ ГОДА", posterAccent) }
+        WrappedReveal(active, 0) {
+            SlideOverline(
+                if (report.scope == WrappedScope.Year2026) "ПЬЕДЕСТАЛ ГОДА" else "ПЬЕДЕСТАЛ КОЛЛЕКЦИИ",
+                posterAccent,
+            )
+        }
         Spacer(Modifier.height(14.dp))
         WrappedReveal(active, 90) {
             Box(
@@ -1307,7 +1386,7 @@ private fun TopTitlesSlide(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     main.title,
-                    style = Type.Display.copy(fontSize = 19.sp),
+                    style = Type.Display.copy(fontSize = 19.sp, lineBreak = LineBreak.Heading),
                     color = Nf.Text,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
@@ -1362,8 +1441,8 @@ private fun TopTitlesSlide(
                         )
                         Spacer(Modifier.width(8.dp))
                         item.score?.let { sc ->
-                            Text("★ $sc", style = Type.Caption, color = Nf.Amber)
-                        } ?: Text("${item.watched} эп.", style = Type.Caption, color = Nf.TextMute)
+                            Text("★\u00A0$sc", style = Type.Caption, color = Nf.Amber, maxLines = 1, softWrap = false)
+                        } ?: Text("${item.watched}\u00A0эп.", style = Type.Caption, color = Nf.TextMute, maxLines = 1, softWrap = false)
                         if (!report.isDemo) {
                             Spacer(Modifier.width(4.dp))
                             Icon(Icons.Rounded.ChevronRight, null, tint = Nf.TextMute, modifier = Modifier.size(16.dp))
@@ -1397,9 +1476,9 @@ private fun TasteAndWorldSlide(report: WrappedReport, active: Boolean) {
             ) {
                 Text(report.archetype.badge, style = Type.Overline, color = Nf.Violet)
                 Spacer(Modifier.height(6.dp))
-                Text(report.archetype.title, style = Type.Display.copy(fontSize = 21.sp), color = Nf.Text, textAlign = TextAlign.Center)
+                Text(report.archetype.title, style = Type.Display.copy(fontSize = 21.sp, lineBreak = LineBreak.Heading), color = Nf.Text, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(4.dp))
-                Text(report.archetype.tagline, style = Type.Caption, color = Nf.TextDim, textAlign = TextAlign.Center)
+                Text(report.archetype.tagline, style = Type.Caption.copy(lineBreak = LineBreak.Paragraph), color = Nf.TextDim, textAlign = TextAlign.Center)
             }
         }
 
@@ -1468,7 +1547,13 @@ private fun TasteAndWorldSlide(report: WrappedReport, active: Boolean) {
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("ГЛАВНАЯ ВСЕЛЕННАЯ ГОДА", style = Type.Overline.copy(fontSize = 9.5.sp), color = Nf.Violet)
+                                Text(
+                                    if (report.scope == WrappedScope.Year2026) "ГЛАВНАЯ ВСЕЛЕННАЯ ГОДА" else "ГЛАВНАЯ ВСЕЛЕННАЯ",
+                                    style = Type.Overline.copy(fontSize = 9.5.sp),
+                                    color = Nf.Violet,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 Text(fr.name, style = Type.Label, color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(fr.caption, style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 2.dp))
                             }
@@ -1591,9 +1676,11 @@ private fun OpinionHighlightCard(item: WrappedOpinion, tint: Color) {
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "★ ${item.userScore} · мир $wFmt",
+                    "★\u00A0${item.userScore} · мир\u00A0$wFmt",
                     style = Type.Caption.copy(fontSize = 10.5.sp),
                     color = tint,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(tint.copy(alpha = 0.14f))
@@ -1854,11 +1941,13 @@ private fun RhythmAndMonthlySlide(report: WrappedReport, active: Boolean) {
                         .padding(16.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(headerPrefix, style = Type.Overline, color = Nf.Mint, modifier = Modifier.weight(1f))
+                        Text(headerPrefix, style = Type.Overline, color = Nf.Mint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text(
-                            "$selValue ${pluralRu(selValue, "тайтл", "тайтла", "тайтлов")}",
+                            "$selValue\u00A0${pluralRu(selValue, "тайтл", "тайтла", "тайтлов")}",
                             style = Type.Caption,
                             color = Nf.TextDim,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     Text(report.monthlyCaption, style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 3.dp, bottom = 10.dp))
@@ -2042,7 +2131,7 @@ private fun LoyaltyAnd2027Slide(
                         .border(1.dp, Nf.Violet.copy(alpha = 0.34f), RoundedCornerShape(24.dp))
                         .padding(16.dp),
                 ) {
-                    Text("С ЧЕГО НАЧАТЬ $nextYear ГОД?", style = Type.Overline, color = Nf.Amber)
+                    Text("С\u00A0ЧЕГО НАЧАТЬ $nextYear\u00A0ГОД?", style = Type.Overline, color = Nf.Amber)
                     Spacer(Modifier.height(10.dp))
                     AnimatedContent(
                         targetState = picked,
@@ -2095,7 +2184,7 @@ private fun LoyaltyAnd2027Slide(
                             ) {
                                 Icon(Icons.Rounded.Shuffle, null, tint = Nf.TextDim, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Другой", style = Type.Label, color = Nf.Text)
+                                Text("Другой", style = Type.Label, color = Nf.Text, maxLines = 1, softWrap = false)
                             }
                         }
                         if (!report.isDemo) {
@@ -2112,7 +2201,7 @@ private fun LoyaltyAnd2027Slide(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("Открыть", style = Type.Label, color = Nf.Ink)
+                                Text("Открыть", style = Type.Label, color = Nf.Ink, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -2163,13 +2252,15 @@ private fun ShareCardSlide(
                     color = if (sel) Nf.Ink else Nf.TextDim,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
                         .clip(CircleShape)
                         .background(if (sel) chipCol else Nf.Surface)
                         .border(1.dp, if (sel) chipCol else Nf.Line, CircleShape)
                         .pressable(0.95f) { haptics.tick(); onSelectTheme(t) }
-                        .padding(vertical = 7.dp),
+                        .padding(horizontal = 4.dp, vertical = 7.dp),
                 )
             }
         }
@@ -2180,9 +2271,11 @@ private fun ShareCardSlide(
             WrappedCardFormat.entries.forEach { f ->
                 val sel = f == format
                 Text(
-                    f.label,
+                    f.label.replace(' ', '\u00A0'),
                     style = Type.Caption,
                     color = if (sel) Nf.Text else Nf.TextMute,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(if (sel) Nf.SurfaceHi else Nf.Ink.copy(alpha = 0.5f))
@@ -2253,6 +2346,7 @@ private fun ShareCardSlide(
             }
             if (format == WrappedCardFormat.Story9x16) {
                 val highlight = report.worldComparison?.hiddenGem?.caption
+                    ?: report.topAnimationStudio?.let { "${it.name} · ${it.caption}" }
                     ?: report.worldComparison?.unpopularDrop?.caption
                     ?: report.eraStats?.eraCaption
                     ?: report.scaleComparison
@@ -2271,12 +2365,12 @@ private fun ShareCardSlide(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 Modifier
-                    .weight(1.3f)
+                    .weight(1.12f)
                     .height(50.dp)
                     .clip(CircleShape)
                     .background(Brush.horizontalGradient(listOf(cardAccent, cardAccentEnd)))
                     .pressable(0.96f, enabled = !sharing && !saving, onClick = onShare)
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 10.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2284,8 +2378,15 @@ private fun ShareCardSlide(
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Nf.Ink, strokeWidth = 2.2.dp)
                 } else {
                     Icon(Icons.Rounded.Share, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(7.dp))
-                    Text("Поделиться", style = Type.Label, color = Nf.Ink, maxLines = 1)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Поделиться",
+                        style = Type.Label,
+                        color = Nf.Ink,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
@@ -2298,7 +2399,7 @@ private fun ShareCardSlide(
                         .background(Nf.Surface)
                         .border(1.dp, Nf.Line, CircleShape)
                         .pressable(0.96f, enabled = !sharing && !saving, onClick = onSaveGallery)
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 10.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2307,7 +2408,14 @@ private fun ShareCardSlide(
                     } else {
                         Icon(Icons.Rounded.SaveAlt, null, tint = Nf.Text, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("В галерею", style = Type.Label, color = Nf.Text, maxLines = 1)
+                        Text(
+                            "В\u00A0галерею",
+                            style = Type.Label,
+                            color = Nf.Text,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -2373,6 +2481,11 @@ private fun MiniCardKpi(value: String, label: String, modifier: Modifier = Modif
 private fun PreparingWrappedView(
     progress: WrappedLoadProgress,
     targetYear: Int,
+    listsTimedOut: Boolean,
+    canSkip: Boolean,
+    onRetry: () -> Unit,
+    onSkip: () -> Unit,
+    onOpenDemo: () -> Unit,
     onClose: () -> Unit,
 ) {
     val accent = Nf.Violet
@@ -2471,48 +2584,180 @@ private fun PreparingWrappedView(
 
             Spacer(Modifier.height(22.dp))
             Text(
-                "Готовим твои итоги $targetYear",
-                style = Type.Display.copy(fontSize = 23.sp),
+                if (listsTimedOut) "Не\u00A0удалось загрузить списки" else "Готовим твои итоги\u00A0$targetYear",
+                style = Type.Display.copy(fontSize = 23.sp, lineBreak = LineBreak.Heading),
                 color = Nf.Text,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(10.dp))
             AnimatedContent(
-                targetState = progress.stage,
+                targetState = if (listsTimedOut) "Проверь интернет или\u00A0зеркало Anime\u00A0365" else progress.stage,
                 transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
                 label = "prep-stage",
             ) { st ->
                 Text(
                     st,
-                    style = Type.Body,
+                    style = Type.Body.copy(lineBreak = LineBreak.Paragraph),
                     color = Nf.TextDim,
                     textAlign = TextAlign.Center,
                 )
             }
 
+            if (listsTimedOut) {
+                Spacer(Modifier.height(22.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .background(Brush.horizontalGradient(listOf(accent, accentEnd)))
+                        .pressable(0.96f, onClick = onRetry)
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Повторить", style = Type.Label, color = Nf.Ink, maxLines = 1)
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(CircleShape)
+                        .background(Nf.Surface)
+                        .border(1.dp, Nf.Line, CircleShape)
+                        .pressable(0.96f, onClick = onOpenDemo),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Посмотреть демо", style = Type.Label, color = Nf.Text, maxLines = 1)
+                }
+            } else {
+                Spacer(Modifier.height(22.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(Nf.Surface),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(smoothFrac)
+                            .clip(CircleShape)
+                            .background(Brush.horizontalGradient(listOf(accent, accentEnd))),
+                    )
+                }
+                if (progress.total > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Обработано ${progress.checked}\u00A0из\u00A0${progress.total}",
+                        style = Type.Caption,
+                        color = Nf.TextMute,
+                    )
+                }
+                AnimatedVisibility(visible = canSkip, enter = fadeIn(tween(220)), exit = fadeOut(tween(150))) {
+                    Box(
+                        Modifier
+                            .padding(top = 18.dp)
+                            .clip(CircleShape)
+                            .background(Nf.Surface.copy(alpha = 0.85f))
+                            .border(1.dp, Nf.Line, CircleShape)
+                            .pressable(0.95f, onClick = onSkip)
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                    ) {
+                        Text("Пропустить и\u00A0открыть сразу", style = Type.Caption, color = Nf.TextDim, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyWrappedView(
+    targetYear: Int,
+    onOpenDemo: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val accent = Nf.Violet
+    val accentEnd = Nf.AccentEnd
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Nf.Ink)
+            .drawBehind {
+                val cA = Offset(size.width * 0.25f, size.height * 0.30f)
+                val rA = size.maxDimension * 0.65f
+                drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.22f), Color.Transparent), cA, rA), radius = rA, center = cA)
+            },
+    ) {
+        SnowfallOverlay(modifier = Modifier.fillMaxSize(), count = 14, maxAlpha = 0.26f, fadeOutBottom = true)
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(18.dp)
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(Nf.Surface.copy(alpha = 0.85f))
+                .border(1.dp, Nf.Line, CircleShape)
+                .pressable(0.9f, onClick = onClose),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Close, "Закрыть", tint = Nf.Text, modifier = Modifier.size(18.dp))
+        }
+        Column(
+            Modifier
+                .align(Alignment.Center)
+                .widthIn(max = 360.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            SlideOverline("ИТОГИ\u00A0$targetYear · ANIME\u00A0365")
+            Spacer(Modifier.height(20.dp))
+            Text(
+                "Твоя история только начинается",
+                style = Type.Display.copy(fontSize = 24.sp, lineBreak = LineBreak.Heading),
+                color = Nf.Text,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "В\u00A0твоих списках пока нет просмотренных серий — начни первый тайтл, и\u00A0здесь появятся персональные итоги.",
+                style = Type.Body.copy(lineBreak = LineBreak.Paragraph),
+                color = Nf.TextDim,
+                textAlign = TextAlign.Center,
+            )
             Spacer(Modifier.height(22.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clip(CircleShape)
+                    .background(Brush.horizontalGradient(listOf(accent, accentEnd)))
+                    .pressable(0.96f, onClick = onOpenDemo)
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Посмотреть демо", style = Type.Label, color = Nf.Ink, maxLines = 1)
+            }
+            Spacer(Modifier.height(10.dp))
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
+                    .height(44.dp)
                     .clip(CircleShape)
-                    .background(Nf.Surface),
+                    .background(Nf.Surface)
+                    .border(1.dp, Nf.Line, CircleShape)
+                    .pressable(0.96f, onClick = onClose),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(smoothFrac)
-                        .clip(CircleShape)
-                        .background(Brush.horizontalGradient(listOf(accent, accentEnd))),
-                )
-            }
-            if (progress.total > 0) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Обработано ${progress.checked} из ${progress.total}",
-                    style = Type.Caption,
-                    color = Nf.TextMute,
-                )
+                Text("Закрыть", style = Type.Label, color = Nf.TextDim, maxLines = 1)
             }
         }
     }

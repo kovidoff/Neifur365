@@ -745,6 +745,8 @@ fun PlayerScreen(
 
         // ---- next episode card (lifts above controls just like SkipButton) ----
         val nextBottom by animateDpAsState(if (showControls) 118.dp else 26.dp, spring(dampingRatio = 0.8f, stiffness = 300f), label = "nextY")
+        var lastNextLabel by remember { mutableStateOf("") }
+        episodes.getOrNull(index + 1)?.label?.let { lastNextLabel = it }
         AnimatedVisibility(
             player.ended && hasNext && failure == null && !locked && !autoNextCancelled && !autoNextBlocked && panel == null,
             Modifier.align(Alignment.BottomEnd).displayCutoutPadding().padding(end = 26.dp, bottom = nextBottom),
@@ -763,7 +765,7 @@ fun PlayerScreen(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text("Следующая серия", style = Type.Caption, color = Color(0xB3FFFFFF))
-                        Text(episodes[index + 1].label, style = Type.Title, color = Color.White)
+                        Text(lastNextLabel, style = Type.Title, color = Color.White)
                     }
                 }
                 Box(Modifier.size(36.dp).clip(CircleShape).pressable(0.85f) { autoNextCancelled = true }, contentAlignment = Alignment.Center) {

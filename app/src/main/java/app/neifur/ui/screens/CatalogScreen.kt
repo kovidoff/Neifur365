@@ -415,12 +415,16 @@ private fun genrePillLabel(ids: Set<Int>): String = when {
 
 private val kinds = listOf(null to "Любой тип", "tv" to "TV сериал", "movie" to "Фильм", "ova" to "OVA", "ona" to "ONA", "special" to "Спешл")
 private val statuses = listOf(false to "Любой статус", true to "Онгоинг")
-private val seasons: List<Pair<String?, String>> = buildList {
+
+internal fun catalogSeasonOptions(today: java.time.LocalDate = java.time.LocalDate.now()): List<Pair<String?, String>> = buildList {
     add(null to "Любой сезон")
-    val now = java.time.LocalDate.now()
-    val curYear = now.year
-    val curMonth = now.monthValue
+    val curYear = today.year
+    val curMonth = today.monthValue
     val seasonNames = listOf("Зима", "Весна", "Лето", "Осень")
+    if (curMonth == 12) {
+        val nextWinter = "Зима ${curYear + 1}"
+        add(nextWinter to nextWinter)
+    }
     val maxIdx = when {
         curMonth >= 10 -> 3
         curMonth >= 7 -> 2
@@ -435,9 +439,11 @@ private val seasons: List<Pair<String?, String>> = buildList {
         }
     }
 }
-private val years: List<Pair<Int?, String>> = listOf<Pair<Int?, String>>(null to "Любой год") +
-    // Next year too: announcements are listed under it well before it starts.
-    (java.time.LocalDate.now().year + 1 downTo 1980).map { it to it.toString() }
+
+private fun catalogYearOptions(today: java.time.LocalDate = java.time.LocalDate.now()): List<Pair<Int?, String>> =
+    listOf<Pair<Int?, String>>(null to "Любой год") +
+        // Next year too: announcements are listed under it well before it starts.
+        (today.year + 1 downTo 1980).map { it to it.toString() }
 
 @Composable
 fun CatalogScreen(
@@ -448,6 +454,9 @@ fun CatalogScreen(
     onSchedule: () -> Unit = {},
 ) {
     val vm = nfViewModel { CatalogVm(it) }
+    val today = app.neifur.seasonal.LocalTodayDate.current
+    val seasons = remember(today.year, today.monthValue) { catalogSeasonOptions(today) }
+    val years = remember(today.year) { catalogYearOptions(today) }
     val lists by vm.lists.collectAsStateWithLifecycle()
     val recentSearches by vm.recentSearches.collectAsStateWithLifecycle()
     val marks = remember(lists.titles) { lists.titles.mapValues { it.value.status } }
@@ -1105,13 +1114,13 @@ private fun RandomAnimeSheet(
                         Text(
                             "Открыть",
                             style = Type.Title.copy(fontSize = 14.5.sp),
-                            color = if (pick != null) Color(0xFF14102A) else Nf.TextMute,
+                            color = if (pick != null) Nf.Ink else Nf.TextMute,
                         )
                         Spacer(Modifier.width(6.dp))
                         Icon(
                             Icons.AutoMirrored.Rounded.ArrowForward,
                             null,
-                            tint = if (pick != null) Color(0xFF14102A) else Nf.TextMute,
+                            tint = if (pick != null) Nf.Ink else Nf.TextMute,
                             modifier = Modifier.size(18.dp),
                         )
                     }

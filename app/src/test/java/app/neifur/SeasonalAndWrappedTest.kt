@@ -26,9 +26,13 @@ import app.neifur.seasonal.isNewYearCelebration
 import app.neifur.seasonal.isWinterUiActive
 import app.neifur.seasonal.minutesPerEpisode
 import app.neifur.seasonal.parseYearMonth
+import app.neifur.seasonal.selectWrappedMetaCandidates
 import app.neifur.seasonal.winterCountdownText
+import app.neifur.seasonal.wrappedTargetYear
 import app.neifur.ui.AccentPreset
+import app.neifur.ui.screens.catalogSeasonOptions
 import app.neifur.ui.screens.filterWinterSeasonRow
+import app.neifur.ui.screens.homeNewReleasesYear
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -44,7 +48,6 @@ class SeasonalAndWrappedTest {
         val custom = LabsSettings(
             winterOverride = WinterOverride.ForceOn,
             newYearNightOverride = NewYearNightOverride.ForceOn,
-            wrappedDemo = true,
         )
         assertEquals(custom, decodeLabs(encodeLabs(custom)))
         assertEquals(LabsSettings(), decodeLabs(null))
@@ -53,8 +56,7 @@ class SeasonalAndWrappedTest {
         assertEquals("по умолчанию", labsSummary(LabsSettings()))
         val sum = labsSummary(custom)
         assertTrue(sum.contains("Всегда вкл"))
-        assertTrue(sum.contains("31 дек / 1 янв"))
-        assertTrue(sum.contains("демо"))
+        assertTrue(sum.contains("1–3 января"))
     }
 
     @Test
@@ -590,7 +592,7 @@ class SeasonalAndWrappedTest {
         // 19*2 + 16*25 + 6*24(fallback) + 10*24 = 38 + 400 + 144 + 240 = 822 min
         assertEquals(822, report.estimatedMinutes)
         assertEquals(3, report.exactDurationCount)
-        assertEquals("по длительности серий", report.watchSubtitle)
+        assertEquals("по\u00A0длительности серий", report.watchSubtitle)
 
         // Watch-time quiz winner is Re:Zero 3 (400 min), NOT Re:Zero Break Time 4 (38 min)!
         assertEquals(2L, report.quiz?.winnerId)
@@ -602,5 +604,102 @@ class SeasonalAndWrappedTest {
         assertEquals("Re:Zero 3", report.topFranchise?.name)
         assertEquals(2, report.topFranchise?.partsCount)
         assertEquals(19 + 16, report.topFranchise?.episodesCount)
+    }
+
+    @Test
+    fun v181YearTransitionCatalogMetaPrioritizationAndEmptyWrappedWork() {
+        // 1. wrappedTargetYear & homeNewReleasesYear across Dec 2026 -> Q1/Q2 2027
+        assertEquals(2026, wrappedTargetYear(LocalDate.of(2026, 12, 13)))
+        assertEquals(2026, wrappedTargetYear(LocalDate.of(2027, 1, 1)))
+        assertEquals(2026, wrappedTargetYear(LocalDate.of(2027, 1, 15)))
+
+        assertEquals(2026, homeNewReleasesYear(LocalDate.of(2026, 12, 31)))
+        assertEquals(2026, homeNewReleasesYear(LocalDate.of(2027, 1, 1)))
+        assertEquals(2026, homeNewReleasesYear(LocalDate.of(2027, 3, 31)))
+        assertEquals(2027, homeNewReleasesYear(LocalDate.of(2027, 4, 1)))
+
+        // 2. Catalog season options include upcoming "Зима 2027" in Dec 2026
+        val decSeasons = catalogSeasonOptions(LocalDate.of(2026, 12, 13))
+        assertEquals(null, decSeasons[0].first)
+        assertEquals("Зима 2027", decSeasons[1].first)
+        assertEquals("Осень 2026", decSeasons[2].first)
+
+        // 3. WrappedMetaLoader candidate prioritization: 2026 12-ep title beats old 500-ep backlog when capped
+        val oldBacklog = ListedTitle(
+            entry = ListEntry(1, "Старый длинный", watched = 500, total = 500, score = null, status = ListStatus.Completed, endedAt = "2022-05-01"),
+            series = Series(1, myAnimeListId = 1001L, titles = Titles(ru = "Старый длинный"), numberOfEpisodes = 500),
+        )
+        val fresh2026 = ListedTitle(
+            entry = ListEntry(2, "Свежий 2026", watched = 12, total = 12, score = null, status = ListStatus.Completed, endedAt = "2026-11-15"),
+            series = Series(2, myAnimeListId = 2002L, titles = Titles(ru = "Свежий 2026"), numberOfEpisodes = 12),
+        )
+        val picked = selectWrappedMetaCandidates(
+            titles = listOf(oldBacklog, fresh2026),
+            cached = emptyMap(),
+            now = 1_000_000_000L,
+            targetYear = 2026,
+            maxCount = 1,
+        )
+        assertEquals(listOf(2002L), picked)
+
+        // Missing-metadata cache entry expires after 24h while valid payload stays cached for 30 days
+        val baseNow = 100_000_000_000L
+        val twoDaysLater = baseNow + 2L * 86_400_000L
+        val cache = mapOf(
+            1001L to WrappedTitleMeta(malId = 1001L, durationMin = 24, cachedAt = baseNow),
+            2002L to WrappedTitleMeta(malId = 2002L, durationMin = null, studios = emptyList(), origin = null, franchise = null, cachedAt = baseNow),
+        )
+        val expiredOnly = selectWrappedMetaCandidates(
+            titles = listOf(oldBacklog, fresh2026),
+            cached = cache,
+            now = twoDaysLater,
+            targetYear = 2026,
+            maxCount = 10,
+        )
+        assertEquals(listOf(2002L), expiredOnly)
+
+        // 4. Planned-only profile (0 watched) must produce hasActivity = false and empty podium/quiz
+        val plannedOnly = mapOf(
+            10L to titled(10, "План 1", watched = 0, score = null, status = ListStatus.Planned, updatedAt = "2026-12-01"),
+            11L to titled(11, "План 2", watched = 0, score = null, status = ListStatus.Planned, updatedAt = "2026-12-02"),
+        )
+        val emptyReport = computeWrappedReport(
+            profileName = "Planner",
+            avatarUrl = null,
+            lists = ListsState(loaded = true, titles = plannedOnly),
+            history = emptyList(),
+            favouriteStudios = emptyList(),
+            picks = emptyMap(),
+            preferredKind = "VoiceRu",
+        )
+        assertFalse(emptyReport.hasActivity)
+        assertTrue(emptyReport.topTitles.isEmpty())
+        assertNull(emptyReport.quiz)
+
+        // 5. AllTime scope avoids "года" wording in podium & studio captions
+        val oldHits = mapOf(
+            1L to titled(1, "Шедевр", 24, 10, ListStatus.Completed, endedAt = "2023-05-01", rewatches = 1),
+            2L to titled(2, "Ещё хит", 12, 9, ListStatus.Completed, endedAt = "2024-06-01"),
+        )
+        val allTime = computeWrappedReport(
+            profileName = "AllTimer",
+            avatarUrl = null,
+            lists = ListsState(loaded = true, titles = oldHits),
+            history = emptyList(),
+            favouriteStudios = listOf("VoiceRu|anilibria" to "AniLibria"),
+            picks = mapOf("1" to "VoiceRu|anilibria", "2" to "VoiceRu|anilibria"),
+            preferredKind = "VoiceRu",
+            targetYear = 2026,
+            scopeChoice = WrappedScopeChoice.AllTime,
+        )
+        assertEquals(WrappedScope.AllTime, allTime.scope)
+        assertFalse(allTime.topTitles.first().topOneCaption.contains("года"))
+        assertFalse(allTime.studioCaption.contains("года"))
+
+        // 6. Winter carousel filters out top hero ongoing items too (first 7 ongoing items)
+        val winterList = listOf(1L, 8L, 99L).map { Series(it, titles = Titles(ru = "Тайтл $it")) }
+        val ongoingFull = (1L..10L).map { Series(it, titles = Titles(ru = "Онгоинг $it")) } // 1 in hero (1..7), 8 in ongoing row
+        val winterFiltered = filterWinterSeasonRow(winterList, ongoingFull)
+        assertEquals(listOf(99L), winterFiltered.map { it.id })
     }
 }

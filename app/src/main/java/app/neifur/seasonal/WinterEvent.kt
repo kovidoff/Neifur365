@@ -16,6 +16,29 @@ object WinterEvent {
 
 val LocalWinterActive = compositionLocalOf { false }
 val LocalNewYearMode = compositionLocalOf { false }
+val LocalTodayDate = compositionLocalOf { LocalDate.now() }
+
+/**
+ * Curated list of winter- and New-Year-vibe anime (verified on Anime 365) shown on Home during winter.
+ */
+val WINTER_VIBE_MAL_IDS: List<Long> = listOf(
+    34798L, // Лагерь на свежем воздухе
+    759L,   // Однажды в Токио
+    35839L, // Дальше, чем космос
+    31043L, // Город, в котором меня нет
+    7311L,  // Исчезновение Харухи Судзумии
+    4224L,  // Торадора!
+    1530L,  // Канон (2006)
+    18245L, // Белый альбом 2
+    4181L,  // Кланнад: Продолжение истории
+    1689L,  // Пять сантиметров в секунду
+    35838L, // Девушки в последнем путешествии
+    31646L, // Мартовский лев
+    36028L, // Золотое божество
+    4081L,  // Тетрадь дружбы Нацумэ
+    50739L, // Ангел по соседству
+    53421L, // Досанко-гяру чудо как милы
+)
 
 fun isInWinterWindow(today: LocalDate): Boolean =
     today.monthValue == 12 || (today.monthValue == 1 && today.dayOfMonth <= 15)
@@ -45,6 +68,9 @@ fun isNewYearCelebration(
 
 fun celebrationTargetYear(today: LocalDate = LocalDate.now()): Int =
     if (today.monthValue == 1) today.year else today.year + 1
+
+fun wrappedTargetYear(today: LocalDate = LocalDate.now()): Int =
+    celebrationTargetYear(today) - 1
 
 private fun pluralDays(n: Long): String {
     val m10 = (n % 10).toInt()

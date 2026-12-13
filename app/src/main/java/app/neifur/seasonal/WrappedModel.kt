@@ -141,11 +141,13 @@ data class WrappedPaceItem(
     val days: Int,
     val caption: String,
     val badge: String = "ЗАКРЫТЫЙ ДОЛГОСТРОЙ",
+    val seriesId: Long? = null,
 )
 
 data class WrappedPaceStats(
     val fastestBinge: WrappedPaceItem?,
     val longestJourney: WrappedPaceItem?,
+    val bingeDaysBySeriesId: Map<Long, Int> = emptyMap(),
 )
 
 data class WrappedLoyaltyStats(
@@ -204,7 +206,6 @@ data class WrappedReport(
     val formatBreakdown: WrappedFormatBreakdown,
     val scaleHeadline: String,
     val scaleComparison: String,
-    val scaleEpisodesLabel: String = "серий",
     val bestDayRecord: String? = null,
     val topGenres: List<WrappedGenre>,
     val genreInsight: String,
@@ -231,6 +232,7 @@ data class WrappedReport(
     val loyaltyStats: WrappedLoyaltyStats?,
     val ongoingCarryOverCount: Int = 0,
     val archetype: WrappedArchetype,
+    val hasActivity: Boolean = true,
     val isDemo: Boolean = false,
 ) {
     val quizOptions: List<WrappedTitle>
@@ -254,6 +256,21 @@ internal fun parseYearMonth(iso: String?): Pair<Int, Int>? {
     val month = match.groupValues[2].toIntOrNull() ?: return null
     if (month !in 1..12) return null
     return year to month
+}
+
+internal fun isListedInTargetYear(item: ListedTitle, targetYear: Int): Boolean {
+    val e = item.entry
+    val activeEntry = e.watched > 0 || e.status == ListStatus.Completed || e.status == ListStatus.Watching
+    if (!activeEntry) return false
+    val endedYm = parseYearMonth(e.endedAt)
+    val startedYm = parseYearMonth(e.startedAt)
+    val updatedYm = parseYearMonth(e.updatedAt)
+    return if (e.status == ListStatus.Completed && endedYm != null) {
+        // Do not pull old completed anime into targetYear just because updatedAt changed on rating edit.
+        endedYm.first == targetYear || startedYm?.first == targetYear
+    } else {
+        listOfNotNull(endedYm, startedYm, updatedYm).any { it.first == targetYear }
+    }
 }
 
 private fun parseDateTimeMeta(iso: String?, zoneId: ZoneId = ZoneId.systemDefault()): ParsedDateTime? {
@@ -410,10 +427,10 @@ private fun detectTimeOfDay(
     val total = buckets.sum().coerceAtLeast(1)
     val share = (buckets[best] * 100 / total)
     return when (best) {
-        0 -> WrappedTimeOfDay("Ночной зритель", "С 22:00 до 04:00 — $share% всех отметок и серий")
-        1 -> WrappedTimeOfDay("Вечерний уют", "Главное время с 17:00 до 22:00 ($share% активности)")
-        2 -> WrappedTimeOfDay("Дневной ритм", "Основной просмотр днём с 11:00 до 17:00 ($share%)")
-        else -> WrappedTimeOfDay("Утренний старт", "Запускаешь серии с 05:00 до 11:00 ($share%)")
+        0 -> WrappedTimeOfDay("Ночной зритель", "С\u00A022:00 до\u00A004:00 — $share% всех отметок и\u00A0серий")
+        1 -> WrappedTimeOfDay("Вечерний уют", "Главное время с\u00A017:00 до\u00A022:00 ($share% активности)")
+        2 -> WrappedTimeOfDay("Дневной ритм", "Основной просмотр днём с\u00A011:00 до\u00A017:00 ($share%)")
+        else -> WrappedTimeOfDay("Утренний старт", "Запускаешь серии с\u00A005:00 до\u00A011:00 ($share%)")
     }
 }
 
@@ -471,7 +488,7 @@ private fun detectBestDayRecord(historyEntries: List<Pair<WatchEntry, ZonedDateT
     val count = byDay.value.distinctBy { it.first.animeId to it.first.episode }.size
     if (count < 3) return null
     val d = byDay.key
-    return "Рекорд дня: ${d.dayOfMonth} ${monthGenitiveRu(d.monthValue)} — $count ${pluralRu(count, "серия", "серии", "серий")}"
+    return "Рекорд дня: ${d.dayOfMonth}\u00A0${monthGenitiveRu(d.monthValue)} — $count\u00A0${pluralRu(count, "серия", "серии", "серий")}"
 }
 
 private fun buildScaleCopy(
@@ -481,30 +498,29 @@ private fun buildScaleCopy(
     carriedOverCount: Int,
     targetYear: Int,
     scope: WrappedScope,
-): Triple<String, String, String> {
+): Pair<String, String> {
     val hours = estimatedMinutes / 60
-    val period = if (scope == WrappedScope.Year2026) "за $targetYear год" else "в коллекции"
-    val epWord = pluralRu(episodesCount, "серия", "серии", "серий")
-    val episodesLabel = if (scope == WrappedScope.Year2026) "$epWord в $targetYear году" else "$epWord в коллекции"
+    val isYear = scope == WrappedScope.Year2026
+    val period = if (isYear) "за\u00A0$targetYear\u00A0год" else "в\u00A0коллекции"
     val headline = when {
         hours >= 300 -> "Кинематографический размах $period"
-        hours >= 140 -> "Полный год больших историй и финалов"
-        hours >= 60 -> "Уверенный ритм без лишней спешки"
-        hours >= 18 -> "Уютные вечера, сложившиеся в сезоны"
+        hours >= 140 -> if (isYear) "Полный год больших историй и\u00A0финалов" else "Большая коллекция историй и\u00A0финалов"
+        hours >= 60 -> "Уверенный ритм без\u00A0лишней спешки"
+        hours >= 18 -> "Уютные вечера, сложившиеся в\u00A0сезоны"
         else -> "Тёплое начало большой аниме-истории"
     }
     val moviesEquiv = (estimatedMinutes / 120).coerceAtLeast(1)
     val lotrCount = (hours / 11).coerceAtLeast(1)
     val baseComp = when {
-        hours >= 200 -> "Это как пересмотреть «Властелина колец» больше $lotrCount ${pluralRu(lotrCount, "раза", "раз", "раз")} подряд"
-        hours >= 80 -> "Столько же длится около $moviesEquiv полнометражных фильмов в кинотеатре"
-        hours >= 20 -> "Около $hours ${pluralRu(hours, "часа", "часов", "часов")} в историях, к которым хочется возвращаться"
-        else -> "$episodesCount ${pluralRu(episodesCount, "серия", "серии", "серий")} и $completedCount ${pluralRu(completedCount, "завершённый финал", "завершённых финала", "завершённых финалов")}"
+        hours >= 200 -> "Это как пересмотреть «Властелина колец» больше $lotrCount\u00A0${pluralRu(lotrCount, "раза", "раз", "раз")} подряд"
+        hours >= 80 -> "Столько же длится около $moviesEquiv\u00A0полнометражных фильмов в\u00A0кинотеатре"
+        hours >= 20 -> "Около $hours\u00A0${pluralRu(hours, "часа", "часов", "часов")} в\u00A0историях, к\u00A0которым хочется возвращаться"
+        else -> "$episodesCount\u00A0${pluralRu(episodesCount, "серия", "серии", "серий")} и\u00A0$completedCount\u00A0${pluralRu(completedCount, "завершённый финал", "завершённых финала", "завершённых финалов")}"
     }
     val suffix = if (carriedOverCount > 0) {
-        " · ещё $carriedOverCount ${pluralRu(carriedOverCount, "долгострой", "долгостроя", "долгостроев")} тянутся с прошлых лет"
+        " · ещё $carriedOverCount\u00A0${pluralRu(carriedOverCount, "долгострой", "долгостроя", "долгостроев")} тянутся с\u00A0прошлых лет"
     } else ""
-    return Triple(headline, baseComp + suffix, episodesLabel)
+    return headline to (baseComp + suffix)
 }
 
 private fun buildWorldComparison(source: List<ListedTitle>): WrappedWorldComparison? {
@@ -735,8 +751,8 @@ private fun buildPaceStats(
         ?.let { entry ->
             val t = entry.title
             val cap = when {
-                entry.days == 1 -> "${entry.watched} ${pluralRu(entry.watched, "серия", "серии", "серий")} за один присест — оторваться было невозможно"
-                else -> "${entry.watched} ${pluralRu(entry.watched, "серия", "серии", "серий")} всего за ${entry.days} ${pluralRu(entry.days, "день", "дня", "дней")}"
+                entry.days == 1 -> "${entry.watched}\u00A0${pluralRu(entry.watched, "серия", "серии", "серий")} за\u00A0один присест — оторваться было невозможно"
+                else -> "${entry.watched}\u00A0${pluralRu(entry.watched, "серия", "серии", "серий")} всего за\u00A0${entry.days}\u00A0${pluralRu(entry.days, "день", "дня", "дней")}"
             }
             WrappedPaceItem(
                 title = t.series?.title ?: t.entry.title,
@@ -745,6 +761,7 @@ private fun buildPaceStats(
                 days = entry.days,
                 caption = cap,
                 badge = "ГЛАВНЫЙ ЗАПОЙ",
+                seriesId = t.entry.seriesId,
             )
         }
 
@@ -761,9 +778,9 @@ private fun buildPaceStats(
             val d = entry.days
             val badge = if (isOldCatalogBacklog) "ЗАКРЫТЫЙ ДОЛГОСТРОЙ" else "САМЫЙ ДОЛГИЙ СЕЗОН ВМЕСТЕ"
             val cap = if (isOldCatalogBacklog) {
-                "Путь длиной в $d ${pluralRu(d, "день", "дня", "дней")} — и всё-таки дошёл до финальных титров"
+                "Путь длиной в\u00A0$d\u00A0${pluralRu(d, "день", "дня", "дней")} — и\u00A0всё-таки дошёл до\u00A0финальных титров"
             } else {
-                "Шёл с тобой $d ${pluralRu(d, "день", "дня", "дней")} от первой серии до финала"
+                "Шёл с\u00A0тобой $d\u00A0${pluralRu(d, "день", "дня", "дней")} от\u00A0первой серии до\u00A0финала"
             }
             WrappedPaceItem(
                 title = t.series?.title ?: t.entry.title,
@@ -772,11 +789,13 @@ private fun buildPaceStats(
                 days = d,
                 caption = cap,
                 badge = badge,
+                seriesId = t.entry.seriesId,
             )
         }
 
     if (fastest == null && longest == null) return null
-    return WrappedPaceStats(fastestBinge = fastest, longestJourney = longest)
+    val paceDays = intervals.associate { it.title.entry.seriesId to it.days }
+    return WrappedPaceStats(fastestBinge = fastest, longestJourney = longest, bingeDaysBySeriesId = paceDays)
 }
 
 private fun buildLoyaltyStats(all: List<ListedTitle>): WrappedLoyaltyStats? {
@@ -1071,13 +1090,18 @@ private fun buildObjectiveQuiz(
     // 4. Fastest binge from PaceStats
     val fast = paceStats?.fastestBinge
     if (fast != null) {
-        val fastTitle = podiumMapped.firstOrNull { it.title == fast.title }
+        val fastTitle = podiumMapped.firstOrNull {
+            (fast.seriesId != null && it.id == fast.seriesId) || it.title == fast.title
+        }
         if (fastTitle != null) {
-            val others = podiumMapped.filter { it.id != fastTitle.id }.take(2)
+            val others = podiumMapped.filter { cand ->
+                cand.id != fastTitle.id &&
+                    (paceStats.bingeDaysBySeriesId[cand.id]?.let { it > fast.days } ?: true)
+            }.take(2)
             if (others.size == 2) {
                 return WrappedQuiz(
                     question = "Какой тайтл ты посмотрел быстрее всего?",
-                    subtitle = "Рекордсмен по темпу от первой серии до финала",
+                    subtitle = "Рекордсмен по\u00A0темпу от\u00A0первой серии до\u00A0финала",
                     options = shuffledThree(fastTitle, others[0], others[1]),
                     winnerId = fastTitle.id,
                     revealCaption = fast.caption,
@@ -1097,7 +1121,7 @@ fun computeWrappedReport(
     favouriteStudios: List<Pair<String, String>>,
     picks: Map<String, String>,
     preferredKind: String,
-    targetYear: Int = 2026,
+    targetYear: Int = wrappedTargetYear(),
     scopeChoice: WrappedScopeChoice = WrappedScopeChoice.Auto,
     zoneId: ZoneId = ZoneId.systemDefault(),
     metaByMalId: Map<Long, WrappedTitleMeta> = emptyMap(),
@@ -1105,31 +1129,67 @@ fun computeWrappedReport(
     fun metaOf(t: ListedTitle): WrappedTitleMeta? =
         t.series?.myAnimeListId?.takeIf { it > 0L }?.let(metaByMalId::get)
     val all = lists.titles.values.toList()
-    val year2026 = all.filter { item ->
-        val e = item.entry
-        val activeEntry = e.watched > 0 || e.status == ListStatus.Completed || e.status == ListStatus.Watching
-        if (!activeEntry) return@filter false
-        val endedYm = parseYearMonth(e.endedAt)
-        val startedYm = parseYearMonth(e.startedAt)
-        val updatedYm = parseYearMonth(e.updatedAt)
-        if (e.status == ListStatus.Completed && endedYm != null) {
-            // Do not pull old completed anime into targetYear just because updatedAt changed on rating edit.
-            endedYm.first == targetYear || startedYm?.first == targetYear
-        } else {
-            listOfNotNull(endedYm, startedYm, updatedYm).any { it.first == targetYear }
-        }
-    }
+    val year2026 = all.filter { isListedInTargetYear(it, targetYear) }
     val allActive = all.filter {
         it.entry.watched > 0 || it.status == ListStatus.Completed || it.status == ListStatus.Watching
-    }.ifEmpty { all }
+    }
+
+    if (allActive.isEmpty()) {
+        val prefLabel = formatKindLabel(preferredKind)
+        val ongoingCarry = all.count { it.status == ListStatus.Watching && it.airing }
+        return WrappedReport(
+            profileName = profileName,
+            avatarUrl = avatarUrl,
+            scope = WrappedScope.Year2026,
+            canToggleScope = false,
+            targetYear = targetYear,
+            titlesCount = 0,
+            completedCount = 0,
+            carriedOverCount = 0,
+            episodesCount = 0,
+            estimatedMinutes = 0,
+            rewatchesCount = 0,
+            meanScore = null,
+            ratedCount = 0,
+            topTitles = emptyList(),
+            topTitlesByScore = false,
+            quiz = null,
+            marathonTitle = null,
+            formatBreakdown = WrappedFormatBreakdown(0, 0, 0),
+            scaleHeadline = "Тёплое начало большой аниме-истории",
+            scaleComparison = "Как только начнёшь смотреть серии, здесь появятся твои часы и\u00A0главные тайтлы",
+            topGenres = emptyList(),
+            genreInsight = "Твои любимые жанры сложатся после первых просмотренных серий",
+            favoriteStudio = null,
+            preferredFormatLabel = prefLabel,
+            studioCaption = "Ставишь на\u00A0$prefLabel в\u00A0качестве основного выбора",
+            peakTimeOfDay = null,
+            peakDayOfWeek = null,
+            monthlyCounts = List(12) { 0 },
+            monthlyCaption = "График появится после первых просмотренных тайтлов",
+            worldComparison = null,
+            eraStats = null,
+            paceStats = null,
+            loyaltyStats = buildLoyaltyStats(all),
+            ongoingCarryOverCount = ongoingCarry,
+            archetype = WrappedArchetype(
+                title = "Коллекционер планов",
+                tagline = "Список на\u00A0старт уже собран — осталось нажать Play на\u00A0первой серии",
+                badge = "СТАРТ",
+            ),
+            hasActivity = false,
+            isDemo = false,
+        )
+    }
 
     val scope = when (scopeChoice) {
         WrappedScopeChoice.Year2026 -> if (year2026.isNotEmpty()) WrappedScope.Year2026 else WrappedScope.AllTime
         WrappedScopeChoice.AllTime -> WrappedScope.AllTime
         WrappedScopeChoice.Auto -> if (year2026.size >= 3) WrappedScope.Year2026 else WrappedScope.AllTime
     }
+    val isYearScope = scope == WrappedScope.Year2026
     val canToggleScope = year2026.isNotEmpty() && allActive.size > year2026.size
-    val source = if (scope == WrappedScope.Year2026) year2026 else allActive
+    val source = if (isYearScope) year2026 else allActive
 
     val completedCount = source.count { it.status == ListStatus.Completed }
     val carriedOverCount = source.count { isCarriedOverLongRunner(it, scope, targetYear) }
@@ -1141,7 +1201,7 @@ fun computeWrappedReport(
         effectiveWatchedFor(t) * episodeMinutesFor(t, metaOf(t))
     }
     val watchSubtitle = if (estimatedMinutes in 60 until 24 * 60 && exactDurationCount * 2 >= regularSource.size.coerceAtLeast(1)) {
-        "по длительности серий"
+        "по\u00A0длительности серий"
     } else null
     val rewatchesCount = source.sumOf { it.entry.rewatches.coerceAtLeast(0) }
 
@@ -1162,19 +1222,20 @@ fun computeWrappedReport(
         val watched = effectiveWatchedFor(t)
         val minsTotal = watched * epMin + t.entry.rewatches.coerceAtLeast(0) * 10 * epMin
         val caption = when {
-            userScore == 10 && t.entry.rewatches > 0 -> "Твоя безоговорочная 10/10 и пересмотр — главный хит года"
-            userScore == 10 -> "Безоговорочная десятка — лучший тайтл в твоём личном рейтинге"
-            userScore != null && userScore >= 9 -> "Высокая оценка $userScore/10 и $watched ${pluralRu(watched, "серия", "серии", "серий")} на одном дыхании"
+            userScore == 10 && t.entry.rewatches > 0 ->
+                "Твоя безоговорочная 10/10 и\u00A0пересмотр — главный хит\u00A0${if (isYearScope) "года" else "коллекции"}"
+            userScore == 10 -> "Безоговорочная десятка — лучший тайтл в\u00A0твоём личном рейтинге"
+            userScore != null && userScore >= 9 -> "Высокая оценка $userScore/10 и\u00A0$watched\u00A0${pluralRu(watched, "серия", "серии", "серий")} на\u00A0одном дыхании"
             !topTitlesByScore && watched > 0 -> {
                 if (minsTotal >= 60) {
                     val hrs = (minsTotal / 60).coerceAtLeast(1)
-                    "$watched ${pluralRu(watched, "серия", "серии", "серий")} (~$hrs ч) — главный тайтл периода по времени"
+                    "$watched\u00A0${pluralRu(watched, "серия", "серии", "серий")} (≈\u00A0$hrs\u00A0ч) — главный тайтл периода по\u00A0времени"
                 } else {
-                    "$watched ${pluralRu(watched, "серия", "серии", "серий")} (~$minsTotal мин) — главный тайтл периода"
+                    "$watched\u00A0${pluralRu(watched, "серия", "серии", "серий")} (≈\u00A0$minsTotal\u00A0мин) — главный тайтл периода"
                 }
             }
-            watched > 0 -> "$watched ${pluralRu(watched, "серия", "серии", "серий")} — самая сильная история этого периода"
-            else -> "Главный выбор в твоей коллекции Anime 365"
+            watched > 0 -> "$watched\u00A0${pluralRu(watched, "серия", "серии", "серий")} — самая сильная история этого периода"
+            else -> "Главный выбор в\u00A0твоей коллекции Anime\u00A0365"
         }
         val wt = WrappedTitle(
             id = t.entry.seriesId,
@@ -1223,7 +1284,7 @@ fun computeWrappedReport(
     val movieCount = source.count { it.series?.type?.lowercase() == "movie" }
     val otherCount = (source.size - tvCount - movieCount).coerceAtLeast(0)
     val formatBreakdown = WrappedFormatBreakdown(tvCount, movieCount, otherCount)
-    val (scaleHeadline, scaleComparison, scaleEpisodesLabel) = buildScaleCopy(
+    val (scaleHeadline, scaleComparison) = buildScaleCopy(
         episodesCount = episodesCount,
         estimatedMinutes = estimatedMinutes,
         completedCount = completedCount,
@@ -1348,32 +1409,33 @@ fun computeWrappedReport(
     }
 
     val prefLabel = formatKindLabel(preferredKind)
+    val studioPeriod = if (isYearScope) "этого\u00A0года" else "в\u00A0коллекции"
     val (rhythmOverline, favoriteStudioHeader, studioCaption) = when (favoriteStudioKind) {
         WrappedStudioKind.Subtitles -> Triple(
             "ПЕРЕВОД И РИТМ",
             if (favoriteStudio != null) "Любимые субтитры" else "Основной формат",
             when {
-                favoriteStudio == null -> "Предпочитаешь смотреть в оригинале с субтитрами"
-                usedFavOverWeakPicks -> "Твой главный выбор субтитров для новых серий"
-                else -> "Перевод и субтитры, с которыми чаще всего проходили серии этого года"
+                favoriteStudio == null -> "Предпочитаешь смотреть в\u00A0оригинале с\u00A0субтитрами"
+                usedFavOverWeakPicks -> "Твой главный выбор субтитров для\u00A0новых серий"
+                else -> "Перевод и\u00A0субтитры, с\u00A0которыми чаще всего проходили серии $studioPeriod"
             },
         )
         WrappedStudioKind.Raw -> Triple(
             "ОРИГИНАЛ И РИТМ",
             if (favoriteStudio != null) "Любимый релиз (RAW)" else "Основной формат",
             if (favoriteStudio != null) {
-                "Чистый оригинал без перевода — максимальное погружение"
+                "Чистый оригинал без\u00A0перевода — максимальное погружение"
             } else {
-                "Смотришь в оригинале без перевода"
+                "Смотришь в\u00A0оригинале без\u00A0перевода"
             },
         )
         WrappedStudioKind.Voice -> Triple(
             "ОЗВУЧКА И РИТМ",
             if (favoriteStudio != null) "Любимая студия озвучки" else "Основной формат",
             when {
-                favoriteStudio == null -> "Ставишь на $prefLabel в качестве основного выбора"
-                usedFavOverWeakPicks -> "Твой главный выбор озвучки для новых серий"
-                else -> "Голоса и интонации, с которыми чаще всего звучали серии этого года"
+                favoriteStudio == null -> "Ставишь на\u00A0$prefLabel в\u00A0качестве основного выбора"
+                usedFavOverWeakPicks -> "Твой главный выбор озвучки для\u00A0новых серий"
+                else -> "Голоса и\u00A0интонации, с\u00A0которыми чаще всего звучали серии $studioPeriod"
             },
         )
     }
@@ -1560,7 +1622,6 @@ fun computeWrappedReport(
         formatBreakdown = formatBreakdown,
         scaleHeadline = scaleHeadline,
         scaleComparison = scaleComparison,
-        scaleEpisodesLabel = scaleEpisodesLabel,
         bestDayRecord = bestDayRecord,
         topGenres = topGenres,
         genreInsight = genreInsight,
@@ -1626,10 +1687,9 @@ fun demoWrappedReport(profileName: String, avatarUrl: String?): WrappedReport {
         ),
         marathonTitle = top[0],
         formatBreakdown = WrappedFormatBreakdown(tvCount = 23, movieCount = 3, otherCount = 2),
-        scaleHeadline = "Полноценный год больших историй и финалов",
-        scaleComparison = "Столько же длится около 68 полнометражных фильмов в кинотеатре",
-        scaleEpisodesLabel = "серий в 2026 году",
-        bestDayRecord = "Рекорд дня: 14 ноября — 7 серий",
+        scaleHeadline = "Полноценный год больших историй и\u00A0финалов",
+        scaleComparison = "Столько же длится около 68\u00A0полнометражных фильмов в\u00A0кинотеатре",
+        bestDayRecord = "Рекорд дня: 14\u00A0ноября — 7\u00A0серий",
         topGenres = listOf(
             WrappedGenre("Фэнтези", 12, 0.43f),
             WrappedGenre("Приключения", 9, 0.32f),

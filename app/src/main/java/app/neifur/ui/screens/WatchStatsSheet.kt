@@ -43,7 +43,9 @@ import androidx.compose.ui.unit.sp
 import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.ListsState
 import app.neifur.data.a365.Profile
+import app.neifur.seasonal.LocalTodayDate
 import app.neifur.seasonal.LocalWinterActive
+import app.neifur.seasonal.wrappedTargetYear
 import app.neifur.ui.*
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -118,15 +120,15 @@ internal fun computeWatchStats(lists: ListsState): WatchStats {
 
 /** Formats [minutes] as a headline value ("184 ч") and a friendly subtitle ("≈ 7,7 дн."). */
 internal fun formatWatchTime(minutes: Int, moviesOnly: Boolean = false): Pair<String, String> {
-    if (minutes <= 0) return "0 ч" to "пока без серий"
-    if (minutes < 60) return "$minutes мин" to "меньше часа"
+    if (minutes <= 0) return "0\u00A0ч" to "пока без\u00A0серий"
+    if (minutes < 60) return "$minutes\u00A0мин" to "меньше часа"
     val hours = (minutes + 30) / 60
     val sub = when {
-        hours >= 24 -> String.format(Locale.forLanguageTag("ru"), "≈ %.1f дн.", hours / 24.0)
+        hours >= 24 -> String.format(Locale.forLanguageTag("ru"), "≈\u00A0%.1f\u00A0дн.", hours / 24.0)
         moviesOnly -> "полнометражные фильмы"
-        else -> "примерно по 24 мин"
+        else -> "примерно по\u00A024\u00A0мин"
     }
-    return "$hours ч" to sub
+    return "$hours\u00A0ч" to sub
 }
 
 private fun pluralTitles(n: Int): String {
@@ -450,7 +452,8 @@ fun WatchStatsSheet(
                                 ) {
                                     Icon(Icons.Rounded.AcUnit, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Открыть Итоги 2026", style = Type.Label, color = Nf.Ink)
+                                    val wrappedYear = wrappedTargetYear(LocalTodayDate.current)
+                                    Text("Открыть Итоги\u00A0$wrappedYear", style = Type.Label, color = Nf.Ink, maxLines = 1)
                                 }
                             }
                         }

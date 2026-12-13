@@ -314,6 +314,7 @@ suspend fun exportWrappedCardPng(
         val tagLayout = StaticLayout.Builder.obtain(report.archetype.tagline, 0, report.archetype.tagline.length, tagTp, contentW.toInt())
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setMaxLines(2)
+            .setEllipsize(TextUtils.TruncateAt.END)
             .build()
         canvas.save()
         canvas.translate(padX, cursorY)
@@ -447,7 +448,7 @@ suspend fun exportWrappedCardPng(
             animStudio != null -> "ЛЮБИМАЯ АНИМЕ-СТУДИЯ"
             drop != null -> "ПРОТИВ МНЕНИЯ БОЛЬШИНСТВА"
             report.eraStats != null -> "АНИМЕ-ЭПОХА · ${report.eraStats.meanYear}"
-            else -> "ИНСАЙТ ГОДА"
+            else -> if (report.scope == WrappedScope.Year2026) "ИНСАЙТ ГОДА" else "ИНСАЙТ КОЛЛЕКЦИИ"
         }
         val highlightBody = when {
             gem != null ->
@@ -468,6 +469,7 @@ suspend fun exportWrappedCardPng(
         val bodyTp = makeTextPaint(manrope, 650, textCol, 27f)
         val bodyLayout = StaticLayout.Builder.obtain(highlightBody, 0, highlightBody.length, bodyTp, (insightRect.width() - 56f).toInt())
             .setMaxLines(2)
+            .setEllipsize(TextUtils.TruncateAt.END)
             .build()
         canvas.save()
         canvas.translate(insightRect.left + 28f, insightRect.top + 72f)
@@ -501,10 +503,13 @@ suspend fun exportWrappedCardPng(
 
     val dir = File(ctx.cacheDir, "wrapped").apply { mkdirs() }
     val outFile = File(dir, "neifur-wrapped-${report.targetYear}-${theme.name.lowercase()}-${format.width}x${format.height}.png")
-    FileOutputStream(outFile).use { fos ->
-        outBmp.compress(Bitmap.CompressFormat.PNG, 96, fos)
+    try {
+        FileOutputStream(outFile).use { fos ->
+            outBmp.compress(Bitmap.CompressFormat.PNG, 96, fos)
+        }
+    } finally {
+        outBmp.recycle()
     }
-    outBmp.recycle()
     outFile
 }
 

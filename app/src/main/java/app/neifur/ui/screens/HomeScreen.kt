@@ -53,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,7 +89,10 @@ import app.neifur.downloads.formatBytes
 import app.neifur.nfViewModel
 import app.neifur.seasonal.LocalWinterActive
 import app.neifur.seasonal.SnowfallOverlay
+import app.neifur.seasonal.WINTER_VIBE_MAL_IDS
 import app.neifur.seasonal.WinterEvent
+import app.neifur.seasonal.isWinterUiActive
+import app.neifur.seasonal.wrappedTargetYear
 import app.neifur.stub
 import app.neifur.ui.*
 import kotlinx.coroutines.Job
@@ -136,6 +140,7 @@ class HomeVm(private val c: Container) : ViewModel() {
     private var quickPlayJob: Job? = null
     private var scheduleJob: Job? = null
     private var feedJob: Job? = null
+    private var winterJob: Job? = null
     private var refreshedFromNetwork = false
 
     init {
@@ -246,6 +251,31 @@ class HomeVm(private val c: Container) : ViewModel() {
         }
     }
 
+    fun ensureWinterLoaded() {
+        val ready = (feed.value as? Load.Ready)?.value ?: return
+        if (ready.winter.isNotEmpty() || winterJob?.isActive == true) return
+        val today = LocalDate.now()
+        if (!isWinterUiActive(c.winterEnabledState.value, c.labsState.value.winterOverride, today = today)) return
+        winterJob = viewModelScope.launch {
+            val loadedWinter = runCatchingCancellable { c.a365.byMyAnimeListIds(WINTER_VIBE_MAL_IDS) }
+                .getOrDefault(emptyList())
+            if (loadedWinter.isEmpty()) return@launch
+            val current = (feed.value as? Load.Ready)?.value ?: return@launch
+            val updated = current.copy(winter = loadedWinter)
+            feed.value = Load.Ready(updated)
+            c.offlineCache.writeHomeFeed(
+                CachedHomeFeed(
+                    updatedAt = System.currentTimeMillis(),
+                    ongoing = updated.ongoing,
+                    popular = updated.popular,
+                    thisYear = updated.thisYear,
+                    movies = updated.movies,
+                    winter = updated.winter,
+                )
+            )
+        }
+    }
+
     fun load(pull: Boolean = false) {
         feedJob?.cancel()
         val hasReady = feed.value is Load.Ready
@@ -253,14 +283,20 @@ class HomeVm(private val c: Container) : ViewModel() {
         feedJob = viewModelScope.launch {
             runCatchingCancellable {
                 coroutineScope {
-                    val year = java.time.LocalDate.now().year
+                    val today = LocalDate.now()
+                    val releasesYear = homeNewReleasesYear(today)
+                    val winterOn = isWinterUiActive(
+                        c.winterEnabledState.value,
+                        c.labsState.value.winterOverride,
+                        today = today,
+                    )
                     val ongoing = async { c.a365.catalog(airing = true, limit = 30) }
                     val popular = async { c.a365.catalog(limit = 24) }
-                    val thisYear = async { c.a365.catalog(year = year, limit = 24) }
+                    val thisYear = async { c.a365.catalog(year = releasesYear, limit = 24) }
                     val movies = async { c.a365.catalog(type = "movie", limit = 24) }
                     val winter = async {
-                        if (WinterEvent.ACTIVE) {
-                            runCatchingCancellable { c.a365.catalog(season = "Зима $year", limit = 24) }.getOrDefault(emptyList())
+                        if (winterOn) {
+                            runCatchingCancellable { c.a365.byMyAnimeListIds(WINTER_VIBE_MAL_IDS) }.getOrDefault(emptyList())
                         } else emptyList()
                     }
                     HomeFeed(
@@ -294,6 +330,9 @@ class HomeVm(private val c: Container) : ViewModel() {
         }
     }
 }
+
+internal fun homeNewReleasesYear(today: LocalDate): Int =
+    if (today.monthValue <= 3) today.year - 1 else today.year
 
 internal fun filterWatchNextForHome(
     items: List<WatchNextItem>,
@@ -355,6 +394,17 @@ fun HomeScreen(
         }
     }
     val today = remember(now) { now.toLocalDate() }
+    val wrappedYear = remember(today) { wrappedTargetYear(today) }
+    val hasWatchedActivity = remember(lists.titles) {
+        lists.titles.values.any {
+            it.entry.watched > 0 || it.status == ListStatus.Completed || it.status == ListStatus.Watching
+        }
+    }
+    LaunchedEffect(winterActive, feed is Load.Ready) {
+        if (winterActive && feed is Load.Ready) {
+            vm.ensureWinterLoaded()
+        }
+    }
     val todayAiring = remember(scheduleRaw, lists.titles, today) {
         if (scheduleRaw.isEmpty()) emptyList()
         else {
@@ -443,6 +493,9 @@ fun HomeScreen(
                     val data = (f as? Load.Ready)?.value
                     val heroItems = remember(data?.ongoing, heroStyle) { data?.let { homeHeroItems(it.ongoing, heroStyle) } }
                     val ongoingRow = remember(data?.ongoing, heroStyle) { data?.let { homeOngoingRow(it.ongoing, heroStyle) } }
+                    val winterRow = remember(winterActive, data?.winter, data?.ongoing) {
+                        if (winterActive) filterWinterSeasonRow(data?.winter, data?.ongoing) else emptyList()
+                    }
                     LazyColumn(state = listState, contentPadding = PaddingValues(bottom = bottomBarContentPadding())) {
                         when (heroStyle) {
                             HomeHeroStyle.Poster -> item(key = "hero", contentType = "hero") {
@@ -480,16 +533,19 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        if (winterActive && lists.loaded && lists.titles.isNotEmpty() && !wrappedDismissed) {
+                        if (winterActive && lists.loaded && !wrappedDismissed && hasWatchedActivity) {
                             item(key = "wrapped-invite", contentType = "wrapped-invite") {
-                                WrappedInviteCard(
-                                    padH = padH,
-                                    onOpen = onOpenWrapped,
-                                    onDismiss = {
-                                        haptics.tick()
-                                        vm.dismissWrapped()
-                                    },
-                                )
+                                Box(Modifier.animateItem()) {
+                                    WrappedInviteCard(
+                                        year = wrappedYear,
+                                        padH = padH,
+                                        onOpen = onOpenWrapped,
+                                        onDismiss = {
+                                            haptics.tick()
+                                            vm.dismissWrapped()
+                                        },
+                                    )
+                                }
                             }
                         }
                         if (todayUpcoming.isNotEmpty()) item(key = "today", contentType = "today") {
@@ -519,11 +575,10 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        val winterRow = if (winterActive) filterWinterSeasonRow(data?.winter, ongoingRow) else emptyList()
                         val rows = buildList {
                             add("ongoing" to "Сейчас выходит")
                             if (winterRow.isNotEmpty()) {
-                                add("winter" to "Зимний сезон")
+                                add("winter" to "Зимнее настроение")
                             }
                             add("year" to "Новинки года")
                             add("popular" to "Самое популярное")
@@ -560,6 +615,7 @@ fun HomeScreen(
         val density = LocalDensity.current
         val barStartPx = remember(density) { with(density) { 80.dp.toPx() } }
         val barSpanPx = remember(density) { with(density) { 180.dp.toPx() } }
+        val topSpacerPx = remember(density) { with(density) { 88.dp.toPx() } }
         val dividerThresholdPx = remember(density) { with(density) { 8.dp.toPx() } }
         val barAlpha by remember(barStartPx, barSpanPx, heroStyle) {
             derivedStateOf {
@@ -567,10 +623,15 @@ fun HomeScreen(
                 else ((listState.firstVisibleItemScrollOffset - barStartPx) / barSpanPx).coerceIn(0f, 1f)
             }
         }
-        val snowAlpha by remember(barSpanPx) {
+        val snowAlpha by remember(barSpanPx, topSpacerPx, heroStyle) {
             derivedStateOf {
-                if (listState.firstVisibleItemIndex > 0) 0f
-                else (1f - listState.firstVisibleItemScrollOffset / barSpanPx).coerceIn(0f, 1f)
+                val approxScroll = when {
+                    listState.firstVisibleItemIndex == 0 -> listState.firstVisibleItemScrollOffset.toFloat()
+                    heroStyle != HomeHeroStyle.Poster && listState.firstVisibleItemIndex == 1 ->
+                        topSpacerPx + listState.firstVisibleItemScrollOffset.toFloat()
+                    else -> barSpanPx
+                }
+                (1f - approxScroll / barSpanPx).coerceIn(0f, 1f)
             }
         }
         val showDivider by remember(dividerThresholdPx, heroStyle) {
@@ -581,8 +642,9 @@ fun HomeScreen(
         }
         val inkColor = Nf.Ink
         val lineColor = Nf.Line
-        val actionBg = if (heroStyle == HomeHeroStyle.Poster) Color(0x33000000) else Nf.Surface
-        val actionBorder = if (heroStyle == HomeHeroStyle.Poster) Color.Transparent else Nf.Line
+        val effectiveBarAlpha = if (f !is Load.Ready) 1f else barAlpha
+        val actionBg = if (heroStyle == HomeHeroStyle.Poster) lerp(Color(0x33000000), Nf.Surface, effectiveBarAlpha) else Nf.Surface
+        val actionBorder = if (heroStyle == HomeHeroStyle.Poster) lerp(Color.Transparent, Nf.Line, effectiveBarAlpha) else Nf.Line
         Box(
             Modifier.fillMaxWidth()
                 .then(
@@ -599,7 +661,7 @@ fun HomeScreen(
                 }
                 .clipToBounds(),
         ) {
-            if (winterActive && snowAlpha > 0.01f) {
+            if (winterActive) {
                 SnowfallOverlay(
                     modifier = Modifier
                         .matchParentSize()
@@ -607,6 +669,7 @@ fun HomeScreen(
                     count = 14,
                     maxAlpha = 0.44f,
                     fadeOutBottom = true,
+                    active = snowAlpha > 0.01f,
                 )
             }
             Box(
@@ -1557,6 +1620,7 @@ internal fun filterWinterSeasonRow(winter: List<Series>?, ongoing: List<Series>?
 
 @Composable
 private fun WrappedInviteCard(
+    year: Int,
     padH: androidx.compose.ui.unit.Dp,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
@@ -1597,7 +1661,7 @@ private fun WrappedInviteCard(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("Твои итоги 2026", style = Type.Title.copy(fontSize = 15.5.sp), color = Nf.Text, maxLines = 1)
+                Text("Твои итоги\u00A0$year", style = Type.Title.copy(fontSize = 15.5.sp), color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     "Посмотри свой аниме-год",
                     style = Type.Caption,
@@ -1610,7 +1674,7 @@ private fun WrappedInviteCard(
             Spacer(Modifier.width(8.dp))
             Box(
                 Modifier
-                    .size(36.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .background(Nf.Ink.copy(alpha = 0.55f))
                     .pressable(0.88f, onClick = onDismiss),

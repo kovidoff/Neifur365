@@ -506,6 +506,26 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         api("/series?myAnimeListId=$malId&fields=$CARD_FIELDS&limit=1", seriesList).firstOrNull()
     }
 
+    /** Cards for a curated list of MAL IDs in one batch request, preserving input order. */
+    suspend fun byMyAnimeListIds(malIds: List<Long>): List<Series> {
+        val unique = malIds.distinct().filter { it > 0L }
+        if (unique.isEmpty()) return emptyList()
+        val fetched = coroutineScope {
+            unique.chunked(30).map { chunk ->
+                async {
+                    translationGate.withPermit {
+                        runCatchingCancellable {
+                            api("/series?fields=$CARD_FIELDS&limit=${chunk.size}&" + chunk.joinToString("&") { "myAnimeListId[]=$it" }, seriesList)
+                        }.getOrDefault(emptyList())
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+        fetched.forEach { s -> if (s.myAnimeListId > 0L) malToSeriesCache.put(s.myAnimeListId, s) }
+        val byMal = fetched.associateBy { it.myAnimeListId }
+        return unique.mapNotNull { byMal[it] }
+    }
+
     /** Cards for many titles in one request (lists from the site carry only ids and names). */
     suspend fun cards(ids: List<Long>): List<Series> = coroutineScope {
         ids.distinct().chunked(40).map { chunk ->

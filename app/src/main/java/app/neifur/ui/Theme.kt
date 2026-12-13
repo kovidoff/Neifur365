@@ -28,7 +28,9 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import app.neifur.R
 import app.neifur.seasonal.LocalNewYearMode
+import app.neifur.seasonal.LocalTodayDate
 import app.neifur.seasonal.LocalWinterActive
+import java.time.LocalDate
 
 val LocalNfColors = compositionLocalOf { resolvePalette(ThemeSurface.Midnight, AccentPreset.Violet) }
 val LocalAppearance = compositionLocalOf { AppearanceSettings() }
@@ -95,6 +97,7 @@ fun NeifurTheme(
     appearance: AppearanceSettings = AppearanceSettings(),
     winterActive: Boolean = false,
     newYearMode: Boolean = false,
+    today: LocalDate = LocalDate.now(),
     content: @Composable () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -166,6 +169,7 @@ fun NeifurTheme(
             LocalShimmerPhase provides shimmerPhase,
             LocalWinterActive provides winterActive,
             LocalNewYearMode provides newYearMode,
+            LocalTodayDate provides today,
             content = content,
         )
     }
