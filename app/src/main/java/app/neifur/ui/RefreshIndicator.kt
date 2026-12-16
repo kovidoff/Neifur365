@@ -46,7 +46,12 @@ internal fun RefreshIndicator(distance: Float, busy: Boolean, modifier: Modifier
     val turning = busy || exiting
     val rotation = remember { Animatable(0f) }
     LaunchedEffect(turning) {
-        if (turning) rotation.animateTo(360f, infiniteRepeatable(tween(1000, easing = LinearEasing)))
+        if (turning) {
+            rotation.snapTo(0f)
+            rotation.animateTo(360f, infiniteRepeatable(tween(950, easing = LinearEasing)))
+        } else {
+            rotation.snapTo(0f)
+        }
     }
     val spin by animateFloatAsState(if (turning) 1f else 0f, tween(190), label = "refresh-ring")
     Box(

@@ -73,7 +73,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -121,7 +120,7 @@ internal fun time(sec: Double): String {
 
 internal fun speedLabel(v: Double): String = if (v % 1.0 == 0.0) "${v.toInt()}×" else "${v.toString().trimEnd('0')}×"
 
-/** The first double tap starts a burst. Additional taps advance one step each. */
+/** A double-tap seek burst: consecutive double-taps on the same side within [windowMs] sum up visually (5, 10, 15 s...). */
 internal data class SeekBurst(val side: Int, val seconds: Int, val at: Long)
 
 internal fun nextSeekBurst(current: SeekBurst?, side: Int, stepSec: Int, nowMs: Long, windowMs: Long = 850L): SeekBurst {
@@ -244,8 +243,6 @@ fun PlayerScreen(
         listOfNotNull(PanelTab.Translation, PanelTab.Episodes.takeIf { episodes.size > 1 }, PanelTab.Subs.takeIf { hasSubTracks || hasAudioChoice })
     }
     var burst by remember(session.anime.id, index) { mutableStateOf<SeekBurst?>(null) }
-    var seekTouch by remember { mutableStateOf(Offset.Unspecified) }
-    val rapidSeek = burst != null && seekTouch.isSpecified
     val seekStyle by remember { ctx.container.prefs.seekStyle }.collectAsState(SeekStyle.Arc)
     // Keep high-frequency gesture state inside State holders read only by leaf overlays so PlayerScreen doesn't recompose at 60–120 FPS.
     val levelState = remember { mutableStateOf<Level?>(null) }
@@ -296,10 +293,9 @@ fun PlayerScreen(
         }
     }
 
-    fun seekStep(side: Int, touch: Offset) {
+    fun seekStep(side: Int) {
         if (!player.loaded || player.duration <= 0.0) return
         val now = android.os.SystemClock.uptimeMillis()
-        if (!rapidSeek || burst?.side != side) seekTouch = touch
         player.seekBy(side * stepSec.toDouble())
         burst = nextSeekBurst(burst, side, stepSec, now)
     }
@@ -307,7 +303,6 @@ fun PlayerScreen(
     fun jumpOpening() {
         if (!player.loaded || player.duration <= 0.0) return
         val now = android.os.SystemClock.uptimeMillis()
-        seekTouch = Offset.Unspecified
         player.seekBy(JUMP_SECONDS.toDouble())
         burst = nextSeekBurst(null, 1, JUMP_SECONDS, now)
         menu = null
@@ -425,7 +420,7 @@ fun PlayerScreen(
         // ---- gestures (all disabled while locked) ----
         if (!locked) Box(
             Modifier.fillMaxSize()
-                .pointerInput(rapidSeek, session.anime.id, index, stepSec) {
+                .pointerInput(session.anime.id, index, stepSec) {
                     val topEdge = with(density) { 56.dp.toPx() }
                     val sideEdge = with(density) { 36.dp.toPx() }
                     fun inDeadZone(o: Offset) = o.y < topEdge || o.y > size.height - sideEdge || o.x < sideEdge || o.x > size.width - sideEdge
@@ -433,19 +428,14 @@ fun PlayerScreen(
                         onTap = { o ->
                             if (System.currentTimeMillis() < suppressTap.until) return@detectTapGestures
                             if (inDeadZone(o) && panelNow == null) return@detectTapGestures
-                            when {
-                                panelNow != null -> panel = null
-                                rapidSeek && o.x < size.width / 3f -> seekStep(-1, o)
-                                rapidSeek && o.x > size.width * 2 / 3f -> seekStep(1, o)
-                                else -> { burst = null; controls = !controls; interaction++ }
-                            }
+                            if (panelNow != null) panel = null else { controls = !controls; interaction++ }
                         },
-                        onDoubleTap = if (rapidSeek) null else { o ->
+                        onDoubleTap = { o ->
                             if (System.currentTimeMillis() < suppressTap.until) return@detectTapGestures
                             if (inDeadZone(o) || panelNow != null) return@detectTapGestures
                             when {
-                                o.x < size.width / 3f -> seekStep(-1, o)
-                                o.x > size.width * 2 / 3f -> seekStep(1, o)
+                                o.x < size.width / 3f -> seekStep(-1)
+                                o.x > size.width * 2 / 3f -> seekStep(1)
                                 else -> togglePlay(fromGesture = true)
                             }
                         },
@@ -734,7 +724,7 @@ fun PlayerScreen(
             modifier = Modifier.align(Alignment.Center).padding(top = 130.dp),
         )
 
-        SeekFeedback(burst, seekStyle, seekTouch)
+        SeekFeedback(burst, seekStyle)
 
         // ---- play/pause pop ----
         PopOverlay(pop, Modifier.align(Alignment.Center))

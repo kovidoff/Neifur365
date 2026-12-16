@@ -1,6 +1,5 @@
 package app.neifur
 
-import androidx.compose.ui.geometry.Offset
 import app.neifur.data.SeekStyle
 import app.neifur.data.SettingsBackup
 import app.neifur.player.nextSeekBurst
@@ -18,21 +17,18 @@ class MotionTest {
         SeekStyle.entries.forEach { assertEquals(it, SeekStyle.fromKey(it.key)) }
     }
 
-    @Test fun seekLabelsAreSymmetricAndMoveAwayFromTouch() {
+    @Test fun seekLabelsAreSymmetricAndFixed() {
         for (style in SeekStyle.entries) {
-            fun anchor(side: Int, touch: Offset = Offset.Unspecified) =
-                seekAnchor(style, side, touch, 2400f, 1080f, 2.625f)
-            val a = anchor(-1)
-            val b = anchor(1)
+            val a = seekAnchor(style, -1, 2400f, 1080f)
+            val b = seekAnchor(style, 1, 2400f, 1080f)
             assertEquals(2400f, a.x + b.x, .1f)
-            assertTrue(b.x <= 1920f)
+            assertEquals(a.y, b.y, .1f)
+            assertTrue(b.x <= 2000f)
             if (style == SeekStyle.Pill) {
                 assertEquals(1200f, a.x, .1f)
-                assertTrue(a.y < 540f)
+                assertTrue(a.y < 400f)
             } else {
-                assertTrue(anchor(-1, a).y < a.y - 180)
-                assertTrue(anchor(1, b - Offset(0f, 12f)).y > b.y + 180)
-                assertEquals(b, anchor(1, Offset(2220f, 550f)))
+                assertEquals(540f, a.y, .1f)
             }
         }
     }
