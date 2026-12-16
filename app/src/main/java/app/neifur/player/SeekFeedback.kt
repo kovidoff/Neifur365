@@ -1,10 +1,10 @@
 package app.neifur.player
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -16,7 +16,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,27 +36,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -67,9 +59,7 @@ import app.neifur.data.SeekStyle
 import app.neifur.ui.Nf
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
+import kotlin.math.min
 
 /** Fixed, symmetric anchor point for each seek feedback style so the indicator never jumps around the video. */
 internal fun seekAnchor(style: SeekStyle, side: Int, width: Float, height: Float): Offset = when (style) {
@@ -127,175 +117,79 @@ private fun ArcSeekRipple(burst: SeekBurst?, side: Int, modifier: Modifier) {
     }
 }
 
-private class FlowWave(val id: Long, val progress: Animatable<Float, AnimationVector1D> = Animatable(0f))
-
 /**
- * YouTube-style "Поток" seek feedback:
- * First double-tap glides in a single crisp chevron beside the counter (`+10  >`).
- * Each consecutive double-tap spawns a trailing chevron that glides smoothly into the lead chevron (`+30  >>`),
- * with zero idle pulsing or overlapping stroke vertex dots.
+ * YouTube-style "Поток" seek overlay powered by [FlowSeekMotion]:
+ * - Unfolding chevrons that glide and layer smoothly on consecutive double-taps
+ * - Custom vector digits with optical-center squeeze/release
+ * - Runs on [withFrameMillis] (60/90/120 Hz) only while visible, 0% CPU when idle.
  */
 @Composable
 private fun FlowSeekOverlay(burst: SeekBurst?) {
-    var last by remember { mutableStateOf<SeekBurst?>(null) }
-    var lastTapAt by remember { mutableStateOf(0L) }
-    var lastSide by remember { mutableIntStateOf(0) }
-    val leadProgress = remember { Animatable(0f) }
-    val waves = remember { mutableStateListOf<FlowWave>() }
+    val motion = remember { FlowSeekMotion(groupMs = 850L) }
+    val chevronPath = remember { Path() }
+    var lastBurstAt by remember { mutableLongStateOf(0L) }
+    var lastBurstSide by remember { mutableIntStateOf(0) }
+    var lastBurstSecs by remember { mutableIntStateOf(0) }
+    var frameNow by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(burst?.at, burst?.side) {
-        if (burst == null) return@LaunchedEffect
-        val sameBurst = last != null && lastSide == burst.side && burst.at != lastTapAt && burst.seconds > (last?.seconds ?: 0)
-        last = burst
-        lastTapAt = burst.at
-        lastSide = burst.side
-        if (!sameBurst) {
-            waves.clear()
-            leadProgress.snapTo(0f)
-            leadProgress.animateTo(1f, tween(210, easing = FastOutSlowInEasing))
-        } else {
-            if (leadProgress.value < 1f) leadProgress.snapTo(1f)
-            val wave = FlowWave(burst.at)
-            waves.add(wave)
-            if (waves.size > 3) waves.removeAt(0)
-            launch {
-                wave.progress.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
-                waves.remove(wave)
-            }
+    LaunchedEffect(burst?.at) {
+        if (burst != null && burst.at != lastBurstAt) {
+            val now = SystemClock.uptimeMillis()
+            val continued = motion.visible(now) && burst.side == lastBurstSide && burst.seconds > lastBurstSecs
+            val step = if (continued) burst.seconds - lastBurstSecs else burst.seconds
+            if (!continued) motion.reset()
+            motion.add(burst.side * step, now)
+            lastBurstAt = burst.at
+            lastBurstSide = burst.side
+            lastBurstSecs = burst.seconds
+            frameNow = now
         }
     }
 
-    LaunchedEffect(burst == null) {
-        if (burst == null) {
-            delay(250)
-            waves.clear()
-            last = null
-            lastSide = 0
+    LaunchedEffect(lastBurstAt) {
+        if (lastBurstAt == 0L) return@LaunchedEffect
+        while (true) {
+            val now = withFrameMillis { SystemClock.uptimeMillis() }
+            frameNow = now
+            if (!motion.visible(now)) break
         }
     }
 
-    val shown = burst ?: last ?: return
-    AnimatedVisibility(
-        visible = burst != null,
-        enter = fadeIn(tween(100)),
-        exit = fadeOut(tween(240)),
-    ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val side = shown.side
-            val anchor = seekAnchor(SeekStyle.Flow, side, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
-            val label = (if (side < 0) "−" else "+") + shown.seconds
+    val now = frameNow
+    if (now == 0L || !motion.visible(now)) return
 
-            Box(
-                Modifier
-                    .layout { measurable, bounds ->
-                        val item = measurable.measure(bounds.copy(minWidth = 0, minHeight = 0))
-                        layout(bounds.maxWidth, bounds.maxHeight) {
-                            item.place((anchor.x - item.width / 2f).roundToInt(), (anchor.y - item.height / 2f).roundToInt())
-                        }
-                    }
-                    .drawBehind {
-                        val r = maxOf(size.width, size.height) * 0.8f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                listOf(Color.Black.copy(alpha = 0.32f), Color.Transparent),
-                                center = center,
-                                radius = r,
-                            ),
-                            radius = r,
-                            center = center,
-                        )
-                    }
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    if (side < 0) FlowChevronCanvas(side, Color.White, leadProgress.value, waves.map { it.progress.value }, Modifier.size(30.dp, 22.dp))
-                    Text(
-                        text = label,
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false,
-                        style = Type.Title.copy(
-                            fontSize = 24.sp,
-                            lineHeight = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum",
-                            shadow = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 2f), 10f),
-                        ),
-                    )
-                    if (side > 0) FlowChevronCanvas(side, Color.White, leadProgress.value, waves.map { it.progress.value }, Modifier.size(30.dp, 22.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FlowChevronCanvas(
-    side: Int,
-    color: Color,
-    leadProgress: Float,
-    waveProgresses: List<Float>,
-    modifier: Modifier,
-) {
-    val path = remember { Path() }
-    Canvas(modifier) {
+    Canvas(Modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
-        val strokeWidth = (h * 0.145f).coerceAtLeast(1.8.dp.toPx())
-        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val chevronW = h * 0.44f
-        val topY = h * 0.14f
-        val botY = h * 0.86f
-        val midY = h * 0.5f
-        val restX = w - chevronW - strokeWidth
-        val travel = w * 0.44f
-        val shadowDy = (h * 0.06f).coerceAtMost(1.6.dp.toPx())
-
-        scale(side.toFloat(), 1f) {
-            // Trailing chevrons gliding smoothly into the lead chevron on consecutive taps.
-            for (p in waveProgresses) {
-                val alpha = when {
-                    p < 0.25f -> (p / 0.25f) * 0.62f
-                    p < 0.82f -> 0.62f + ((p - 0.25f) / 0.57f) * 0.33f
-                    else -> ((1f - p) / 0.18f).coerceIn(0f, 1f) * 0.95f
-                }
-                val x = restX - travel * (1f - p)
-                drawSingleChevron(path, x, topY, midY, botY, chevronW, shadowDy, color, alpha, stroke)
-            }
-            // Lead chevron glides smoothly into place on first tap and rests crisp white.
-            val leadX = restX - travel * 0.55f * (1f - leadProgress)
-            drawSingleChevron(path, leadX, topY, midY, botY, chevronW, shadowDy, color, leadProgress.coerceIn(0f, 1f), stroke)
+        if (w <= 0f || h <= 0f) return@Canvas
+        val unit = min(w, h) / 1080f
+        val scale = min(unit * 1.05f, w / 810f)
+        val anchor = seekAnchor(SeekStyle.Flow, motion.direction, w, h)
+        // Subtle radial scrim keeps white vector glyphs legible over bright anime scenes.
+        val scrimRadius = 220f * scale
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(Color.Black.copy(alpha = 0.28f), Color.Transparent),
+                center = anchor,
+                radius = scrimRadius,
+            ),
+            radius = scrimRadius,
+            center = anchor,
+        )
+        withTransform({
+            translate(left = anchor.x, top = anchor.y)
+            scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
+        }) {
+            motion.draw(
+                scope = this,
+                now = now,
+                animate = true,
+                chevronPath = chevronPath,
+                color = Color.White,
+                shadow = true,
+            )
         }
     }
-}
-
-private fun DrawScope.drawSingleChevron(
-    path: Path,
-    x: Float,
-    topY: Float,
-    midY: Float,
-    botY: Float,
-    chevronW: Float,
-    shadowDy: Float,
-    color: Color,
-    alpha: Float,
-    stroke: Stroke,
-) {
-    if (alpha <= 0.01f) return
-    path.reset()
-    path.moveTo(x, topY + shadowDy)
-    path.lineTo(x + chevronW, midY + shadowDy)
-    path.lineTo(x, botY + shadowDy)
-    drawPath(path, Color.Black.copy(alpha = 0.26f * alpha), style = stroke)
-
-    path.reset()
-    path.moveTo(x, topY)
-    path.lineTo(x + chevronW, midY)
-    path.lineTo(x, botY)
-    drawPath(path, color.copy(alpha = alpha), style = stroke)
 }
 
 @Composable
@@ -308,27 +202,48 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
             val shape = RoundedCornerShape(16.dp)
             val border by animateColorAsState(if (active) accent else Nf.Line, label = "seek-border")
             val bg by animateColorAsState(if (active) accent.copy(alpha = 0.10f) else Nf.Ink, label = "seek-bg")
-            val flowLead = remember { Animatable(1f) }
-            val flowWave = remember { Animatable(1f) }
             val arcFade = remember { Animatable(1f) }
+            val previewMotion = remember { FlowSeekMotion(groupMs = 950L) }
+            val previewChevron = remember { Path() }
+            var previewNow by remember { mutableLongStateOf(0L) }
+            var previewAnimated by remember { mutableIntStateOf(0) }
 
             LaunchedEffect(active, seconds, previewTick) {
-                if (!active) {
-                    flowLead.snapTo(1f)
-                    flowWave.snapTo(1f)
-                    arcFade.snapTo(1f)
-                    return@LaunchedEffect
-                }
-                if (style == SeekStyle.Flow) {
-                    flowWave.snapTo(1f)
-                    flowLead.snapTo(0f)
-                    flowLead.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
-                    delay(140)
-                    flowWave.snapTo(0f)
-                    flowWave.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
+                if (style == SeekStyle.Arc) {
+                    if (active) {
+                        arcFade.snapTo(0.45f)
+                        arcFade.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+                    } else {
+                        arcFade.snapTo(1f)
+                    }
                 } else {
-                    arcFade.snapTo(0.45f)
-                    arcFade.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+                    previewMotion.reset()
+                    if (!active) {
+                        val t = SystemClock.uptimeMillis()
+                        previewMotion.add(seconds, t)
+                        previewNow = t
+                        previewAnimated = 0
+                    } else {
+                        previewAnimated = 1
+                        val t1 = SystemClock.uptimeMillis()
+                        previewMotion.add(seconds, t1)
+                        var firedSecond = false
+                        while (true) {
+                            val now = withFrameMillis { SystemClock.uptimeMillis() }
+                            if (!firedSecond && now - t1 >= 340L) {
+                                firedSecond = true
+                                previewMotion.add(seconds, now)
+                            }
+                            previewNow = now
+                            if (!previewMotion.visible(now)) break
+                        }
+                        // Settle on crisp static "+10  >" after the demo finishes so the card is never blank.
+                        previewMotion.reset()
+                        val rest = SystemClock.uptimeMillis()
+                        previewMotion.add(seconds, rest)
+                        previewNow = rest
+                        previewAnimated = 0
+                    }
                 }
             }
 
@@ -342,7 +257,6 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                     .border(1.dp, border, shape)
                     .padding(10.dp),
             ) {
-                // Mini dark player frame preview
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -353,7 +267,6 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                         .clipToBounds(),
                 ) {
                     if (style == SeekStyle.Arc) {
-                        // True curved half-moon side arc matching the real 1.8.0 player ripple
                         Box(
                             Modifier
                                 .align(Alignment.CenterEnd)
@@ -387,29 +300,29 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                             }
                         }
                     } else {
-                        // Clean YouTube "Поток" preview on the right half of the mini frame
-                        Row(
-                            Modifier.align(Alignment.CenterEnd).padding(end = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                "+$seconds",
-                                style = Type.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
-                                color = if (active) Color.White else Nf.TextDim,
-                            )
-                            val waveList = if (flowWave.value < 0.99f) listOf(flowWave.value) else emptyList()
-                            FlowChevronCanvas(
-                                side = 1,
-                                color = if (active) Color.White else Nf.TextDim,
-                                leadProgress = flowLead.value,
-                                waveProgresses = waveList,
-                                modifier = Modifier.size(18.dp, 13.dp),
-                            )
+                        val tint = if (active) Color.White else Nf.TextDim
+                        val anim = previewAnimated == 1
+                        val now = previewNow
+                        Canvas(Modifier.fillMaxSize()) {
+                            if (now == 0L) return@Canvas
+                            val scale = min(size.height / 145f, size.width / 420f)
+                            withTransform({
+                                translate(left = size.width * 0.42f, top = size.height * 0.46f)
+                                scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
+                            }) {
+                                previewMotion.draw(
+                                    scope = this,
+                                    now = now,
+                                    animate = anim,
+                                    chevronPath = previewChevron,
+                                    color = tint,
+                                    shadow = false,
+                                )
+                            }
                         }
                     }
 
-                    // Tiny subtle player timeline at bottom of the mini frame
+                    // Subtle mini player timeline at bottom of the preview frame
                     Box(
                         Modifier
                             .align(Alignment.BottomCenter)

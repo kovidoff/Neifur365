@@ -2,6 +2,7 @@ package app.neifur
 
 import app.neifur.data.SeekStyle
 import app.neifur.data.SettingsBackup
+import app.neifur.player.FlowSeekMotion
 import app.neifur.player.nextSeekBurst
 import app.neifur.player.seekAnchor
 import app.neifur.ui.refreshSweep
@@ -10,6 +11,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MotionTest {
+    @Test fun flowMotionGroupsConsecutiveTapsAndResetsOnOppositeOrTimeout() {
+        val m = FlowSeekMotion(groupMs = 850L)
+        assertEquals(10, m.add(10, 1000L))
+        assertEquals(20, m.add(10, 1400L))
+        assertTrue(m.visible(1900L))
+        assertFalse(m.visible(2600L))
+        assertEquals(-10, m.add(-10, 1500L))
+        assertEquals(-1, m.direction)
+    }
+
     @Test fun oldBackupsAndUnknownStylesDefaultToArc() {
         assertEquals(SeekStyle.Arc, SeekStyle.fromKey(SettingsBackup().seekStyle))
         assertEquals(SeekStyle.Arc, SeekStyle.fromKey(null))
