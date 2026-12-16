@@ -61,7 +61,13 @@ data class Episode(
 ) {
     val number: Int get() = episodeInt?.toInt() ?: 0
     /** "Серия 5", or the site's own label for specials ("OVA", "Фильм"). */
-    val label: String get() = if (episodeInt != null && episodeInt > 0 && episodeFull.contains("сери")) "Серия $number" else episodeFull.ifBlank { "Серия $number" }
+    val label: String get() {
+        val n = episodeInt
+        if (n != null && n > 0 && (episodeFull.isBlank() || episodeFull.contains("сери", ignoreCase = true))) {
+            return if (n % 1.0 == 0.0) "Серия $number" else "Серия $n"
+        }
+        return episodeFull.ifBlank { "Спецвыпуск" }
+    }
 }
 
 private val NON_MAIN_EPISODE_TYPES = setOf("preview", "opening", "ending", "menu", "bonus")

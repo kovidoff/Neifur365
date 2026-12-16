@@ -193,22 +193,25 @@ fun Modifier.shimmer(): Modifier = composed {
 @Composable
 fun PosterImage(url: String?, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
     val ctx = LocalContext.current
+    val source = app.neifur.data.shikimori.usablePoster(url)
+    var failed by remember(source) { mutableStateOf(false) }
+    if (source == null || failed) {
+        Box(modifier.background(Nf.SurfaceHi), contentAlignment = Alignment.Center) {
+            Text("365", style = Type.Label, color = Nf.Violet)
+        }
+        return
+    }
     AsyncImage(
-        model = remember(url, ctx) {
-            ImageRequest.Builder(ctx)
-                .data(url)
-                .apply {
-                    url?.takeIf { it.isNotBlank() }?.let { diskCacheKey(normalizePosterDiskKey(it)) }
-                }
-                .crossfade(180)
-                .build()
+        model = remember(source, ctx) {
+            ImageRequest.Builder(ctx).data(source).diskCacheKey(normalizePosterDiskKey(source))
+                .crossfade(180).build()
         },
+        onError = { failed = true },
         contentDescription = null,
         contentScale = contentScale,
         modifier = modifier.background(Nf.Surface),
     )
 }
-
 fun formatScore(score: Double?): String? = score?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.1f", it) }
 
 @Composable

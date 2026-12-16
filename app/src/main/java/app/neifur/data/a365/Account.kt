@@ -38,8 +38,11 @@ class Account(
     private var refreshJob: Job? = null
 
     /** The start-up check couldn't reach the site (offline): the state shown is a guess until it answers. */
-    @Volatile var unconfirmed = false
-        private set
+    private val _unconfirmed = MutableStateFlow(false)
+    val awaitingConfirmation: StateFlow<Boolean> = _unconfirmed
+    var unconfirmed: Boolean
+        get() = _unconfirmed.value
+        private set(value) { _unconfirmed.value = value }
 
     private suspend fun signIn(p: Profile) {
         val prev = (_state.value as? AccountState.SignedIn)?.profile?.id
@@ -47,9 +50,9 @@ class Account(
         // Never swallow store-switch failures: publishing SignedIn(p) on another user's local store leaks data (SY-02).
         beforeSignIn(p)
         runCatching { prefs.saveProfile(p) }
-        unconfirmed = false
         _expired.value = false
         _state.value = AccountState.SignedIn(p)
+        unconfirmed = false
     }
 
     init {

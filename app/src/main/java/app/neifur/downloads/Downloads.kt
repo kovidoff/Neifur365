@@ -233,7 +233,10 @@ internal fun parseContentRangeTotal(header: String?): Long? {
 private val STRICT_CONTENT_RANGE_REGEX = Regex("""bytes\s+(\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
 
 internal sealed interface DownloadResponseCheck {
-    data class Valid(val isPartial: Boolean, val totalBytes: Long) : DownloadResponseCheck
+    data class Valid(val isPartial: Boolean, val totalBytes: Long, val endExclusive: Long = totalBytes) : DownloadResponseCheck {
+        fun accepts(written: Long, count: Int): Boolean =
+            endExclusive == 0L || written <= endExclusive - count
+    }
     data object RestartFromZero : DownloadResponseCheck
     data class Invalid(val reason: String) : DownloadResponseCheck
 }
@@ -265,10 +268,25 @@ internal fun validateDownloadResponse(
                 return if (existing > 0L) DownloadResponseCheck.RestartFromZero
                 else DownloadResponseCheck.Invalid("Сервер отдал смещённый фрагмент видео")
             }
-            DownloadResponseCheck.Valid(isPartial = existing > 0L, totalBytes = total)
+            if (contentLength >= 0 && contentLength != end - start + 1) {
+                return DownloadResponseCheck.Invalid("Размер фрагмента не совпадает с диапазоном")
+            }
+            DownloadResponseCheck.Valid(isPartial = existing > 0L, totalBytes = total, endExclusive = end + 1)
         }
         in 200..299 -> DownloadResponseCheck.Valid(isPartial = false, totalBytes = contentLength.coerceAtLeast(0L))
         else -> DownloadResponseCheck.Invalid("Сервер видео ответил $code")
+    }
+}
+
+internal fun keepDownloadPart(paused: Boolean, replacementToken: Long?, oldToken: Long) =
+    paused || (replacementToken != null && replacementToken != oldToken)
+
+internal fun cleanupCancelledParts(dir: File, ids: Set<Long>, isClaimed: (Long) -> Boolean) {
+    dir.listFiles()?.forEach { file ->
+        val name = file.name
+        if (!name.startsWith("ep_") || !(name.endsWith(".part") || name.endsWith(".ass") || name.endsWith(".vtt"))) return@forEach
+        val id = name.substringAfter("ep_").substringBefore('_').substringBefore('.').toLongOrNull() ?: return@forEach
+        if (id in ids && !isClaimed(id)) file.delete()
     }
 }
 
@@ -303,6 +321,8 @@ class DownloadManager(
     private val listSer = ListSerializer(DownloadedEpisode.serializer())
     private val indexMutex = Mutex()
     private val queueWriteMutex = Mutex()
+    private val cleanupMutex = Mutex()
+    private val queueVersion = AtomicLong()
     private val tokenGen = AtomicLong(0)
     private val activeTokens = ConcurrentHashMap<Long, Long>()
 
@@ -351,6 +371,7 @@ class DownloadManager(
     )
 
     private fun persistQueueAsync() {
+        val version = queueVersion.incrementAndGet()
         val snap: List<QueuedDownloadDto> = synchronized(queue) {
             val activeMap = _state.value.active
             requests.values.map { req ->
@@ -375,7 +396,7 @@ class DownloadManager(
             }
         }
         scope.launch(Dispatchers.IO) {
-            queueWriteMutex.withLock { writeQueue(snap) }
+            queueWriteMutex.withLock { if (queueVersion.get() == version) writeQueue(snap) }
         }
     }
 
@@ -592,32 +613,36 @@ class DownloadManager(
         }
         _state.update { it.copy(active = it.active - episodeId) }
         persistQueueAsync()
+        cleanupCancelled(setOf(episodeId))
+    }
+
+    private fun cleanupCancelled(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        val previous = currentJob?.takeIf { currentId in ids }
         scope.launch(Dispatchers.IO) {
-            dir.listFiles { _, name ->
-                (name == "ep_$episodeId.mp4.part" || (name.startsWith("ep_${episodeId}_") && name.endsWith(".mp4.part")))
-            }?.forEach { runCatching { it.delete() } }
-            runCatching { File(dir, "ep_$episodeId.ass.part").delete() }
-            if (!_state.value.isDownloaded(episodeId)) {
-                runCatching { File(dir, "ep_$episodeId.ass").delete() }
-                runCatching { File(dir, "ep_$episodeId.vtt").delete() }
+            previous?.join()
+            cleanupMutex.withLock {
+                cleanupCancelledParts(dir, ids) { id ->
+                    synchronized(queue) { id in requests || _state.value.isDownloaded(id) }
+                }
             }
         }
     }
 
     fun cancelAll() {
-        synchronized(queue) {
+        val ids = synchronized(queue) {
+            val cancelled = requests.keys.toSet()
             pausedByUserIds.clear()
             activeTokens.clear()
             pauseForWifiId = null
             queue.clear(); waitingWifi.clear(); requests.clear(); pausedBytes.clear()
+            cancelled
         }
         activeCall?.cancel()
         currentJob?.cancel()
         _state.update { it.copy(active = emptyMap()) }
         persistQueueAsync()
-        scope.launch(Dispatchers.IO) {
-            dir.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { runCatching { it.delete() } }
-        }
+        cleanupCancelled(ids)
     }
 
     fun delete(episodeId: Long) {
@@ -675,7 +700,25 @@ class DownloadManager(
         val intent = Intent(app, DownloadService::class.java)
         runCatching {
             if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent) else app.startService(intent)
+        }.onFailure { serviceStartFailed(it) }
+    }
+
+    internal fun serviceStartFailed(error: Throwable) {
+        DebugLog.e("Downloads", "Foreground service unavailable", error)
+        val message = "Не удалось запустить загрузку. Откройте приложение и повторите"
+        val affected = synchronized(queue) {
+            val pending = requests.values.filter { activeTokens[it.episode.id] == it.token && it.episode.id !in waitingWifi }
+            queue.clear()
+            pending.forEach { activeTokens.remove(it.episode.id, it.token) }
+            pending.associate { req ->
+                val ep = req.episode
+                ep.id to DownloadStatus.Failed(ep.id, req.anime.id, req.anime.title, req.anime.poster, ep.number, ep.label, message)
+            }
         }
+        activeCall?.cancel()
+        currentJob?.cancel()
+        _state.update { it.copy(active = it.active + affected) }
+        persistQueueAsync()
     }
 
     private fun pump() {
@@ -684,7 +727,11 @@ class DownloadManager(
             while (true) {
                 val req = synchronized(queue) { queue.removeFirstOrNull() } ?: break
                 currentId = req.episode.id
-                val job = launch(Dispatchers.IO) { runDownload(req) }
+                val job = launch(Dispatchers.IO) {
+                    // A cleanup that already passed the ownership check must finish before we open the file.
+                    val owned = cleanupMutex.withLock { activeTokens[req.episode.id] == req.token }
+                    if (owned) runDownload(req)
+                }
                 currentJob = job
                 job.join()
                 currentId = null
@@ -800,6 +847,7 @@ class DownloadManager(
             if (videoPart.exists() && !scopedVideoPart.exists()) runCatching { videoPart.delete() }
             var lastErr: Throwable? = null
             var completed = false
+            var reconnects = 0
             for (url in urls) {
                 if (!currentCoroutineContext().isActive || ep.id in pausedByUserIds) throw CancellationException("user-pause")
                 if (pauseForWifiId == ep.id || (wifiOnlyCached && !isOnWifi())) {
@@ -821,6 +869,11 @@ class DownloadManager(
                     try {
                         call.execute().use { resp ->
                             if (resp.code == 416 && existing > 0L) {
+                                // A paused finalization can return an already complete file to .part.
+                                if (resp.header("Content-Range")?.trim() == "bytes */$existing") {
+                                    completed = true
+                                    return@use
+                                }
                                 runCatching { scopedVideoPart.delete() }
                                 if (!restarted416) {
                                     restarted416 = true
@@ -870,6 +923,10 @@ class DownloadManager(
                                         }
                                         val n = input.read(buf)
                                         if (n < 0) break
+                                        if (!valid.accepts(written, n)) {
+                                            out.channel.truncate(if (isPartial) existing else 0L)
+                                            throw ApiError("Видеосервер передал лишние данные")
+                                        }
                                         out.write(buf, 0, n)
                                         written += n
                                         val now = System.currentTimeMillis()
@@ -885,6 +942,9 @@ class DownloadManager(
                             if (written <= 0L) {
                                 runCatching { scopedVideoPart.delete() }
                                 throw ApiError("Скачан пустой файл")
+                            }
+                            if (valid.endExclusive > 0 && written != valid.endExclusive) {
+                                throw ApiError("Размер загруженного фрагмента не совпадает с ожидаемым")
                             }
                             if (total > 0L && written < total) {
                                 if (resp.code == 206 && written > existing && rangeSteps < 32) {
@@ -911,6 +971,11 @@ class DownloadManager(
                         lastErr = e
                         if (pauseForWifiId == ep.id || (wifiOnlyCached && !isOnWifi())) {
                             pauseForWifiId = ep.id
+                        } else if (e is java.io.IOException && reconnects < 2 &&
+                            currentCoroutineContext().isActive && activeTokens[ep.id] == req.token
+                        ) {
+                            kotlinx.coroutines.delay(1000L shl reconnects++)
+                            continue
                         }
                         break
                     } finally {
@@ -958,7 +1023,11 @@ class DownloadManager(
                 commitDownloadedFile(
                     partFile = scopedVideoPart,
                     finalFile = videoFinal,
-                    restorePartOnOwnershipLoss = { synchronized(queue) { ep.id in pausedByUserIds } },
+                    restorePartOnOwnershipLoss = {
+                        synchronized(queue) {
+                            keepDownloadPart(ep.id in pausedByUserIds, requests[ep.id]?.token, req.token)
+                        }
+                    },
                     writeIndex = { finalVideoBytes ->
                         val updated = listOf(savedBase.copy(sizeBytes = finalVideoBytes + (subFinal?.length() ?: 0L))) +
                             previousItems.filterNot { it.episodeId == ep.id }
@@ -966,7 +1035,7 @@ class DownloadManager(
                         writeIndex(updated)
                     },
                     rollbackIndex = {
-                        writeIndex(previousItems)
+                        writeIndex(previousItems).getOrThrow()
                     },
                     commitOwnership = {
                         synchronized(queue) {
@@ -995,7 +1064,7 @@ class DownloadManager(
             if (handleWifiPause()) return
             val (stillCurrent, noReplacement) = synchronized(queue) {
                 val removed = activeTokens.remove(ep.id, req.token)
-                removed to (removed || activeTokens[ep.id] == null)
+                removed to (removed || requests[ep.id] == null)
             }
             if (noReplacement) {
                 dir.listFiles { _, name -> name.startsWith("ep_${ep.id}_") && name.endsWith(".mp4.part") }?.forEach { runCatching { it.delete() } }
@@ -1087,8 +1156,8 @@ internal fun commitDownloadedFile(
         if (installedFinal) {
             if (restorePart && !partFile.exists()) {
                 if (!finalFile.renameTo(partFile)) {
-                    runCatching { finalFile.copyTo(partFile, overwrite = true) }
-                    runCatching { finalFile.delete() }
+                    finalFile.copyTo(partFile, overwrite = true)
+                    finalFile.delete()
                 }
             } else {
                 runCatching { finalFile.delete() }
@@ -1096,8 +1165,8 @@ internal fun commitDownloadedFile(
         }
         if (backedUp && backupFile.exists()) {
             if (!backupFile.renameTo(finalFile)) {
-                runCatching { backupFile.copyTo(finalFile, overwrite = true) }
-                runCatching { backupFile.delete() }
+                backupFile.copyTo(finalFile, overwrite = true)
+                backupFile.delete()
             }
         }
     }
@@ -1129,8 +1198,11 @@ internal fun commitDownloadedFile(
         }
 
         if (!commitOwnership()) {
-            rollbackIndex()
-            restoreFinalFile(restorePart = restorePartOnOwnershipLoss())
+            try {
+                rollbackIndex()
+            } finally {
+                restoreFinalFile(restorePart = restorePartOnOwnershipLoss())
+            }
             throw OwnershipLostException()
         }
 

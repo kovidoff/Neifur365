@@ -311,6 +311,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
     val seekStep = c.prefs.seekStep.eager(10)
     val holdBoost = c.prefs.holdBoost.eager(true)
     val sideGestures = c.prefs.sideGestures.eager(true)
+    val swipeSeek = c.prefs.swipeSeek.eager(true)
     val rememberBrightness = c.prefs.rememberBrightness.eager(false)
     val aniSkip = c.prefs.aniSkip.eager(false)
     val normalizeAudio = c.prefs.normalizeAudio.eager(false)
@@ -323,6 +324,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
     fun setSeekStep(v: Int) = viewModelScope.launch { c.prefs.setSeekStep(v) }
     fun setHoldBoost(on: Boolean) = viewModelScope.launch { c.prefs.setHoldBoost(on) }
     fun setSideGestures(on: Boolean) = viewModelScope.launch { c.prefs.setSideGestures(on) }
+    fun setSwipeSeek(on: Boolean) = viewModelScope.launch { c.prefs.setSwipeSeek(on) }
     fun setRememberBrightness(on: Boolean) = viewModelScope.launch { c.prefs.setRememberBrightness(on) }
     fun setAniSkip(on: Boolean) = viewModelScope.launch { c.prefs.setAniSkip(on) }
     fun setNormalizeAudio(on: Boolean) = viewModelScope.launch { c.prefs.setNormalizeAudio(on) }
@@ -590,6 +592,7 @@ fun SettingsSectionScreen(
     val seekStep by vm.seekStep.collectAsStateWithLifecycle()
     val holdBoost by vm.holdBoost.collectAsStateWithLifecycle()
     val sideGestures by vm.sideGestures.collectAsStateWithLifecycle()
+    val swipeSeek by vm.swipeSeek.collectAsStateWithLifecycle()
     val rememberBrightness by vm.rememberBrightness.collectAsStateWithLifecycle()
     val aniSkip by vm.aniSkip.collectAsStateWithLifecycle()
     val normalizeAudio by vm.normalizeAudio.collectAsStateWithLifecycle()
@@ -699,6 +702,11 @@ fun SettingsSectionScreen(
                             Icons.Rounded.FastForward, "Ускорение при удержании",
                             "Держите палец на видео — серия идёт в 2×", holdBoost,
                         ) { vm.setHoldBoost(it) }
+                        Divider()
+                        ToggleRow(
+                            Icons.Rounded.Replay10, "Перемотка свайпом",
+                            "Проведите по видео влево или вправо", swipeSeek,
+                        ) { vm.setSwipeSeek(it) }
                         Divider()
                         ToggleRow(
                             Icons.Rounded.Tune, "Жесты яркости и громкости",

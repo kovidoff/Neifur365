@@ -146,6 +146,11 @@ internal fun shouldAutoAdvance(
     panelOpen: Boolean,
 ): Boolean = ended && hasNext && !hasFailure && !cancelled && !blocked && foreground && !panelOpen
 
+internal fun adaptPortraitWindow(smallestWidth: Int, multiWindow: Boolean, pip: Boolean) =
+    smallestWidth >= 600 || multiWindow || pip
+
+internal fun canSwipeSeek(enabled: Boolean, pointers: Int) = enabled && pointers == 1
+
 /**
  * PlayerActivity is locked to sensorLandscape, but Android briefly measures it in portrait (maxW < maxH) for 1–2 frames
  * when launching from portrait MainActivity, unlocking a portrait lockscreen, or resuming from a portrait launcher.
@@ -252,6 +257,8 @@ fun PlayerScreen(
     val stepSec by remember { ctx.container.prefs.seekStep }.collectAsState(10)
     val holdBoost by remember { ctx.container.prefs.holdBoost }.collectAsState(true)
     val sideGestures by remember { ctx.container.prefs.sideGestures }.collectAsState(true)
+    val swipeSeek by remember { ctx.container.prefs.swipeSeek }.collectAsState(true)
+    val swipeSeekNow by rememberUpdatedState(swipeSeek)
     val sideGesturesNow by rememberUpdatedState(sideGestures)
     val holdBoostNow by rememberUpdatedState(holdBoost)
     val panelNow by rememberUpdatedState(panel)
@@ -332,11 +339,12 @@ fun PlayerScreen(
     val fillNow = player.fill && panel == null && !inPip
     var winW by remember { mutableIntStateOf(0) }
     var winH by remember { mutableIntStateOf(0) }
-    val subPos = remember(fillNow, aspect, winW, winH) {
-        subPosForFill(fillNow, aspect, maxOf(winW, winH), minOf(winW, winH))
-    }
+    val adaptive = adaptPortraitWindow(
+        LocalConfiguration.current.smallestScreenWidthDp, (ctx as ComponentActivity).isInMultiWindowMode, inPip,
+    )
+    val subPos = remember(fillNow, aspect, winW, winH) { subPosForFill(fillNow, aspect, winW, winH) }
     LaunchedEffect(subPos) { player.setSubPos(subPos) }
-    val rawPortrait = !inPip && winW > 0 && winH > 0 && winW < winH
+    val rawPortrait = !adaptive && winW > 0 && winH > 0 && winW < winH
     var portraitTimedOut by remember { mutableStateOf(false) }
     LaunchedEffect(rawPortrait) {
         if (rawPortrait) {
@@ -353,7 +361,7 @@ fun PlayerScreen(
     // into landscape PlayerActivity so controls never flash sideways mid-rotation (loading starts immediately in parallel).
     var settled by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(220); settled = true }
-    val hideForRotation = inPortraitTransition || (!settled && !inPip)
+    val hideForRotation = inPortraitTransition || (!settled && !adaptive)
     val fixedBuf = remember { intArrayOf(0, 0) }
 
     Box(
@@ -383,7 +391,7 @@ fun PlayerScreen(
             },
             modifier = Modifier
                 .layout { m, c ->
-                    val (fullW, fullH) = resolvePlayerWindowSize(c.maxWidth, c.maxHeight, inPip || portraitTimedOut)
+                    val (fullW, fullH) = resolvePlayerWindowSize(c.maxWidth, c.maxHeight, adaptive || portraitTimedOut)
                     val areaW = (fullW - shift.roundToPx()).coerceAtLeast(1)
                     val areaH = fullH
                     val byHeight = areaH * aspect
@@ -474,7 +482,11 @@ fun PlayerScreen(
                                 val event = awaitPointerEvent()
                                 val pressed = event.changes.count { it.pressed }
                                 if (pressed == 0) break
-                                if (pressed >= 2) {
+                                if (pressed >= 3) {
+                                    suppressTap.until = System.currentTimeMillis() + 380L
+                                    break
+                                }
+                                if (pressed == 2) {
                                     if (!pinchStarted) {
                                         pinchStarted = true
                                         dragActive.value = true
@@ -534,7 +546,10 @@ fun PlayerScreen(
                                     completedCleanly = true
                                     break
                                 }
-                                if (pressedCount > 1) break
+                                if (pressedCount > 1 || event.changes.size > 1) {
+                                    suppressTap.until = System.currentTimeMillis() + 380L
+                                    break
+                                }
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 val delta = change.position - change.previousPosition
                                 if (mode == 0) {
@@ -542,7 +557,7 @@ fun PlayerScreen(
                                     dy += delta.y
                                     if (hypot(dx, dy) > slop) {
                                         mode = when {
-                                            abs(dx) > abs(dy) -> 1
+                                            abs(dx) > abs(dy) -> if (canSwipeSeek(swipeSeekNow, pressedCount)) 1 else -1
                                             !sideGesturesNow -> -1
                                             down.position.x < size.width / 2 -> 2
                                             else -> 3
@@ -961,21 +976,15 @@ private fun SeekRipple(burst: SeekBurst?, side: Int, modifier: Modifier) {
     if (active) secs.intValue = burst!!.seconds
     AnimatedVisibility(active, modifier, enter = fadeIn(tween(120)), exit = fadeOut(tween(340))) {
         Box(
-            Modifier.fillMaxHeight().fillMaxWidth(0.36f)
-                .drawWithCache {
-                    // Cache the soft half-moon gradient for the current size so fade frames never re-allocate Brush.
-                    val r = size.height * 0.95f
-                    val cx = if (side < 0) -r * 0.45f else size.width + r * 0.45f
-                    val center = Offset(cx, size.height / 2)
-                    val brush = Brush.radialGradient(listOf(Color(0x4DFFFFFF), Color(0x1AFFFFFF)), center, r)
-                    onDrawBehind { drawCircle(brush, r, center) }
-                },
+            Modifier.padding(horizontal = 38.dp).clip(RoundedCornerShape(24.dp))
+                .background(Color(0xB3090910)).border(1.dp, Nf.Line, RoundedCornerShape(24.dp))
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(if (side < 0) Icons.Rounded.KeyboardDoubleArrowLeft else Icons.Rounded.KeyboardDoubleArrowRight, null, tint = Color.White, modifier = Modifier.size(40.dp))
+                Icon(if (side < 0) Icons.Rounded.KeyboardDoubleArrowLeft else Icons.Rounded.KeyboardDoubleArrowRight, null, tint = Color.White, modifier = Modifier.size(26.dp))
                 AnimatedContent(secs.intValue, label = "secs", transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith fadeOut(tween(80)) }) { s ->
-                    Text((if (side < 0) "−" else "+") + "$s с", style = Type.Display, color = Color.White)
+                    Text((if (side < 0) "−" else "+") + "$s с", style = Type.Label, color = Color.White)
                 }
             }
         }
@@ -1233,6 +1242,7 @@ private fun SeekBar(
 ) {
     val view = LocalView.current
     var dragging by remember { mutableStateOf(false) }
+    var multiTouch by remember { mutableStateOf(false) }
     var last by remember { mutableDoubleStateOf(0.0) }
     var barWidth by remember { mutableIntStateOf(1) }
     val grow by animateFloatAsState(if (dragging) 1f else 0f, label = "thumb")
@@ -1276,7 +1286,17 @@ private fun SeekBar(
     Box(modifier.height(40.dp).onSizeChanged { barWidth = it.width }) {
         Canvas(
             Modifier.fillMaxSize()
-                .pointerInput(Unit) { detectTapGestures { o -> if (dur > 0.0 && size.width > 0) onCommit((o.x / size.width).coerceIn(0f, 1f) * dur) } }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        multiTouch = currentEvent.changes.size > 1
+                        do {
+                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            if (event.changes.size > 1) multiTouch = true
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
+                .pointerInput(Unit) { detectTapGestures { o -> if (!multiTouch && dur > 0.0 && size.width > 0) onCommit((o.x / size.width).coerceIn(0f, 1f) * dur) } }
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
                         onDragStart = { o ->
@@ -1285,13 +1305,13 @@ private fun SeekBar(
                         },
                         onDragEnd = {
                             if (!dragging) return@detectHorizontalDragGestures
-                            dragging = false; onCommit(last)
+                            dragging = false; if (multiTouch) onCancel() else onCommit(last)
                         },
                         onDragCancel = {
                             if (!dragging) return@detectHorizontalDragGestures
                             dragging = false; onCancel()
                         },
-                    ) { change, _ -> if (dragging) scrubTo(change.position.x, size.width) }
+                    ) { change, _ -> if (dragging && !multiTouch) scrubTo(change.position.x, size.width) }
                 }
         ) {
             val base = (4 + 2 * grow).dp.toPx()

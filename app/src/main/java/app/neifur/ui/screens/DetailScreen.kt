@@ -65,7 +65,7 @@ import androidx.palette.graphics.Palette
 import app.neifur.AnimeStub
 import app.neifur.Container
 import app.neifur.OpenAnime
-import app.neifur.PlaySession
+import app.neifur.data.shikimori.usablePoster
 import app.neifur.container
 import app.neifur.core.ApiError
 import app.neifur.core.normalizePosterDiskKey
@@ -510,21 +510,8 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
     private fun buildTargetIndex(eps: List<Episode>, allHistory: List<WatchEntry>, sid: String?, site: Int): Int {
         if (eps.isEmpty()) return -1
         val last = sid?.let { id -> allHistory.filter { it.animeId == id }.maxByOrNull { it.updatedAt } }
-        val local = when {
-            last == null -> -1
-            !last.finished -> {
-                val byId = last.episodeId?.let { eid -> eps.indexOfFirst { it.id == eid }.takeIf { it >= 0 } }
-                byId ?: eps.indexOfFirst { it.number == last.episode }
-            }
-            else -> {
-                val byIdNext = last.episodeId?.let { eid ->
-                    eps.indexOfFirst { it.id == eid }.takeIf { it >= 0 }?.let { idx -> (idx + 1).takeIf { it < eps.size } }
-                }
-                byIdNext ?: eps.indexOfFirst { it.number > last.episode }.takeIf { it >= 0 } ?: eps.lastIndex
-            }
-        }
-        val fromSite = if (site > 0) eps.indexOfFirst { it.number > site }.takeIf { it >= 0 } ?: eps.lastIndex else -1
-        return maxOf(local, fromSite, 0)
+        val target = last?.let { continueTargetFor(it, site) } ?: ContinuePlayTarget(if (site > 0) site + 1 else 0)
+        return target.indexIn(eps)
     }
 
     /**
@@ -673,7 +660,7 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
         // Locally downloaded episode can play right away even if signed out or offline.
         if (!signedIn && (ep == null || c.downloads.localFile(ep.id) == null)) { askSignIn = true; return }
         val s = series?.stub() ?: stub ?: offlineStub ?: return
-        c.session = PlaySession(s, r.episodes, index, pickKey ?: r.studio?.key, r.studio?.author)
+        c.session = c.playback(s, r.episodes, index, pickKey ?: r.studio?.key, r.studio?.author)
         context.startActivity(Intent(context, PlayerActivity::class.java))
     }
 
@@ -765,7 +752,8 @@ fun DetailScreen(
     val ctx = LocalContext.current
     val container = ctx.container
     val anime = vm.anime
-    val stub = vm.series?.stub()?.copy(poster = vm.stub?.poster ?: vm.series?.posterUrl) ?: vm.stub ?: vm.offlineStub
+    val source = vm.series?.stub() ?: vm.stub ?: vm.offlineStub
+    val stub = source?.copy(poster = usablePoster(source.poster) ?: anime?.poster?.card ?: usablePoster(vm.stub?.poster))
     val favorite by vm.isFavorite.collectAsStateWithLifecycle()
     val account by vm.account.collectAsStateWithLifecycle()
     val signedIn = account is AccountState.SignedIn
@@ -925,29 +913,13 @@ fun DetailScreen(
                 }
             }
 
-            val shareScope = rememberCoroutineScope()
-            val canShare = vm.seriesId != null && stub != null
-            CollapsingBar(
-                stub?.title.orEmpty(),
-                listState,
-                onBack = onBack,
-                onShare = if (canShare) ({
-                    val sid = vm.seriesId!!
-                    val title = stub!!.title
-                    shareScope.launch {
-                        val base = runCatching { ctx.container.a365.baseUrl() }.getOrDefault("https://anime365.ru")
-                        val shareText = "$title\n$base/catalog/$sid"
-                        runCatching {
-                            ctx.startActivity(
-                                Intent.createChooser(
-                                    Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, shareText),
-                                    "Поделиться",
-                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }
-                    }
-                }) else null,
-            )
+            var actions by remember(id) { mutableStateOf(false) }
+            CollapsingBar(stub?.title.orEmpty(), listState, onBack,
+                onActions = if (stub != null) ({ actions = true }) else null)
+            if (actions && stub != null) {
+                val malId = stub.malId.takeIf { it > 0 } ?: anime?.id?.toLongOrNull()
+                TitleActions(stub.title, vm.seriesId?.toLongOrNull(), malId) { actions = false }
+            }
 
             NfToast(
                 message = if (sheet == null) vm.notice else null,
@@ -1362,9 +1334,10 @@ private fun DetailTitleBlock(stub: AnimeStub?, anime: Anime?, titleSize: android
         Text(
             stub?.title.orEmpty(), style = Type.Display.copy(fontSize = titleSize, lineHeight = titleSize * 1.24f), color = Nf.Text,
             maxLines = 4, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.copyTitleOnHold(stub?.title.orEmpty()),
         )
         anime?.name?.takeIf { it != stub?.title }?.let {
-            Text(it, style = Type.Caption, color = Nf.TextMute, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+            Text(it, style = Type.Caption, color = Nf.TextMute, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp).copyTitleOnHold(it))
         }
         val score = formatScore(anime?.score ?: stub?.score)
         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1532,8 +1505,8 @@ private fun WatchButton(
         needSignIn -> "Войти и смотреть"
         ready?.started == false -> if (isMovie || eps.size == 1) "Смотреть" else "Начать просмотр"
         isMovie || eps.size == 1 -> if (resuming) "Продолжить" else "Смотреть"
-        resuming -> "Продолжить · серия ${target.number}"
-        else -> "Смотреть · серия ${target.number}"
+        resuming -> "Продолжить · ${target.label.replaceFirstChar { it.lowercase() }}"
+        else -> "Смотреть · ${target.label.replaceFirstChar { it.lowercase() }}"
     }
     val progress = if (resuming) last!!.progress else 0f
     val active = target != null
@@ -2261,15 +2234,15 @@ private fun thumb(v: Video): String? {
 }
 
 @Composable
-private fun CollapsingBar(title: String, listState: LazyListState, onBack: () -> Unit, onShare: (() -> Unit)? = null) {
+private fun CollapsingBar(title: String, listState: LazyListState, onBack: () -> Unit, onActions: (() -> Unit)? = null) {
     val collapsed by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 520 } }
     val barAlpha by animateFloatAsState(if (collapsed) 1f else 0f, tween(220), label = "bar")
     Box(
         Modifier.fillMaxWidth().graphicsLayer { alpha = barAlpha }.background(Nf.Ink.copy(alpha = 0.96f))
             .then(if (collapsed) Modifier.clickable(remember { MutableInteractionSource() }, null) {} else Modifier)
-            .statusBarsPadding().height(58.dp).padding(start = 70.dp, end = if (onShare != null) 70.dp else 20.dp),
+            .statusBarsPadding().height(58.dp).padding(start = 70.dp, end = if (onActions != null) 70.dp else 20.dp),
         contentAlignment = Alignment.CenterStart,
-    ) { Text(title, style = Type.Title, color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    ) { Text(title, modifier = if (collapsed) Modifier.copyTitleOnHold(title) else Modifier, style = Type.Title, color = Nf.Text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     Box(
         Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
@@ -2278,11 +2251,11 @@ private fun CollapsingBar(title: String, listState: LazyListState, onBack: () ->
                 .background(Color(0x99090910)).border(1.dp, Color(0x14FFFFFF), CircleShape).pressable(0.88f, onClick = onBack),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = Nf.Text, modifier = Modifier.size(22.dp)) }
-        if (onShare != null) Box(
+        if (onActions != null) Box(
             Modifier.align(Alignment.CenterEnd).size(42.dp).clip(CircleShape)
-                .background(Color(0x99090910)).border(1.dp, Color(0x14FFFFFF), CircleShape).pressable(0.88f, onClick = onShare),
+                .background(Color(0x99090910)).border(1.dp, Color(0x14FFFFFF), CircleShape).pressable(0.88f, onClick = onActions),
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Rounded.Share, "Поделиться", tint = Nf.Text, modifier = Modifier.size(20.dp)) }
+        ) { Icon(Icons.Rounded.MoreVert, "Действия с тайтлом", tint = Nf.Text, modifier = Modifier.size(20.dp)) }
     }
 }
 

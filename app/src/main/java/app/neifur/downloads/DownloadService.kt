@@ -35,10 +35,16 @@ class DownloadService : Service() {
         lastStartId = startId
         ensureChannel()
         val initial = buildNotification(applicationContext.container.downloads.state.value)
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIF_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, initial)
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIF_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, initial)
+            }
+        } catch (e: RuntimeException) {
+            applicationContext.container.downloads.serviceStartFailed(e)
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
         if (intent?.action == ACTION_CANCEL) {
             applicationContext.container.downloads.cancelAll()

@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.neifur.PlaySession
 import app.neifur.container
 import app.neifur.data.WatchEntry
 import app.neifur.data.findForEpisode
@@ -67,7 +66,7 @@ fun playDownloaded(ctx: Context, anime: DownloadedAnime, startEpisodeId: Long? =
         }
     }
     val chosen = anime.episodes[idx]
-    ctx.container.session = PlaySession(
+    ctx.container.session = ctx.container.playback(
         anime = anime.stub(),
         episodes = anime.episodes.map { it.toEpisode() },
         index = idx,

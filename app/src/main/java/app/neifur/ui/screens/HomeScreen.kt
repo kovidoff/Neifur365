@@ -71,7 +71,7 @@ import androidx.lifecycle.viewModelScope
 import app.neifur.AnimeStub
 import app.neifur.Container
 import app.neifur.OpenAnime
-import app.neifur.PlaySession
+import app.neifur.data.a365.Episode
 import app.neifur.core.runCatchingCancellable
 import app.neifur.core.userMessage
 import app.neifur.data.CachedHomeFeed
@@ -124,23 +124,73 @@ data class HomeFeed(
     val winter: List<Series> = emptyList(),
 )
 
-class HomeVm(private val c: Container) : ViewModel() {
+abstract class PlaybackVm(protected val c: Container) : ViewModel() {
+    val lists = c.lists.state
+    val watchNext = c.lists.watchNext
+    val downloads = c.downloads.state
+    val history = c.historyState
+    val picks = c.picksState
+    var quickPlayBusyId by mutableStateOf<String?>(null)
+        private set
+    private var quickPlayJob: Job? = null
+
+    fun quickPlay(
+        ctx: Context,
+        stub: AnimeStub,
+        targetEpisodeNumber: Int? = null,
+        targetEpisodeId: Long? = null,
+        openFallback: () -> Unit,
+    ) {
+        if (quickPlayBusyId == stub.id) return
+        quickPlayJob?.cancel()
+        val offlineGroup = downloads.value.byAnime().firstOrNull { it.animeId == stub.id }
+        val offlineMatch = offlineGroup?.episodes?.firstOrNull { ep ->
+            if (targetEpisodeId != null) ep.episodeId == targetEpisodeId
+            else targetEpisodeNumber != null && ep.episodeNumber == targetEpisodeNumber
+        }
+        val allowOfflineFallback = !c.online.value && targetEpisodeId == null && targetEpisodeNumber == null
+        if (offlineGroup != null && (offlineMatch != null || allowOfflineFallback)) {
+            playDownloaded(ctx, offlineGroup, startEpisodeId = offlineMatch?.episodeId, history = history.value)
+            return
+        }
+        val pick = picks.value[stub.id]
+        val seriesId = stub.id.toLongOrNull()
+        if (seriesId == null || !c.online.value || (pick.isNullOrBlank() && targetEpisodeId == null)) {
+            openFallback()
+            return
+        }
+        val ownerGen = c.account.generation
+        quickPlayBusyId = stub.id
+        quickPlayJob = viewModelScope.launch {
+            try {
+                val series = runCatchingCancellable { c.a365.series(seriesId) }.getOrNull()
+                if (!currentCoroutineContext().isActive || c.account.generation != ownerGen) return@launch
+                val eps = series?.playable.orEmpty()
+                if (eps.isEmpty() || (targetEpisodeId != null && eps.none { it.id == targetEpisodeId })) {
+                    openFallback()
+                    return@launch
+                }
+                val index = ContinuePlayTarget(targetEpisodeNumber ?: 0, targetEpisodeId).indexIn(eps)
+                if (!currentCoroutineContext().isActive || c.account.generation != ownerGen) return@launch
+                c.session = c.playback(series?.stub() ?: stub, eps, index, pick, null)
+                ctx.startActivity(Intent(ctx, PlayerActivity::class.java))
+            } finally {
+                if (quickPlayBusyId == stub.id) quickPlayBusyId = null
+            }
+        }
+    }
+}
+
+class HomeVm(c: Container) : PlaybackVm(c) {
+    var refreshError by mutableStateOf<String?>(null)
+        private set
     val feed = MutableStateFlow<Load<HomeFeed>>(Load.Loading)
     val schedule = MutableStateFlow<List<Anime>>(emptyList())
     var refreshing by mutableStateOf(false)
         private set
     /** Rows that already played their entrance: scrolling back to them must not replay it. */
     val appeared = HashSet<String>()
-    /** The viewer's Anime 365 lists and watch-next queue, shared across screens. */
-    val lists = c.lists.state
-    val watchNext = c.lists.watchNext
-    val downloads = c.downloads.state
-    val history = c.historyState
-    val picks = c.picksState
     val wrappedDismissed = c.wrappedDismissedState
-    var quickPlayBusyId by mutableStateOf<String?>(null)
-        private set
-    private var quickPlayJob: Job? = null
     private var scheduleJob: Job? = null
     private var feedJob: Job? = null
     private var winterJob: Job? = null
@@ -190,59 +240,6 @@ class HomeVm(private val c: Container) : ViewModel() {
     fun forgetHistory(animeId: String) = viewModelScope.launch { c.prefs.removeFromHistory(animeId) }
     fun dismissWrapped() = viewModelScope.launch { c.prefs.setWrappedDismissed(true) }
 
-    fun quickPlay(
-        ctx: Context,
-        stub: AnimeStub,
-        targetEpisodeNumber: Int? = null,
-        targetEpisodeId: Long? = null,
-        openFallback: () -> Unit,
-    ) {
-        if (quickPlayBusyId == stub.id) return
-        quickPlayJob?.cancel()
-        val offlineGroup = downloads.value.byAnime().firstOrNull { it.animeId == stub.id }
-        val offlineMatch = offlineGroup?.episodes?.firstOrNull { ep ->
-            if (targetEpisodeId != null) ep.episodeId == targetEpisodeId
-            else targetEpisodeNumber != null && ep.episodeNumber == targetEpisodeNumber
-        }
-        val allowOfflineFallback = !c.online.value && targetEpisodeId == null
-        if (offlineGroup != null && (offlineMatch != null || allowOfflineFallback)) {
-            playDownloaded(ctx, offlineGroup, startEpisodeId = offlineMatch?.episodeId, history = history.value)
-            return
-        }
-        val pick = picks.value[stub.id]
-        val seriesId = stub.id.toLongOrNull()
-        if (pick.isNullOrBlank() || seriesId == null) {
-            openFallback()
-            return
-        }
-        quickPlayBusyId = stub.id
-        quickPlayJob = viewModelScope.launch {
-            try {
-                val series = runCatchingCancellable { c.a365.series(seriesId) }.getOrNull()
-                if (!currentCoroutineContext().isActive) return@launch
-                val eps = series?.playable.orEmpty()
-                if (eps.isEmpty()) {
-                    openFallback()
-                    return@launch
-                }
-                val index = when {
-                    targetEpisodeId != null -> eps.indexOfFirst { it.id == targetEpisodeId }
-                        .takeIf { it >= 0 }
-                        ?: targetEpisodeNumber?.let { n -> eps.indexOfFirst { it.number >= n }.takeIf { it >= 0 } }
-                        ?: 0
-                    targetEpisodeNumber != null -> eps.indexOfFirst { it.number >= targetEpisodeNumber }
-                        .takeIf { it >= 0 } ?: eps.lastIndex
-                    else -> 0
-                }
-                if (!currentCoroutineContext().isActive) return@launch
-                c.session = PlaySession(series?.stub() ?: stub, eps, index, pick, null)
-                ctx.startActivity(Intent(ctx, PlayerActivity::class.java))
-            } finally {
-                if (quickPlayBusyId == stub.id) quickPlayBusyId = null
-            }
-        }
-    }
-
     fun loadSchedule(force: Boolean = false) {
         scheduleJob?.cancel()
         scheduleJob = viewModelScope.launch {
@@ -283,6 +280,8 @@ class HomeVm(private val c: Container) : ViewModel() {
     }
 
     fun load(pull: Boolean = false) {
+        if (pull && refreshing) return
+        refreshError = null
         feedJob?.cancel()
         val hasReady = feed.value is Load.Ready
         if (pull && hasReady) refreshing = true else if (!hasReady) feed.value = Load.Loading
@@ -330,7 +329,7 @@ class HomeVm(private val c: Container) : ViewModel() {
                         )
                     }
                 },
-                { if (!pull && !hasReady) feed.value = Load.Error(it.userMessage()) },
+                { if (hasReady) refreshError = it.userMessage() else feed.value = Load.Error(it.userMessage()) },
             )
             refreshing = false
         }
@@ -345,11 +344,7 @@ internal fun filterWatchNextForHome(
     listed: Map<Long, ListedTitle> = emptyMap(),
     listsLoaded: Boolean = false,
 ): List<WatchNextItem> = items.filter { item ->
-    if (listsLoaded) {
-        listed[item.series.id]?.status == ListStatus.Watching
-    } else {
-        item.listStatus == ListStatus.Watching
-    }
+    item.listStatus == ListStatus.Watching && (!listsLoaded || listed[item.series.id]?.status == ListStatus.Watching)
 }
 
 /** Filters out fully finished / dropped titles from "Продолжить просмотр" while keeping full watch history intact. */
@@ -370,6 +365,7 @@ fun HomeScreen(
     onSearch: () -> Unit,
     onDownloads: () -> Unit = {},
     onSchedule: () -> Unit = {},
+    onWatchNext: () -> Unit = {},
     onOpenWrapped: () -> Unit = {},
 ) {
     val vm = nfViewModel { HomeVm(it) }
@@ -454,7 +450,7 @@ fun HomeScreen(
         val f = feed
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         NfPullToRefreshBox(
-            isRefreshing = vm.refreshing,
+            isRefreshing = vm.refreshing || (lists.loading && lists.loaded),
             onRefresh = { vm.load(pull = true); vm.refreshLists(force = true); vm.loadSchedule(force = true) },
             indicatorTopPadding = statusTop + 66.dp,
             modifier = Modifier.fillMaxSize(),
@@ -513,6 +509,7 @@ fun HomeScreen(
                         if (winterActive) filterWinterSeasonRow(data?.winter, data?.ongoing) else emptyList()
                     }
                     LazyColumn(state = listState, contentPadding = PaddingValues(bottom = bottomBarContentPadding())) {
+                        val issue = lists.error ?: lists.queueError ?: vm.refreshError
                         when (heroStyle) {
                             HomeHeroStyle.Poster -> item(key = "hero", contentType = "hero") {
                                 val heroVisible by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
@@ -530,6 +527,13 @@ fun HomeScreen(
                             HomeHeroStyle.None -> item(key = "hero-clearance", contentType = "spacer") {
                                 Spacer(Modifier.statusBarsPadding().height(60.dp))
                             }
+                        }
+
+                        if (issue != null) item(key = "refresh-error") {
+                            InlineRetryBanner("Не удалось обновить данные. $issue", {
+                                vm.load(pull = true)
+                                vm.refreshLists(force = true)
+                            }, Modifier.padding(horizontal = padH, vertical = 10.dp))
                         }
                         if (cont.isNotEmpty()) item(key = "continue", contentType = "continue") {
                             Appear("continue", 0, vm.appeared) {
@@ -573,9 +577,10 @@ fun HomeScreen(
                                 TodayTickerCard(todayUpcoming, now, padH, open, onSchedule) { s -> showQuick(s, null, "today", false) }
                             }
                         }
-                        if (watchNextItems.isNotEmpty()) item(key = "watch-next", contentType = "watch-next") {
+                        if (watchNext.isNotEmpty()) item(key = "watch-next", contentType = "watch-next") {
                             Appear("watch-next", 2, vm.appeared) {
                                 WatchNextRow(
+                                    onAll = onWatchNext,
                                     items = watchNextItems,
                                     listed = lists.titles,
                                     picks = picks,
@@ -1402,77 +1407,99 @@ private fun WatchNextRow(
     busyId: String?,
     layout: ScreenLayout,
     open: OpenAnime,
+    onAll: () -> Unit,
     onQuickPlay: (WatchNextItem, AnimeStub) -> Unit,
     onLongPress: (AnimeStub, Series?) -> Unit = { _, _ -> },
 ) {
     Column(Modifier.padding(top = 22.dp)) {
-        SectionTitle("Серии к просмотру", horizontalPadding = layout.horizontalPadding)
+        SectionTitle("Серии к просмотру", horizontalPadding = layout.horizontalPadding) {
+            Row(Modifier.clip(CircleShape).pressable(onClick = onAll).padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Все", style = Type.Label, color = LocalAccent.current)
+                Icon(Icons.Rounded.ChevronRight, null, tint = LocalAccent.current, modifier = Modifier.size(18.dp))
+            }
+        }
+        if (items.isEmpty()) {
+            Text("Нет новых серий в «Смотрю»", style = Type.Caption, color = Nf.TextMute,
+                modifier = Modifier.padding(horizontal = layout.horizontalPadding))
+            return@Column
+        }
         Spacer(Modifier.height(14.dp))
         LazyRow(
             contentPadding = PaddingValues(horizontal = layout.horizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(if (layout.isTablet) 14.dp else 12.dp),
         ) {
             items(items, key = { "${it.series.id}-${it.episode.id}" }) { item ->
-                val series = listed[item.series.id]?.series
-                val stub = series?.stub() ?: AnimeStub(item.series.id.toString(), item.series.title, item.series.posterUrl)
-                val badgeBg = if (item.isNewRelease) Nf.Mint else Color(0xCC0B0C10)
-                val badgeFg = if (item.isNewRelease) Nf.Ink else Nf.Text
-                val canQuickPlay = picks.containsKey(stub.id) || offlineAnimeIds.contains(stub.id)
-                val isBusy = busyId == stub.id
-                Column(
-                    Modifier.width(layout.posterCardWidth).pressable(onLongClick = { onLongPress(stub, series) }) { open(stub, "watch-next") },
+                WatchNextCard(item, listed[item.series.id]?.series, picks, offlineAnimeIds, busyId, open,
+                    Modifier.width(layout.posterCardWidth), "watch-next", onQuickPlay, onLongPress)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WatchNextCard(
+    item: WatchNextItem, series: Series?, picks: Map<String, String>, offlineAnimeIds: Set<String>,
+    busyId: String?, open: OpenAnime, modifier: Modifier, origin: String,
+    onQuickPlay: (WatchNextItem, AnimeStub) -> Unit, onLongPress: ((AnimeStub, Series?) -> Unit)? = null,
+) {
+    val stub = series?.stub() ?: AnimeStub(item.series.id.toString(), item.series.title, item.series.posterUrl)
+    val badgeBg = if (item.isNewRelease) Nf.Mint else Color(0xCC0B0C10)
+    val badgeFg = if (item.isNewRelease) Nf.Ink else Nf.Text
+    val grid = origin == "watch-all"
+    val canQuickPlay = grid || picks.containsKey(stub.id) || offlineAnimeIds.contains(stub.id)
+    val isBusy = busyId == stub.id
+    Column(
+        modifier.pressable(onLongClick = onLongPress?.let { action -> { action(stub, series) } }) { open(stub, origin) },
+    ) {
+        // The badge lives inside the shared poster, so it travels with it instead of popping in after.
+        Box(Modifier.sharedPoster("poster/$origin/${stub.id}").fillMaxWidth().aspectRatio(0.7f).clip(PosterShape)) {
+            PosterImage(item.series.posterUrl ?: series?.posterUrl ?: series?.posterUrlSmall, Modifier.fillMaxSize())
+            val badgeShape = RoundedCornerShape(8.dp)
+            Text(
+                item.episode.label,
+                style = Type.Caption,
+                color = badgeFg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 7.dp, bottom = 7.dp, end = if (canQuickPlay && !grid) 44.dp else 7.dp)
+                    .clip(badgeShape)
+                    .background(badgeBg)
+                    .then(if (item.isNewRelease) Modifier else Modifier.border(1.dp, Nf.Line, badgeShape))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            )
+            if (canQuickPlay) {
+                Box(
+                    Modifier
+                        .align(if (grid) Alignment.TopEnd else Alignment.BottomEnd)
+                        .padding(7.dp)
+                        .size(if (grid) 38.dp else 32.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xD90B0C10))
+                        .border(1.dp, Nf.Line, CircleShape)
+                        .pressable(0.9f) { onQuickPlay(item, stub) },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    // The badge lives inside the shared poster, so it travels with it instead of popping in after.
-                    Box(Modifier.sharedPoster("poster/watch-next/${stub.id}").fillMaxWidth().aspectRatio(0.7f).clip(PosterShape)) {
-                        PosterImage(item.series.posterUrl ?: series?.posterUrl ?: series?.posterUrlSmall, Modifier.fillMaxSize())
-                        val badgeShape = RoundedCornerShape(8.dp)
-                        Text(
-                            item.episode.label,
-                            style = Type.Caption,
-                            color = badgeFg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(start = 7.dp, bottom = 7.dp, end = if (canQuickPlay) 44.dp else 7.dp)
-                                .clip(badgeShape)
-                                .background(badgeBg)
-                                .then(if (item.isNewRelease) Modifier else Modifier.border(1.dp, Nf.Line, badgeShape))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                        )
-                        if (canQuickPlay) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(7.dp)
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xD90B0C10))
-                                    .border(1.dp, Nf.Line, CircleShape)
-                                    .pressable(0.9f) { onQuickPlay(item, stub) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (isBusy) {
-                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Nf.Mint)
-                                } else {
-                                    Icon(Icons.Rounded.PlayArrow, "Смотреть серию", tint = Nf.Text, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
+                    if (isBusy) {
+                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Nf.Mint)
+                    } else {
+                        Icon(Icons.Rounded.PlayArrow, "Смотреть серию", tint = Nf.Text, modifier = Modifier.size(18.dp))
                     }
-                    Spacer(Modifier.height(9.dp))
-                    Text(item.series.title, style = Type.Label, color = Nf.Text, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        item.displayDate.text.ifBlank { item.episode.label },
-                        style = Type.Caption,
-                        color = if (item.isNewRelease) Nf.Mint else Nf.TextMute,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
                 }
             }
         }
+        Spacer(Modifier.height(9.dp))
+        Text(item.series.title, style = Type.Label, color = Nf.Text, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(
+            item.displayDate.text.ifBlank { if (item.listStatus == ListStatus.Planned) "В планах" else "Смотрю" },
+            style = Type.Caption,
+            color = if (item.isNewRelease) Nf.Mint else Nf.TextMute,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 2.dp),
+        )
     }
 }
 
@@ -1615,11 +1642,14 @@ private fun TodayTickerCard(
  */
 fun continueLine(e: WatchEntry, listed: ListedTitle?): Pair<String, Float> {
     val w = listed?.entry?.watched ?: 0
-    if (w >= e.episode && w > 0) {
+    val target = continueTargetFor(e, w)
+    if (target.episodeNumber != e.episode) {
         val total = listed?.total
-        return if (total != null && w >= total) "Все серии просмотрены" to 1f else "Дальше серия ${w + 1}" to 0f
+        return if (total != null && target.episodeNumber > total) "Все серии просмотрены" to 1f
+        else "Дальше серия ${target.episodeNumber}" to 0f
     }
-    return if (e.finished) "Серия ${e.episode} просмотрена" to 1f else "Серия ${e.episode} · ${remaining(e)}" to e.progress
+    val label = e.episodeLabel?.takeIf { it.isNotBlank() } ?: "Серия ${e.episode}"
+    return "$label · ${remaining(e)}" to e.progress
 }
 
 fun remaining(e: WatchEntry): String {
@@ -1713,7 +1743,15 @@ internal data class ContinuePlayTarget(
  * and unfinished episodes resume the exact tracked [WatchEntry.episodeId] (including 12.5).
  */
 internal fun continueTargetFor(e: WatchEntry, listWatched: Int): ContinuePlayTarget = when {
-    listWatched > e.episode && listWatched > 0 -> ContinuePlayTarget(episodeNumber = listWatched + 1)
+    e.episode > 0 && listWatched > e.episode -> ContinuePlayTarget(episodeNumber = listWatched + 1)
     e.finished -> ContinuePlayTarget(episodeNumber = maxOf(e.episode, listWatched) + 1)
     else -> ContinuePlayTarget(episodeNumber = e.episode, episodeId = e.episodeId)
+}
+
+internal fun ContinuePlayTarget.indexIn(episodes: List<Episode>): Int {
+    if (episodes.isEmpty()) return -1
+    episodeId?.let { id ->
+        episodes.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { return it }
+    }
+    return episodes.indexOfFirst { it.number >= episodeNumber }.takeIf { it >= 0 } ?: episodes.lastIndex
 }

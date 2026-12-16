@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.neifur.AnimeStub
 import app.neifur.PlaySession
+import app.neifur.data.a365.AccountState
 import app.neifur.data.a365.Episode
 import kotlinx.serialization.json.jsonObject
 import app.neifur.container
@@ -163,12 +164,25 @@ class PlayerActivity : ComponentActivity() {
             overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
             overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
         }
-        // On Activity recreation (config change / process death), prefer the persisted latest episode/pick over a stale container.session.
-        val s = (if (savedInstanceState != null) restoreSession() else null)?.also { container.session = it }
-            ?: container.session
-            ?: savedInstanceState?.let { restoreSession() }?.also { container.session = it }
-        if (s == null) { finish(); return }
+        // Keep the live generation on recreation. Disk state is only used after process death.
+        val s = container.session ?: savedInstanceState?.let { restoreSession() }?.also { container.session = it }
+        if (s == null || (container.account.state.value != AccountState.Unknown && !s.belongsTo(container.account))) {
+            if (container.session === s) container.session = null
+            finish()
+            return
+        }
         sessionState = s
+        lifecycleScope.launch {
+            container.account.state.collect { state ->
+                if (state == AccountState.Unknown) return@collect
+                val active = sessionState ?: return@collect
+                if (!active.belongsTo(container.account)) {
+                    if (container.session === active) container.session = null
+                    synchronized(deleteOnClose) { deleteOnClose.clear() }
+                    finish()
+                }
+            }
+        }
         resolvedMalId = s.anime.malId
         index = s.index
         pick = s.pick
@@ -375,7 +389,7 @@ class PlayerActivity : ComponentActivity() {
         val next = container.session ?: return
         val cur = sessionState
         val sameEpId = cur?.episodes?.getOrNull(index)?.id == next.episodes.getOrNull(next.index)?.id
-        if (cur != null && cur.anime.id == next.anime.id && index == next.index && sameEpId && pick == next.pick && cur.episodes.size == next.episodes.size) return
+        if (cur != null && cur.matches(next.ownerId, next.ownerGen) && cur.anime.id == next.anime.id && index == next.index && sameEpId && pick == next.pick && cur.episodes.size == next.episodes.size) return
         if (::player.isInitialized && player.loaded) saveProgress()
         // Stop old playback and clear active ownership BEFORE swapping sessionState so PL-01 cross-writes never happen.
         if (::player.isInitialized) player.stop()
@@ -558,7 +572,7 @@ class PlayerActivity : ComponentActivity() {
                 streamPaused = preservePaused
                 playingIndex = i; playingTr = tr
                 recoverJob?.cancel()
-                persistPick?.let { c.prefs.setPick(session.anime.id, it) }
+                persistPick?.takeIf { session.belongsTo(c.account) }?.let { c.prefs.setPick(session.anime.id, it) }
                 player.load(streamUrls.first(), start, streamSub, streamRef) { (backgrounded && !inPip) || streamPaused }
                 watchOpening(ep.id, start)
             }.onFailure {
@@ -606,13 +620,16 @@ class PlayerActivity : ComponentActivity() {
     private fun markIfWatched(snapSession: PlaySession = session) {
         val tr = playingTr ?: return
         if (!player.loaded || player.duration <= 0 || player.position / player.duration < 0.85 || tr.id in marked) return
-        val ownerId = container.account.profile?.id ?: return
-        val ownerGen = container.account.generation
+        val ownerId = snapSession.ownerId ?: return
+        val ownerGen = snapSession.ownerGen
+        if (!snapSession.belongsTo(container.account)) return
         val animeId = snapSession.anime.id.toLongOrNull() ?: 0L
         marked += tr.id
         container.scope.launch {
-            if (!container.online.value) {
-                container.prefs.enqueuePendingWatched(tr.id, animeId, expectedOwnerId = ownerId)
+            fun current() = snapSession.belongsTo(container.account)
+            if (!current()) return@launch
+            if (!container.online.value || container.account.unconfirmed) {
+                container.prefs.enqueuePendingWatched(tr.id, animeId, ownerId, ::current)
                 return@launch
             }
             runCatching { container.a365.markWatched(tr.id) }
@@ -622,7 +639,7 @@ class PlayerActivity : ComponentActivity() {
                 }
                 .onFailure { e ->
                     if (e !is ApiHttpError || (e.code != 422 && e.code != 404)) {
-                        container.prefs.enqueuePendingWatched(tr.id, animeId, expectedOwnerId = ownerId)
+                        if (current()) container.prefs.enqueuePendingWatched(tr.id, animeId, ownerId, ::current)
                     }
                 }
         }
@@ -824,6 +841,7 @@ class PlayerActivity : ComponentActivity() {
     private fun saveProgress() {
         if (!::player.isInitialized || !player.loaded || player.duration <= 0) return
         val snapSession = sessionState ?: return
+        if (!snapSession.belongsTo(container.account)) return
         val ep = snapSession.episodes.getOrNull(playingIndex) ?: return
         markIfWatched(snapSession)
         val entry = WatchEntry(
@@ -843,8 +861,9 @@ class PlayerActivity : ComponentActivity() {
                 if (entry.finished) deleteOnClose += ep.id else deleteOnClose -= ep.id
             }
         }
-        val ownerId = container.account.profile?.id
-        container.scope.launch { container.prefs.saveProgress(entry, expectedOwnerId = ownerId) }
+        container.scope.launch {
+            container.prefs.saveProgress(entry, snapSession.ownerId) { snapSession.belongsTo(container.account) }
+        }
     }
 
     private fun flushWatchedDeletes(keepEpisodeId: Long? = null) {
@@ -1046,7 +1065,9 @@ class PlayerActivity : ComponentActivity() {
 
     /** The session (title, episodes, where we are, chosen studio), kept in a file: the episode list can be long. */
     private fun saveSession() = runCatching {
+        if (!session.belongsTo(container.account)) return@runCatching
         val o = kotlinx.serialization.json.buildJsonObject {
+            put("owner", kotlinx.serialization.json.JsonPrimitive(session.ownerId?.toString() ?: "guest"))
             put("id", kotlinx.serialization.json.JsonPrimitive(session.anime.id))
             put("malId", kotlinx.serialization.json.JsonPrimitive(resolvedMalId.takeIf { it > 0L } ?: session.anime.malId))
             put("title", kotlinx.serialization.json.JsonPrimitive(session.anime.title))
@@ -1062,11 +1083,15 @@ class PlayerActivity : ComponentActivity() {
     private fun restoreSession(): PlaySession? = runCatching {
         val o = app.neifur.core.AppJson.parseToJsonElement(java.io.File(cacheDir, SESSION_FILE).readText()).jsonObject
         fun str(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+        // Generations are process-local. Only rebind a persisted identity, never an old unowned snapshot.
+        val owner = str("owner") ?: return null
+        val ownerId = if (owner == "guest") null else owner.toLongOrNull() ?: return null
         val malId = (o["malId"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
         val eps = app.neifur.core.AppJson.decodeFromJsonElement(kotlinx.serialization.builtins.ListSerializer(Episode.serializer()), o["episodes"]!!)
         PlaySession(
             AnimeStub(str("id")!!, str("title").orEmpty(), str("poster"), malId = malId), eps,
             (o["index"] as kotlinx.serialization.json.JsonPrimitive).content.toInt(), str("pick"), str("pickName"),
+            ownerId, container.account.generation,
         )
     }.getOrNull()
 

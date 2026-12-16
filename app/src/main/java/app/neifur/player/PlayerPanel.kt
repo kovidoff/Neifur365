@@ -493,10 +493,10 @@ fun QuickMenuHost(
                     QuickMenu.Speed -> {
                         MenuTitle("Скорость")
                         FlowRow(
-                            Modifier.padding(horizontal = 6.dp, vertical = 4.dp), maxItemsInEachRow = 4,
+                            Modifier.padding(horizontal = 6.dp, vertical = 4.dp), maxItemsInEachRow = 3,
                             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0).forEach { v ->
+                            listOf(0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0).forEach { v ->
                                 val on = abs(player.speed - v) < 0.01
                                 val rowOn = Nf.Violet.copy(alpha = 0.16f)
                                 Box(

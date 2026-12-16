@@ -1248,7 +1248,7 @@ private fun MultiGenreSheet(
 }
 
 @Composable
-private fun InlineRetryBanner(
+internal fun InlineRetryBanner(
     message: String,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,

@@ -359,7 +359,7 @@ fun QuickAnimeSheet(
 }
 
 @Composable
-private fun QuickActionRow(icon: ImageVector, tint: Color, title: String, onClick: () -> Unit) {
+internal fun QuickActionRow(icon: ImageVector, tint: Color, title: String, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).pressable(0.98f, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 11.dp),
@@ -373,7 +373,7 @@ private fun QuickActionRow(icon: ImageVector, tint: Color, title: String, onClic
     }
 }
 
-private fun shareTitle(ctx: Context, title: String, url: String) {
+internal fun shareTitle(ctx: Context, title: String, url: String) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_SUBJECT, title)

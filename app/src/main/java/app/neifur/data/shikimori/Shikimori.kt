@@ -27,10 +27,16 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.ConcurrentHashMap
 
+internal fun usablePoster(url: String?): String? = url?.trim()?.takeIf {
+    val path = it.substringBefore('?').lowercase()
+    path.isNotBlank() && "/missing" !in path && "/404/" !in path && "/images/404." !in path &&
+        "not_found" !in path && "no_image" !in path && "placeholder" !in path
+}
+
 @Serializable
 data class Poster(val originalUrl: String? = null, val mainUrl: String? = null, val main2xUrl: String? = null) {
-    val card: String? get() = main2xUrl ?: mainUrl ?: originalUrl
-    val full: String? get() = originalUrl ?: main2xUrl ?: mainUrl
+    val card: String? get() = usablePoster(main2xUrl) ?: usablePoster(mainUrl) ?: usablePoster(originalUrl)
+    val full: String? get() = usablePoster(originalUrl) ?: card
 }
 
 @Serializable
@@ -437,7 +443,20 @@ class ShikimoriApi(
                 }
                 @Suppress("UNREACHABLE_CODE") ""
             }
-            parseShikimoriSimilar(text, limit)
+            val similar = parseShikimoriSimilar(text, limit)
+            val ids = similar.mapNotNull { it.id.toLongOrNull() }.distinct().take(50)
+            if (ids.isEmpty()) return@getOrFetch similar
+            // REST determines order. GraphQL provides current images for the entire row in one request.
+            val posters = runCatchingCancellable {
+                val data = query("""{ animes(ids: "${ids.joinToString(",")}", limit: ${ids.size}, censored: false) {
+                    id poster { originalUrl mainUrl main2xUrl }
+                } }""")
+                data["animes"].decodeList<Anime>().associateBy { it.id }
+            }.getOrDefault(emptyMap())
+            similar.map { item ->
+                val better = posters[item.id]?.poster ?: peekDetail(item.id)?.poster
+                if (better?.card != null) item.copy(poster = better) else item
+            }
         }
     }
 }

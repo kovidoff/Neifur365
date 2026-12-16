@@ -307,6 +307,9 @@ fun LibraryScreen(
                             )
                         }
                     }
+                    if (lists.loaded && lists.error != null) item(span = { GridItemSpan(cols) }, key = "refresh-error") {
+                        InlineRetryBanner(lists.error.orEmpty(), vm::refresh)
+                    }
                     // Asked once, where it makes sense: above what the viewer is watching.
                     if (vm.status == ListStatus.Watching && vm.query.isBlank() && lists.loaded && lists.count(ListStatus.Watching) > 0 && !alertsAsked && !alertsOn) {
                         item(span = { GridItemSpan(cols) }, key = "alerts-offer") {

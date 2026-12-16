@@ -163,7 +163,7 @@ class AuditFixesTest {
         assertTrue(validateDownloadResponse(206, "video/mp4", "bytes 100-999/5000", 900L, 500L) is DownloadResponseCheck.RestartFromZero)
 
         val chunkFromZero = validateDownloadResponse(206, "video/mp4", "bytes 0-999/5000", 1000L, 0L)
-        assertEquals(DownloadResponseCheck.Valid(isPartial = false, totalBytes = 5000L), chunkFromZero)
+        assertEquals(DownloadResponseCheck.Valid(isPartial = false, totalBytes = 5000L, endExclusive = 1000L), chunkFromZero)
 
         val chunkResume = validateDownloadResponse(206, "video/mp4", "bytes 500-4999/5000", 4500L, 500L)
         assertEquals(DownloadResponseCheck.Valid(isPartial = true, totalBytes = 5000L), chunkResume)

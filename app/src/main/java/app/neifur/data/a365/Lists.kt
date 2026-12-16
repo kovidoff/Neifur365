@@ -52,6 +52,7 @@ data class ListsState(
     val error: String? = null,
     val titles: Map<Long, ListedTitle> = emptyMap(),
     val updatedAt: Long = 0,
+    val queueError: String? = null,
 ) {
     fun of(status: ListStatus): List<ListedTitle> = titles.values.filter { it.status == status }
 
@@ -137,6 +138,8 @@ class Lists(
     val state: StateFlow<ListsState> = _state
     private val _watchNext = MutableStateFlow<List<WatchNextItem>>(emptyList())
     val watchNext: StateFlow<List<WatchNextItem>> = _watchNext
+    private var cardsJob: Job? = null
+    private var countAfterRefresh = false
     private var job: Job? = null
     private var airedJob: Job? = null
     private var watchNextJob: Job? = null
@@ -168,6 +171,7 @@ class Lists(
                         if (!sameUser) {
                             loadedUserId = s.profile.id
                             job?.cancel()
+                            cardsJob?.cancel()
                             airedJob?.cancel()
                             watchNextJob?.cancel()
                             persistJob?.cancel()
@@ -197,6 +201,7 @@ class Lists(
                     AccountState.SignedOut -> {
                         loadedUserId = null
                         job?.cancel()
+                        cardsJob?.cancel()
                         airedJob?.cancel()
                         watchNextJob?.cancel()
                         persistJob?.cancel()
@@ -228,54 +233,64 @@ class Lists(
         scope.launch { offlineCache?.writeWatchNext(userId, items, now) }
     }
 
-    /** Reloads every list and watch-next queue via JSON API, plus series cards. Aired episode counts load lazily in Library. */
+    /** Status and queue refreshes share a pull. Poster hydration never holds either one up. */
     fun refresh(countAiredNow: Boolean = false) {
         val user = account.profile ?: return
-        job?.cancel()
+        val ownerGen = account.generation
+        if (job?.isActive == true && loadedUserId == user.id) {
+            countAfterRefresh = countAfterRefresh || countAiredNow
+            return
+        }
+        countAfterRefresh = countAiredNow
         airedJob?.cancel()
-        watchNextJob?.cancel()
-        _state.update { it.copy(loading = true, error = null) }
+        _state.update { it.copy(loading = true, error = null, queueError = null) }
         val startGen = mutationGen.get()
+        val next = refreshWatchNext()
         job = scope.launch {
-            runCatchingCancellable {
-                coroutineScope {
-                    val entriesDef = async { api.allLists() }
-                    val nextDef = async { runCatchingCancellable { api.watchNext(limit = 50) }.getOrNull() }
-                    val entries = entriesDef.await()
-                    val cards = runCatchingCancellable { api.cards(entries.map { it.seriesId }) }.getOrDefault(emptyList()).associateBy { it.id }
-                    val known = _state.value.titles
-                    val titles = entries.associate { e ->
-                        e.seriesId to ListedTitle(e, cards[e.seriesId] ?: known[e.seriesId]?.series, known[e.seriesId]?.aired)
-                    }
-                    titles to nextDef.await()
+            runCatchingCancellable { api.allLists() }.onSuccess { entries ->
+                if (!isStillOwner(user.id, ownerGen)) return@launch
+                val known = _state.value.titles
+                val fetched = entries.associate { e ->
+                    val old = known[e.seriesId]
+                    val card = old?.series ?: api.peekSeries(e.seriesId)?.copy(episodes = null, descriptions = null)
+                    e.seriesId to ListedTitle(e, card, old?.aired)
                 }
-            }.onSuccess { (fetched, next) ->
-                if (account.profile?.id != user.id) return@onSuccess
-                val now = System.currentTimeMillis()
                 val merged = mergeRefreshedLists(
-                    fetched = fetched,
-                    current = _state.value.titles,
-                    startGen = startGen,
-                    currentMutationGen = mutationGen.get(),
-                    mutatedAtGen = mutatedAtGen,
-                    pendingSeriesIds = pendingMutations.keys,
+                    fetched, known, startGen, mutationGen.get(), mutatedAtGen, pendingMutations.keys,
                 )
-                _state.value = ListsState(loaded = true, titles = merged, updatedAt = now)
-                if (next != null) {
-                    _watchNext.value = next
-                    persistWatchNext(user.id, next, now)
+                _state.update { it.copy(loaded = true, titles = merged, updatedAt = System.currentTimeMillis()) }
+                persistSnapshot()
+                hydrateCards(user.id, ownerGen)
+            }.onFailure { error ->
+                if (isStillOwner(user.id, ownerGen)) _state.update { it.copy(error = error.userMessage()) }
+            }
+            next?.join()
+            if (!isStillOwner(user.id, ownerGen)) return@launch
+            _state.update { it.copy(loading = false) }
+            airedCountedAt = 0L
+            if (countAfterRefresh) ensureAiredCounts()
+        }
+    }
+
+    private fun hydrateCards(ownerId: Long, ownerGen: Long) {
+        if (cardsJob?.isActive == true) return
+        cardsJob = scope.launch {
+            val tried = hashSetOf<Long>()
+            while (isStillOwner(ownerId, ownerGen)) {
+                val ids = missingCardIds(_state.value.titles).filterNot { it in tried }.take(120)
+                if (ids.isEmpty()) break
+                tried.addAll(ids)
+                val cards = api.cards(ids)
+                if (!isStillOwner(ownerId, ownerGen)) break
+                _state.update { state ->
+                    val updated = LinkedHashMap(state.titles)
+                    cards.forEach { card ->
+                        val title = updated[card.id] ?: return@forEach
+                        if (title.series == null) updated[card.id] = title.copy(series = card)
+                    }
+                    state.copy(titles = updated)
                 }
                 persistSnapshot()
-                merged.values.filter { it.series == null }.take(20).forEach { fill(it.entry.seriesId) }
-                if (countAiredNow) {
-                    runAiredCounts()
-                } else {
-                    airedCountedAt = 0L
-                }
-            }.onFailure { e ->
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                // If we already have cached titles loaded, clear loading quietly without wiping the offline view.
-                _state.update { it.copy(loading = false, error = if (it.loaded) null else e.userMessage()) }
             }
         }
     }
@@ -307,14 +322,20 @@ class Lists(
         persistSnapshot()
     }
 
-    private fun refreshWatchNext() {
-        val userId = account.profile?.id ?: return
+    private fun refreshWatchNext(): Job? {
+        val userId = account.profile?.id ?: return null
+        val gen = account.generation
         watchNextJob?.cancel()
-        watchNextJob = scope.launch {
-            val next = runCatching { api.watchNext(limit = 50) }.getOrNull() ?: return@launch
-            _watchNext.value = next
-            persistWatchNext(userId, next, System.currentTimeMillis())
-        }
+        return scope.launch {
+            runCatchingCancellable { api.watchNext(limit = WATCH_NEXT_PAGE) }.onSuccess { next ->
+                if (!isStillOwner(userId, gen)) return@launch
+                _watchNext.value = next
+                _state.update { it.copy(queueError = null) }
+                persistWatchNext(userId, next, System.currentTimeMillis())
+            }.onFailure { error ->
+                if (isStillOwner(userId, gen)) _state.update { it.copy(queueError = error.userMessage()) }
+            }
+        }.also { watchNextJob = it }
     }
 
     private suspend fun countAired(list: List<ListedTitle>) {
@@ -546,6 +567,11 @@ class Lists(
         return runCatchingCancellable { api.listRecord(seriesId) }.getOrNull()
     }
 }
+
+internal const val WATCH_NEXT_PAGE = 50
+
+internal fun missingCardIds(titles: Map<Long, ListedTitle>): List<Long> =
+    titles.values.mapNotNull { if (it.series == null) it.entry.seriesId else null }
 
 /** How far along a title is, in words that suit its list. */
 object ListProgress {

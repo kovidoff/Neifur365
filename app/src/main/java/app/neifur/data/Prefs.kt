@@ -101,6 +101,7 @@ data class SettingsBackup(
     val seekStep: Int = 10,
     val holdBoost: Boolean = true,
     val sideGestures: Boolean = true,
+    val swipeSeek: Boolean = true,
     val rememberBrightness: Boolean = false,
     val aniSkip: Boolean = false,
     val normalizeAudio: Boolean = false,
@@ -163,6 +164,7 @@ class Prefs(private val context: Context) {
     private val KEY_SEEK_STEP = intPreferencesKey("seek_step")
     private val KEY_HOLD_BOOST = stringPreferencesKey("hold_boost")
     private val KEY_SIDE_GESTURES = stringPreferencesKey("side_gestures")
+    private val KEY_SWIPE_SEEK = stringPreferencesKey("swipe_seek")
     private val KEY_DOWNLOAD_QUALITY = intPreferencesKey("download_quality")
     private val KEY_AUTO_DELETE_DL = stringPreferencesKey("auto_delete_dl")
     private val KEY_REMEMBER_BRIGHTNESS = stringPreferencesKey("remember_brightness")
@@ -409,7 +411,10 @@ class Prefs(private val context: Context) {
         .map { raw -> raw?.let { runCatching { AppJson.decodeFromString(favSer, it) }.getOrNull() } ?: emptyList() }
         .flowOn(Dispatchers.Default)
 
-    suspend fun saveProgress(e: WatchEntry, expectedOwnerId: Long? = null) = context.store.edit { p ->
+    suspend fun saveProgress(
+        e: WatchEntry, expectedOwnerId: Long? = null, stillCurrent: () -> Boolean = { true },
+    ) = context.store.edit { p ->
+        if (!stillCurrent()) return@edit
         if (expectedOwnerId != null) {
             val owner = p[KEY_OWNER]
             if (owner != null && owner != expectedOwnerId.toString()) return@edit
@@ -485,7 +490,9 @@ class Prefs(private val context: Context) {
 
     /** Vertical swipes on the left/right halves of the player adjust brightness and volume. On by default. */
     val sideGestures: Flow<Boolean> = context.store.data.map { it[KEY_SIDE_GESTURES] != "off" }.distinctUntilChanged()
+    val swipeSeek: Flow<Boolean> = context.store.data.map { it[KEY_SWIPE_SEEK] != "off" }.distinctUntilChanged()
     suspend fun setSideGestures(on: Boolean) = context.store.edit { if (on) it.remove(KEY_SIDE_GESTURES) else it[KEY_SIDE_GESTURES] = "off" }
+    suspend fun setSwipeSeek(on: Boolean) = context.store.edit { if (on) it.remove(KEY_SWIPE_SEEK) else it[KEY_SWIPE_SEEK] = "off" }
 
     /** Quality for offline downloads: 0 follows the player's quality setting, otherwise 1080/720/480. */
     val downloadQuality: Flow<Int> = context.store.data.map { it[KEY_DOWNLOAD_QUALITY] ?: 0 }.distinctUntilChanged()
@@ -518,7 +525,9 @@ class Prefs(private val context: Context) {
         translationId: Long,
         animeId: Long,
         expectedOwnerId: Long? = null,
+        stillCurrent: () -> Boolean = { true },
     ) = context.store.edit { p ->
+        if (!stillCurrent()) return@edit
         if (expectedOwnerId != null) {
             val owner = p[KEY_OWNER]
             if (owner != null && owner != expectedOwnerId.toString()) return@edit
@@ -564,6 +573,7 @@ class Prefs(private val context: Context) {
             seekStep = if (d[KEY_SEEK_STEP] == 5) 5 else 10,
             holdBoost = d[KEY_HOLD_BOOST] != "off",
             sideGestures = d[KEY_SIDE_GESTURES] != "off",
+            swipeSeek = d[KEY_SWIPE_SEEK] != "off",
             rememberBrightness = d[KEY_REMEMBER_BRIGHTNESS] == "on",
             aniSkip = d[KEY_ANISKIP] == "on",
             normalizeAudio = d[KEY_NORMALIZE_AUDIO] == "on",
@@ -610,6 +620,7 @@ class Prefs(private val context: Context) {
             p[KEY_SEEK_STEP] = if (b.seekStep == 5) 5 else 10
             if (b.holdBoost) p.remove(KEY_HOLD_BOOST) else p[KEY_HOLD_BOOST] = "off"
             if (b.sideGestures) p.remove(KEY_SIDE_GESTURES) else p[KEY_SIDE_GESTURES] = "off"
+            if (b.swipeSeek) p.remove(KEY_SWIPE_SEEK) else p[KEY_SWIPE_SEEK] = "off"
             if (b.rememberBrightness) p[KEY_REMEMBER_BRIGHTNESS] = "on" else { p.remove(KEY_REMEMBER_BRIGHTNESS); p.remove(KEY_BRIGHTNESS) }
             if (b.aniSkip) p[KEY_ANISKIP] = "on" else p.remove(KEY_ANISKIP)
             if (b.normalizeAudio) p[KEY_NORMALIZE_AUDIO] = "on" else p.remove(KEY_NORMALIZE_AUDIO)

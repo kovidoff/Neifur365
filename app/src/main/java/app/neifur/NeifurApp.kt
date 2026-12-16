@@ -79,7 +79,15 @@ fun Series.stub() = AnimeStub(
  * What the player was asked to play: the title's episodes, where to start, and which translation
  * ([pick], a studio key) the viewer chose. Each episode resolves its own translation of that studio.
  */
-data class PlaySession(val anime: AnimeStub, val episodes: List<Episode>, val index: Int, val pick: String?, val pickName: String? = null)
+data class PlaySession(
+    val anime: AnimeStub, val episodes: List<Episode>, val index: Int, val pick: String?, val pickName: String?,
+    val ownerId: Long?, val ownerGen: Long,
+) {
+    fun matches(id: Long?, generation: Long) = ownerId == id && ownerGen == generation
+
+    fun belongsTo(account: Account) =
+        account.state.value != AccountState.Unknown && matches(account.profile?.id, account.generation)
+}
 
 class Container(app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -192,17 +200,17 @@ class Container(app: Application) {
         }
         // Offline watched outbox: sync episode marks made while offline once the network & account are ready.
         scope.launch {
-            combine(online, account.state, prefs.pendingWatched.map { it.isNotEmpty() }) { on, acc, has ->
-                on && acc is AccountState.SignedIn && has
-            }.distinctUntilChanged().collectLatest { ready ->
-                if (!ready) return@collectLatest
+            combine(online, account.state, account.awaitingConfirmation, prefs.pendingWatched.map { it.isNotEmpty() }) { on, acc, pending, has ->
+                (acc as? AccountState.SignedIn)?.profile?.id?.takeIf { on && !pending && has }
+            }.distinctUntilChanged().collectLatest { readyOwner ->
+                if (readyOwner == null) return@collectLatest
                 delay(1200)
                 var backoffMs = 10_000L
                 while (currentCoroutineContext().isActive && online.value) {
                     var anyTransientFailure = false
                     var ownerChanged = false
                     outboxLock.withLock {
-                        val owner = (account.state.value as? AccountState.SignedIn)?.profile ?: run {
+                        val owner = (account.state.value as? AccountState.SignedIn)?.profile?.takeIf { it.id == readyOwner && !account.unconfirmed } ?: run {
                             ownerChanged = true
                             return@withLock
                         }
@@ -282,6 +290,9 @@ class Container(app: Application) {
     fun remember(stub: AnimeStub) { stubs[stub.id] = stub }
 
     @Volatile var session: PlaySession? = null
+
+    fun playback(anime: AnimeStub, episodes: List<Episode>, index: Int, pick: String?, pickName: String?) =
+        PlaySession(anime, episodes, index, pick, pickName, account.profile?.id, account.generation)
 
     /** The player just closed: the main screen re-seats the system bars once it is back in portrait. */
     @Volatile var reseatBars = false

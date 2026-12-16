@@ -67,6 +67,7 @@ import app.neifur.ui.screens.DownloadsScreen
 import app.neifur.ui.screens.HomeScreen
 import app.neifur.ui.screens.LibraryScreen
 import app.neifur.ui.screens.ScheduleScreen
+import app.neifur.ui.screens.WatchNextScreen
 import app.neifur.ui.screens.SettingsScreen
 import app.neifur.ui.screens.SettingsSection
 import app.neifur.ui.screens.SettingsSectionScreen
@@ -296,6 +297,7 @@ private fun AppRoot() {
                                 onSearch = { nav.openCatalogTab() },
                                 onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
                                 onSchedule = { nav.navigate("schedule") { launchSingleTop = true } },
+                                onWatchNext = { nav.navigate("watch-next") { launchSingleTop = true } },
                                 onOpenWrapped = { openWrapped(false) },
                             )
                         }
@@ -398,6 +400,17 @@ private fun AppRoot() {
                     ) {
                         CompositionLocalProvider(LocalNavAnimScope provides this) {
                             ScheduleScreen(open, onBack = { nav.popBackStack() })
+                        }
+                    }
+                    composable(
+                        "watch-next",
+                        enterTransition = { pushEnter() },
+                        exitTransition = { pushExit(targetState.destination.route) },
+                        popEnterTransition = { pushPopEnter(initialState.destination.route) },
+                        popExitTransition = { pushPopExit() },
+                    ) {
+                        CompositionLocalProvider(LocalNavAnimScope provides this) {
+                            WatchNextScreen(open, onBack = { nav.popBackStack() })
                         }
                     }
                     composable(
@@ -513,7 +526,7 @@ private fun tabDirection(from: String?, to: String?): Int {
 }
 
 private fun isPushScreen(route: String?): Boolean =
-    route == "downloads" || route == "schedule" || route?.startsWith("settings/") == true
+    route == "downloads" || route == "schedule" || route == "watch-next" || route?.startsWith("settings/") == true
 
 private fun pushEnter(): EnterTransition =
     slideInHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { it / 4 } + fadeIn(tween(220, easing = NfMotion.EaseStandard))
