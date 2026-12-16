@@ -91,6 +91,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -357,10 +358,10 @@ class SettingsVm(private val c: Container) : ViewModel() {
     fun importBackup(ctx: android.content.Context, uri: Uri) = viewModelScope.launch {
         runCatchingCancellable {
             val raw = withContext(Dispatchers.IO) {
-                ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ctx.contentResolver.openInputStream(uri)?.use { readUtf8Bounded(it) }
                     ?: error("Не удалось прочитать файл")
             }
-            c.prefs.importBackupJson(raw)
+            withContext(Dispatchers.Default) { c.prefs.importBackupJson(raw) }
         }.onSuccess { res ->
             val details = buildList {
                 if (res.studios > 0) add("${res.studios} студ.")
@@ -369,7 +370,12 @@ class SettingsVm(private val c: Container) : ViewModel() {
             }.joinToString(", ")
             notice = SettingsNotice(if (details.isNotEmpty()) "Настройки восстановлены ($details)" else "Настройки восстановлены")
         }.onFailure {
-            notice = SettingsNotice("Файл не подходит: проверьте резервную копию Neifur 365", isError = true)
+            val msg = if (it is IllegalArgumentException && it.message?.contains("большой") == true) {
+                "Файл слишком большой для резервной копии"
+            } else {
+                "Файл не подходит: проверьте резервную копию Neifur 365"
+            }
+            notice = SettingsNotice(msg, isError = true)
         }
     }
 
@@ -386,6 +392,20 @@ class SettingsVm(private val c: Container) : ViewModel() {
     }
 }
 
+internal fun readUtf8Bounded(input: java.io.InputStream, maxBytes: Int = 2 * 1024 * 1024): String {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    var total = 0
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        total += n
+        if (total > maxBytes) throw IllegalArgumentException("Файл резервной копии слишком большой")
+        out.write(buf, 0, n)
+    }
+    return out.toString(Charsets.UTF_8.name())
+}
+
 /**
  * Settings hub: account hero at the top, followed by grouped category rows with live summaries of the current
  * choices. Each row opens a focused subpage so adding new capabilities never turns Settings into an endless scroll.
@@ -399,7 +419,13 @@ fun SettingsScreen(
 ) {
     val vm = nfViewModel { SettingsVm(it) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(scrollTopSignal) { if (scrollTopSignal > 0) listState.animateScrollToItem(0) }
+    var handledScrollTop by rememberSaveable { mutableIntStateOf(scrollTopSignal) }
+    LaunchedEffect(scrollTopSignal) {
+        if (handledScrollTop != scrollTopSignal) {
+            handledScrollTop = scrollTopSignal
+            listState.animateScrollToItem(0)
+        }
+    }
     val ctx = LocalContext.current
     val haptics = rememberNfHaptics()
     val winterActive = LocalWinterActive.current

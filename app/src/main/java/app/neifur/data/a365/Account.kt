@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface AccountState {
     /** Checking a saved session at start-up. */
@@ -32,6 +33,8 @@ class Account(
     private val _expired = MutableStateFlow(false)
     val expired: StateFlow<Boolean> = _expired
     private val checking = AtomicBoolean(false)
+    private val gen = AtomicLong(0L)
+    val generation: Long get() = gen.get()
     private var refreshJob: Job? = null
 
     /** The start-up check couldn't reach the site (offline): the state shown is a guess until it answers. */
@@ -39,7 +42,10 @@ class Account(
         private set
 
     private suspend fun signIn(p: Profile) {
-        runCatching { beforeSignIn(p) }
+        val prev = (_state.value as? AccountState.SignedIn)?.profile?.id
+        if (prev != p.id) gen.incrementAndGet()
+        // Never swallow store-switch failures: publishing SignedIn(p) on another user's local store leaks data (SY-02).
+        beforeSignIn(p)
         runCatching { prefs.saveProfile(p) }
         unconfirmed = false
         _expired.value = false
@@ -56,6 +62,7 @@ class Account(
                         val p = runCatching { api.profile() }
                         if (p.isSuccess && p.getOrNull() == null) {
                             api.logout()
+                            gen.incrementAndGet()
                             _expired.value = true; unconfirmed = false; _state.value = AccountState.SignedOut
                             runCatching { prefs.saveProfile(null) }
                         }
@@ -86,10 +93,21 @@ class Account(
             }
             runCatching { api.profile { id -> saved?.takeIf { it.id == id }?.avatarUrl } }
                 .onSuccess {
-                    if (it != null) signIn(it)
-                    else {
+                    if (it != null) {
+                        runCatching { signIn(it) }.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            app.neifur.core.DebugLog.e("Account", "signIn failed during refresh", err)
+                            if (saved?.id != it.id) {
+                                api.logout()
+                                gen.incrementAndGet()
+                                unconfirmed = false
+                                _state.value = AccountState.SignedOut
+                            }
+                        }
+                    } else {
                         val wasSignedIn = state.value is AccountState.SignedIn || saved != null
                         api.logout()
+                        gen.incrementAndGet()
                         _expired.value = wasSignedIn
                         unconfirmed = false
                         _state.value = AccountState.SignedOut
@@ -131,6 +149,7 @@ class Account(
         refreshJob?.cancel()
         refreshJob = null
         api.logout()
+        gen.incrementAndGet()
         _expired.value = false
         unconfirmed = false
         _state.value = AccountState.SignedOut

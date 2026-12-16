@@ -81,7 +81,7 @@ class DownloadService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        applicationContext.container.downloads.cancelAll()
+        applicationContext.container.downloads.pauseAll()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }

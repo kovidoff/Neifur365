@@ -336,7 +336,18 @@ fun PlayerScreen(
         subPosForFill(fillNow, aspect, maxOf(winW, winH), minOf(winW, winH))
     }
     LaunchedEffect(subPos) { player.setSubPos(subPos) }
-    val inPortraitTransition = !inPip && winW > 0 && winH > 0 && winW < winH
+    val rawPortrait = !inPip && winW > 0 && winH > 0 && winW < winH
+    var portraitTimedOut by remember { mutableStateOf(false) }
+    LaunchedEffect(rawPortrait) {
+        if (rawPortrait) {
+            portraitTimedOut = false
+            delay(900)
+            portraitTimedOut = true
+        } else {
+            portraitTimedOut = false
+        }
+    }
+    val inPortraitTransition = rawPortrait && !portraitTimedOut
     SideEffect { player.setPortraitTransition(inPortraitTransition) }
     // Keep the screen pure black for the first ~220 ms while the display finishes rotating from portrait MainActivity
     // into landscape PlayerActivity so controls never flash sideways mid-rotation (loading starts immediately in parallel).
@@ -372,7 +383,7 @@ fun PlayerScreen(
             },
             modifier = Modifier
                 .layout { m, c ->
-                    val (fullW, fullH) = resolvePlayerWindowSize(c.maxWidth, c.maxHeight, inPip)
+                    val (fullW, fullH) = resolvePlayerWindowSize(c.maxWidth, c.maxHeight, inPip || portraitTimedOut)
                     val areaW = (fullW - shift.roundToPx()).coerceAtLeast(1)
                     val areaH = fullH
                     val byHeight = areaH * aspect

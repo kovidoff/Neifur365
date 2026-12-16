@@ -40,6 +40,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -100,9 +101,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
@@ -198,10 +201,11 @@ class HomeVm(private val c: Container) : ViewModel() {
         quickPlayJob?.cancel()
         val offlineGroup = downloads.value.byAnime().firstOrNull { it.animeId == stub.id }
         val offlineMatch = offlineGroup?.episodes?.firstOrNull { ep ->
-            (targetEpisodeId != null && ep.episodeId == targetEpisodeId) ||
-                (targetEpisodeNumber != null && ep.episodeNumber == targetEpisodeNumber)
+            if (targetEpisodeId != null) ep.episodeId == targetEpisodeId
+            else targetEpisodeNumber != null && ep.episodeNumber == targetEpisodeNumber
         }
-        if (offlineGroup != null && (offlineMatch != null || !c.online.value)) {
+        val allowOfflineFallback = !c.online.value && targetEpisodeId == null
+        if (offlineGroup != null && (offlineMatch != null || allowOfflineFallback)) {
             playDownloaded(ctx, offlineGroup, startEpisodeId = offlineMatch?.episodeId, history = history.value)
             return
         }
@@ -214,7 +218,8 @@ class HomeVm(private val c: Container) : ViewModel() {
         quickPlayBusyId = stub.id
         quickPlayJob = viewModelScope.launch {
             try {
-                val series = runCatching { c.a365.series(seriesId) }.getOrNull()
+                val series = runCatchingCancellable { c.a365.series(seriesId) }.getOrNull()
+                if (!currentCoroutineContext().isActive) return@launch
                 val eps = series?.playable.orEmpty()
                 if (eps.isEmpty()) {
                     openFallback()
@@ -229,6 +234,7 @@ class HomeVm(private val c: Container) : ViewModel() {
                         .takeIf { it >= 0 } ?: eps.lastIndex
                     else -> 0
                 }
+                if (!currentCoroutineContext().isActive) return@launch
                 c.session = PlaySession(series?.stub() ?: stub, eps, index, pick, null)
                 ctx.startActivity(Intent(ctx, PlayerActivity::class.java))
             } finally {
@@ -424,7 +430,13 @@ fun HomeScreen(
         onPauseOrDispose {}
     }
     val listState = rememberLazyListState()
-    LaunchedEffect(scrollTopSignal) { if (scrollTopSignal > 0) listState.animateScrollToItem(0) }
+    var handledScrollTop by rememberSaveable { mutableIntStateOf(scrollTopSignal) }
+    LaunchedEffect(scrollTopSignal) {
+        if (handledScrollTop != scrollTopSignal) {
+            handledScrollTop = scrollTopSignal
+            listState.animateScrollToItem(0)
+        }
+    }
     val layout = rememberScreenLayout()
     val heroStyle = LocalAppearance.current.homeHero
     val padH = layout.horizontalPadding
@@ -481,9 +493,13 @@ fun HomeScreen(
                             busyId = vm.quickPlayBusyId,
                             padH = padH,
                             open = open,
-                            onQuickPlay = { e, targetEp ->
+                            onQuickPlay = { e, target ->
                                 val stub = AnimeStub(e.animeId, e.title, e.poster)
-                                vm.quickPlay(ctx, stub, targetEpisodeNumber = targetEp) { open(stub, "continue") }
+                                vm.quickPlay(
+                                    ctx, stub,
+                                    targetEpisodeNumber = target.episodeNumber,
+                                    targetEpisodeId = target.episodeId,
+                                ) { open(stub, "continue") }
                             },
                             onLongPress = { s -> showQuick(s, null, "continue", true) },
                         )
@@ -525,9 +541,13 @@ fun HomeScreen(
                                     busyId = vm.quickPlayBusyId,
                                     padH = padH,
                                     open = open,
-                                    onQuickPlay = { e, targetEp ->
+                                    onQuickPlay = { e, target ->
                                         val stub = AnimeStub(e.animeId, e.title, e.poster)
-                                        vm.quickPlay(ctx, stub, targetEpisodeNumber = targetEp) { open(stub, "continue") }
+                                        vm.quickPlay(
+                                            ctx, stub,
+                                            targetEpisodeNumber = target.episodeNumber,
+                                            targetEpisodeId = target.episodeId,
+                                        ) { open(stub, "continue") }
                                     },
                                     onLongPress = { s -> showQuick(s, null, "continue", true) },
                                 )
@@ -1314,7 +1334,7 @@ private fun ContinueRow(
     busyId: String?,
     padH: androidx.compose.ui.unit.Dp,
     open: OpenAnime,
-    onQuickPlay: (WatchEntry, Int) -> Unit,
+    onQuickPlay: (WatchEntry, ContinuePlayTarget) -> Unit,
     onLongPress: (AnimeStub) -> Unit = {},
 ) {
     Column(Modifier.padding(top = 22.dp)) {
@@ -1325,11 +1345,7 @@ private fun ContinueRow(
                 val stub = AnimeStub(e.animeId, e.title, e.poster)
                 val listedTitle = listed[e.animeId.toLongOrNull()]
                 val w = listedTitle?.entry?.watched ?: 0
-                val targetEp = when {
-                    w >= e.episode && w > 0 -> w + 1
-                    e.finished -> e.episode + 1
-                    else -> e.episode
-                }
+                val target = continueTargetFor(e, w)
                 val canQuickPlay = picks.containsKey(e.animeId) || offlineAnimeIds.contains(e.animeId)
                 val isBusy = busyId == e.animeId
                 Row(
@@ -1357,7 +1373,7 @@ private fun ContinueRow(
                                 .clip(CircleShape)
                                 .background(Nf.SurfaceHi)
                                 .border(1.dp, Nf.Line, CircleShape)
-                                .pressable(0.9f) { onQuickPlay(e, targetEp) },
+                                .pressable(0.9f) { onQuickPlay(e, target) },
                             contentAlignment = Alignment.Center,
                         ) {
                             if (isBusy) {
@@ -1684,4 +1700,20 @@ private fun WrappedInviteCard(
             }
         }
     }
+}
+
+internal data class ContinuePlayTarget(
+    val episodeNumber: Int,
+    val episodeId: Long? = null,
+)
+
+/**
+ * Resolves which episode "Продолжить просмотр" should launch: list progress strictly ahead of
+ * history advances to `listWatched + 1`, finished episodes advance past the higher episode number,
+ * and unfinished episodes resume the exact tracked [WatchEntry.episodeId] (including 12.5).
+ */
+internal fun continueTargetFor(e: WatchEntry, listWatched: Int): ContinuePlayTarget = when {
+    listWatched > e.episode && listWatched > 0 -> ContinuePlayTarget(episodeNumber = listWatched + 1)
+    e.finished -> ContinuePlayTarget(episodeNumber = maxOf(e.episode, listWatched) + 1)
+    else -> ContinuePlayTarget(episodeNumber = e.episode, episodeId = e.episodeId)
 }

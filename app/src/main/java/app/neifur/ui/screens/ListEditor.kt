@@ -157,6 +157,25 @@ internal fun ListEditorContent(
             }
         }
     }
+    val latestLocalWatched by rememberUpdatedState(localWatched)
+    val latestPendingFlush by rememberUpdatedState(pendingWatchedFlush)
+    val latestClosing by rememberUpdatedState(closing)
+    val latestStatus by rememberUpdatedState(status)
+    val latestScore by rememberUpdatedState(score)
+    val latestAiring by rememberUpdatedState(airing)
+    val latestTotal by rememberUpdatedState(total)
+    val latestOnChange by rememberUpdatedState(onChange)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestPendingFlush && !latestClosing) {
+                val tot = latestTotal
+                val done = !latestAiring && tot != null && tot > 0 && latestLocalWatched >= tot && latestStatus != ListStatus.Completed
+                latestOnChange(if (done) ListStatus.Completed else latestStatus, latestLocalWatched, latestScore)
+            }
+        }
+    }
+
     LaunchedEffect(localWatched, pendingWatchedFlush) {
         if (!pendingWatchedFlush) return@LaunchedEffect
         delay(350L)

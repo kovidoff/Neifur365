@@ -47,6 +47,7 @@ import app.neifur.data.a365.TranslationKind
 import app.neifur.data.a365.VideoChannel
 import app.neifur.data.aniskip.skipSegmentsToChapters
 import app.neifur.data.WatchEntry
+import app.neifur.data.findForEpisode
 import app.neifur.ui.NeifurTheme
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -373,8 +374,16 @@ class PlayerActivity : ComponentActivity() {
         setIntent(intent)
         val next = container.session ?: return
         val cur = sessionState
-        if (cur != null && cur.anime.id == next.anime.id && index == next.index && pick == next.pick && cur.episodes.size == next.episodes.size) return
+        val sameEpId = cur?.episodes?.getOrNull(index)?.id == next.episodes.getOrNull(next.index)?.id
+        if (cur != null && cur.anime.id == next.anime.id && index == next.index && sameEpId && pick == next.pick && cur.episodes.size == next.episodes.size) return
         if (::player.isInitialized && player.loaded) saveProgress()
+        // Stop old playback and clear active ownership BEFORE swapping sessionState so PL-01 cross-writes never happen.
+        if (::player.isInitialized) player.stop()
+        playingIndex = -1
+        playingTr = null
+        openJob?.cancel()
+        openFallbackJob?.cancel()
+        loadJob?.cancel()
         flushWatchedDeletes()
         marked.clear()
         clearPrefetch()
@@ -469,8 +478,9 @@ class PlayerActivity : ComponentActivity() {
                         externalSubs = sub != null,
                         offline = true,
                     )
+                    val ambiguous = session.episodes.count { it.number == ep.number } > 1
                     val start = resumeAt ?: c.prefs.history.first()
-                        .firstOrNull { it.animeId == session.anime.id && it.episode == ep.number }
+                        .findForEpisode(session.anime.id, ep.id, ep.number, ambiguousNumber = ambiguous)
                         ?.takeIf { !it.finished && it.positionSec > 15 }?.positionSec ?: 0.0
                     streamUrls = emptyList()
                     streamUrlIndex = 0
@@ -534,8 +544,9 @@ class PlayerActivity : ComponentActivity() {
                 val want = height ?: quality
                 val s = streams.firstOrNull { it.height <= want } ?: streams.last()
                 stream = stream.copy(current = tr, heights = streams.map { it.height }.distinct(), height = s.height, externalSubs = subs != null, offline = false)
+                val ambiguous = session.episodes.count { it.number == ep.number } > 1
                 val start = resumeAt ?: c.prefs.history.first()
-                    .firstOrNull { it.animeId == session.anime.id && it.episode == ep.number }
+                    .findForEpisode(session.anime.id, ep.id, ep.number, ambiguousNumber = ambiguous)
                     ?.takeIf { !it.finished && it.positionSec > 15 }?.positionSec ?: 0.0
                 player.preferAudio(if (tr.kind == TranslationKind.VoiceRu) "ru,rus" else if (tr.kind == TranslationKind.VoiceEn) "en,eng" else "ja,jpn,jp")
                 val subLang = if (tr.kind == TranslationKind.SubEn) "en" else if (tr.typeLang.isNotBlank()) tr.typeLang else "ru"
@@ -592,25 +603,26 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Past 85% the episode counts as watched on Anime 365 too (the site moves the list counter itself). */
-    private fun markIfWatched() {
+    private fun markIfWatched(snapSession: PlaySession = session) {
         val tr = playingTr ?: return
         if (!player.loaded || player.duration <= 0 || player.position / player.duration < 0.85 || tr.id in marked) return
-        if (container.account.profile == null) return
-        val animeId = session.anime.id.toLongOrNull() ?: 0L
+        val ownerId = container.account.profile?.id ?: return
+        val ownerGen = container.account.generation
+        val animeId = snapSession.anime.id.toLongOrNull() ?: 0L
         marked += tr.id
         container.scope.launch {
             if (!container.online.value) {
-                container.prefs.enqueuePendingWatched(tr.id, animeId)
+                container.prefs.enqueuePendingWatched(tr.id, animeId, expectedOwnerId = ownerId)
                 return@launch
             }
             runCatching { container.a365.markWatched(tr.id) }
                 .onSuccess { entry ->
-                    if (entry != null) container.lists.applyEntry(entry)
-                    else if (animeId > 0L) container.lists.reload(animeId)
+                    if (entry != null) container.lists.applyEntry(entry, expectedOwnerId = ownerId, expectedGen = ownerGen)
+                    else if (animeId > 0L) container.lists.reload(animeId, expectedOwnerId = ownerId, expectedGen = ownerGen)
                 }
                 .onFailure { e ->
                     if (e !is ApiHttpError || (e.code != 422 && e.code != 404)) {
-                        container.prefs.enqueuePendingWatched(tr.id, animeId)
+                        container.prefs.enqueuePendingWatched(tr.id, animeId, expectedOwnerId = ownerId)
                     }
                 }
         }
@@ -811,11 +823,19 @@ class PlayerActivity : ComponentActivity() {
 
     private fun saveProgress() {
         if (!::player.isInitialized || !player.loaded || player.duration <= 0) return
-        val ep = session.episodes.getOrNull(playingIndex) ?: return
-        markIfWatched()
+        val snapSession = sessionState ?: return
+        val ep = snapSession.episodes.getOrNull(playingIndex) ?: return
+        markIfWatched(snapSession)
         val entry = WatchEntry(
-            session.anime.id, session.anime.title, session.anime.poster, ep.number,
-            player.position, player.duration, System.currentTimeMillis(),
+            animeId = snapSession.anime.id,
+            title = snapSession.anime.title,
+            poster = snapSession.anime.poster,
+            episode = ep.number,
+            positionSec = player.position,
+            durationSec = player.duration,
+            updatedAt = System.currentTimeMillis(),
+            episodeId = ep.id,
+            episodeLabel = ep.label,
         )
         // Queue auto-delete synchronously so a rapid finish() -> onDestroy() -> flushWatchedDeletes() never misses it.
         if (autoDeleteWatchedEnabled && container.downloads.state.value.isDownloaded(ep.id)) {
@@ -823,7 +843,8 @@ class PlayerActivity : ComponentActivity() {
                 if (entry.finished) deleteOnClose += ep.id else deleteOnClose -= ep.id
             }
         }
-        container.scope.launch { container.prefs.saveProgress(entry) }
+        val ownerId = container.account.profile?.id
+        container.scope.launch { container.prefs.saveProgress(entry, expectedOwnerId = ownerId) }
     }
 
     private fun flushWatchedDeletes(keepEpisodeId: Long? = null) {
@@ -988,41 +1009,39 @@ class PlayerActivity : ComponentActivity() {
         if (sessionState != null) saveSession()
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!inPip && ::player.isInitialized && event.action == KeyEvent.ACTION_DOWN) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    if (player.loaded) { player.toggle(); return true }
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!inPip && ::player.isInitialized) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (event.repeatCount == 0 && player.loaded) {
+                    player.toggle(); return true
                 }
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    if (player.loaded) { player.seekBy(-seekStep.toDouble()); return true }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> if (player.loaded) {
+                    player.seekBy(-seekStep.toDouble()); return true
                 }
-                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    if (player.loaded) { player.seekBy(seekStep.toDouble()); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if (player.loaded) {
+                    player.seekBy(seekStep.toDouble()); return true
                 }
-                KeyEvent.KEYCODE_F -> {
-                    if (player.loaded) { player.changeFill(!player.fill); return true }
+                KeyEvent.KEYCODE_F -> if (event.repeatCount == 0 && player.loaded) {
+                    player.changeFill(!player.fill); return true
                 }
-                KeyEvent.KEYCODE_S -> {
-                    if (player.loaded && !player.ended) {
-                        val active = player.chapterAt(player.position)
-                        if (active != null && active.first.kind in setOf(ChapterKind.Opening, ChapterKind.Ending, ChapterKind.Recap)) {
-                            player.seekTo(active.second + 0.1, exact = true)
-                        } else if (player.duration > 180.0) {
-                            player.seekBy(JUMP_SECONDS.toDouble())
-                        }
-                        return true
+                KeyEvent.KEYCODE_S -> if (event.repeatCount == 0 && player.loaded && !player.ended) {
+                    val active = player.chapterAt(player.position)
+                    if (active != null && active.first.kind in setOf(ChapterKind.Opening, ChapterKind.Ending, ChapterKind.Recap)) {
+                        player.seekTo(active.second + 0.1, exact = true)
+                    } else if (player.duration > 180.0) {
+                        player.seekBy(JUMP_SECONDS.toDouble())
                     }
+                    return true
                 }
-                KeyEvent.KEYCODE_N -> {
-                    if (sessionState != null && index + 1 < session.episodes.size) { loadEpisode(index + 1); return true }
+                KeyEvent.KEYCODE_N -> if (event.repeatCount == 0 && sessionState != null && index + 1 < session.episodes.size) {
+                    loadEpisode(index + 1); return true
                 }
-                KeyEvent.KEYCODE_P -> {
-                    if (sessionState != null && index > 0) { loadEpisode(index - 1); return true }
+                KeyEvent.KEYCODE_P -> if (event.repeatCount == 0 && sessionState != null && index > 0) {
+                    loadEpisode(index - 1); return true
                 }
             }
         }
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
     }
 
     /** The session (title, episodes, where we are, chosen studio), kept in a file: the episode list can be long. */

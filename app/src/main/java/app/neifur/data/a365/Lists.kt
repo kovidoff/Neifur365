@@ -146,9 +146,18 @@ class Lists(
     private val gate = Semaphore(3)
     private val mutationGen = AtomicLong(0L)
     private val mutatedAtGen = ConcurrentHashMap<Long, Long>()
+    private val pendingMutations = ConcurrentHashMap<Long, Int>()
     private val seriesLocks = ConcurrentHashMap<Long, Mutex>()
 
     private fun lockFor(seriesId: Long): Mutex = seriesLocks.getOrPut(seriesId) { Mutex() }
+    private fun adjustPending(seriesId: Long, delta: Int) {
+        pendingMutations.compute(seriesId) { _, cur ->
+            val next = (cur ?: 0) + delta
+            if (next <= 0) null else next
+        }
+    }
+    private fun isStillOwner(ownerId: Long, startGen: Long): Boolean =
+        account.profile?.id == ownerId && account.generation == startGen
 
     init {
         scope.launch {
@@ -164,6 +173,7 @@ class Lists(
                             persistJob?.cancel()
                             airedCountedAt = 0L
                             mutatedAtGen.clear()
+                            pendingMutations.clear()
                             _state.value = ListsState()
                             _watchNext.value = emptyList()
                         }
@@ -192,6 +202,7 @@ class Lists(
                         persistJob?.cancel()
                         airedCountedAt = 0L
                         mutatedAtGen.clear()
+                        pendingMutations.clear()
                         _state.value = ListsState()
                         _watchNext.value = emptyList()
                     }
@@ -203,12 +214,13 @@ class Lists(
 
     private fun persistSnapshot() {
         val userId = account.profile?.id ?: return
+        val startGen = account.generation
         if (!_state.value.loaded) return
         persistJob?.cancel()
         persistJob = scope.launch {
             delay(350)
             val cur = _state.value
-            if (cur.loaded) offlineCache?.writeLists(userId, cur.titles, cur.updatedAt)
+            if (cur.loaded && isStillOwner(userId, startGen)) offlineCache?.writeLists(userId, cur.titles, cur.updatedAt)
         }
     }
 
@@ -240,19 +252,14 @@ class Lists(
             }.onSuccess { (fetched, next) ->
                 if (account.profile?.id != user.id) return@onSuccess
                 val now = System.currentTimeMillis()
-                val cur = _state.value.titles
-                val merged = if (mutationGen.get() == startGen) {
-                    fetched
-                } else {
-                    val out = LinkedHashMap(fetched)
-                    mutatedAtGen.forEach { (id, g) ->
-                        if (g > startGen) {
-                            val local = cur[id]
-                            if (local == null) out.remove(id) else out[id] = local
-                        }
-                    }
-                    out
-                }
+                val merged = mergeRefreshedLists(
+                    fetched = fetched,
+                    current = _state.value.titles,
+                    startGen = startGen,
+                    currentMutationGen = mutationGen.get(),
+                    mutatedAtGen = mutatedAtGen,
+                    pendingSeriesIds = pendingMutations.keys,
+                )
                 _state.value = ListsState(loaded = true, titles = merged, updatedAt = now)
                 if (next != null) {
                     _watchNext.value = next
@@ -352,8 +359,14 @@ class Lists(
         series: Series? = null,
         title: String = "",
         comment: String? = null,
-    ): Result<Unit> = lockFor(seriesId).withLock {
-        setLocked(seriesId, status, watched, score, series, title, comment)
+    ): Result<Unit> {
+        val ownerId = account.profile?.id ?: return Result.failure(IllegalStateException("signed out"))
+        val startGen = account.generation
+        return scope.async {
+            lockFor(seriesId).withLock {
+                setLocked(seriesId, status, watched, score, series, title, comment, ownerId, startGen)
+            }
+        }.await()
     }
 
     private suspend fun setLocked(
@@ -364,13 +377,19 @@ class Lists(
         series: Series? = null,
         title: String = "",
         comment: String? = null,
+        ownerId: Long = account.profile?.id ?: 0L,
+        startGen: Long = account.generation,
     ): Result<Unit> {
+        if (ownerId == 0L || !isStillOwner(ownerId, startGen)) {
+            return Result.failure(IllegalStateException("account changed"))
+        }
         val before = _state.value.titles[seriesId]
         val prevComment = before?.entry?.comment.orEmpty()
         val nextComment = comment?.trim() ?: prevComment
         val sendComment = if (comment != null && nextComment != prevComment) nextComment else null
         val gen = mutationGen.incrementAndGet()
         mutatedAtGen[seriesId] = gen
+        adjustPending(seriesId, +1)
         _state.update { s ->
             val titles = if (status == null) s.titles - seriesId else {
                 val prev = s.titles[seriesId]
@@ -380,24 +399,37 @@ class Lists(
             }
             s.copy(titles = titles)
         }
-        if (status != null && (before?.series == null || (series?.airing == true && before.aired == null))) fill(seriesId)
-        return runCatchingCancellable { api.setListRecord(seriesId, status, watched, score, comment = sendComment, existsHint = before != null) }
-            .onSuccess { saved ->
-                if (saved != null) {
+        if (status != null && (before?.series == null || (series?.airing == true && before.aired == null))) {
+            fill(seriesId, ownerId, startGen)
+        }
+        return try {
+            runCatchingCancellable { api.setListRecord(seriesId, status, watched, score, comment = sendComment, existsHint = before != null) }
+                .onSuccess { saved ->
+                    if (!isStillOwner(ownerId, startGen)) return@onSuccess
+                    mutatedAtGen[seriesId] = mutationGen.incrementAndGet()
                     _state.update { s ->
-                        val prev = s.titles[seriesId]
-                        val merged = saved.copy(total = prev?.entry?.total ?: saved.total)
-                        s.copy(titles = s.titles + (seriesId to ListedTitle(merged, prev?.series ?: series, prev?.aired)))
+                        when {
+                            status == null -> s.copy(titles = s.titles - seriesId)
+                            saved != null -> {
+                                val prev = s.titles[seriesId]
+                                val merged = saved.copy(total = prev?.entry?.total ?: saved.total)
+                                s.copy(titles = s.titles + (seriesId to ListedTitle(merged, prev?.series ?: series, prev?.aired)))
+                            }
+                            else -> s
+                        }
                     }
+                    persistSnapshot()
+                    refreshWatchNext()
                 }
-                persistSnapshot()
-                refreshWatchNext()
-            }
-            .onFailure {
-                mutatedAtGen[seriesId] = mutationGen.incrementAndGet()
-                _state.update { s -> s.copy(titles = if (before == null) s.titles - seriesId else s.titles + (seriesId to before)) }
-            }
-            .map { }
+                .onFailure {
+                    if (!isStillOwner(ownerId, startGen)) return@onFailure
+                    mutatedAtGen[seriesId] = mutationGen.incrementAndGet()
+                    _state.update { s -> s.copy(titles = if (before == null) s.titles - seriesId else s.titles + (seriesId to before)) }
+                }
+                .map { }
+        } finally {
+            adjustPending(seriesId, -1)
+        }
     }
 
     /**
@@ -405,32 +437,59 @@ class Lists(
      * that got into the lists without them: added from the title page, or by the site itself when the player marked
      * an episode. Without it the row would show up blank.
      */
-    private fun fill(seriesId: Long) = scope.launch {
+    private fun fill(
+        seriesId: Long,
+        ownerId: Long = account.profile?.id ?: 0L,
+        startGen: Long = account.generation,
+    ) = scope.launch {
+        if (ownerId == 0L || !isStillOwner(ownerId, startGen)) return@launch
         val full = gate.withPermit { runCatchingCancellable { api.series(seriesId) }.getOrNull() } ?: return@launch
+        if (!isStillOwner(ownerId, startGen)) return@launch
         val aired = if (full.airing) countAiredEpisodes(full.episodes.orEmpty()) else null
         _state.update { s ->
+            if (!isStillOwner(ownerId, startGen)) return@update s
             val t = s.titles[seriesId] ?: return@update s
             val entry = if (t.entry.title.isBlank()) t.entry.copy(title = full.title) else t.entry
             s.copy(titles = s.titles + (seriesId to t.copy(entry = entry, series = full, aired = aired ?: t.aired)))
         }
-        persistSnapshot()
+        if (isStillOwner(ownerId, startGen)) persistSnapshot()
     }
 
     /** One more episode watched; reaching the last one of a finished title moves it to "Просмотрено". */
-    suspend fun bump(seriesId: Long): Result<Unit> = lockFor(seriesId).withLock {
-        val t = get(seriesId) ?: return@withLock Result.failure(IllegalStateException("not listed"))
-        val next = t.entry.watched + 1
-        val total = t.total
-        val done = total != null && !t.airing && next >= total
-        setLocked(seriesId, if (done) ListStatus.Completed else t.status ?: ListStatus.Watching, if (total != null) minOf(next, total) else next, t.entry.score)
+    suspend fun bump(seriesId: Long): Result<Unit> {
+        val ownerId = account.profile?.id ?: return Result.failure(IllegalStateException("signed out"))
+        val startGen = account.generation
+        return scope.async {
+            lockFor(seriesId).withLock {
+                if (!isStillOwner(ownerId, startGen)) return@withLock Result.failure(IllegalStateException("account changed"))
+                val t = get(seriesId) ?: return@withLock Result.failure(IllegalStateException("not listed"))
+                val next = t.entry.watched + 1
+                val total = t.total
+                val done = total != null && !t.airing && next >= total
+                setLocked(seriesId, if (done) ListStatus.Completed else t.status ?: ListStatus.Watching, if (total != null) minOf(next, total) else next, t.entry.score, ownerId = ownerId, startGen = startGen)
+            }
+        }.await()
     }
 
     /** Applies the updated entry returned by `POST /api/translations/{id}/watched` without an extra GET. */
-    fun applyEntry(entry: ListEntry, series: Series? = null) = applyEntries(listOf(entry), series)
+    fun applyEntry(
+        entry: ListEntry,
+        series: Series? = null,
+        expectedOwnerId: Long? = null,
+        expectedGen: Long? = null,
+    ) = applyEntries(listOf(entry), series, expectedOwnerId = expectedOwnerId, expectedGen = expectedGen)
 
     /** Batch-applies updated list entries (e.g. from offline watched sync), refreshing watch-next once. */
-    fun applyEntries(entries: List<ListEntry>, series: Series? = null) {
+    fun applyEntries(
+        entries: List<ListEntry>,
+        series: Series? = null,
+        expectedOwnerId: Long? = null,
+        expectedGen: Long? = null,
+    ) {
         if (entries.isEmpty()) return
+        val ownerId = expectedOwnerId ?: account.profile?.id ?: return
+        val startGen = expectedGen ?: account.generation
+        if (!isStillOwner(ownerId, startGen)) return
         val g = mutationGen.incrementAndGet()
         val missingSeries = ArrayList<Long>()
         _state.update { s ->
@@ -445,15 +504,24 @@ class Lists(
             }
             s.copy(titles = updated)
         }
-        missingSeries.distinct().forEach { fill(it) }
+        missingSeries.distinct().forEach { fill(it, ownerId, startGen) }
         persistSnapshot()
         refreshWatchNext()
     }
 
     /** After the site marked an episode, read the title's record back (fallback if userRate wasn't returned). */
-    fun reload(seriesId: Long, series: Series? = null) = scope.launch {
+    fun reload(
+        seriesId: Long,
+        series: Series? = null,
+        expectedOwnerId: Long? = null,
+        expectedGen: Long? = null,
+    ) = scope.launch {
+        val ownerId = expectedOwnerId ?: account.profile?.id ?: return@launch
+        val startGen = expectedGen ?: account.generation
         lockFor(seriesId).withLock {
+            if (!isStillOwner(ownerId, startGen)) return@withLock
             val r = runCatchingCancellable { api.listRecord(seriesId) }.getOrNull() ?: return@withLock
+            if (!isStillOwner(ownerId, startGen)) return@withLock
             mutatedAtGen[seriesId] = mutationGen.incrementAndGet()
             _state.update { s ->
                 val prev = s.titles[seriesId]
@@ -465,7 +533,7 @@ class Lists(
                 s.copy(titles = titles)
             }
             val now = _state.value.titles[seriesId]
-            if (now != null && (now.series == null || (now.airing && now.aired == null))) fill(seriesId)
+            if (now != null && (now.series == null || (now.airing && now.aired == null))) fill(seriesId, ownerId, startGen)
             persistSnapshot()
             refreshWatchNext()
         }
@@ -547,4 +615,31 @@ object ListProgress {
         val m10 = n % 10; val m100 = n % 100
         return when { m10 == 1 && m100 != 11 -> "серия"; m10 in 2..4 && m100 !in 12..14 -> "серии"; else -> "серий" }
     }
+}
+
+/**
+ * Merges a server list refresh started at [startGen] against concurrent local mutations.
+ * Any title with an active in-flight mutation or a mutation recorded at `gen > startGen` keeps its
+ * local state (including removal when absent from [current]).
+ */
+internal fun <T> mergeRefreshedLists(
+    fetched: Map<Long, T>,
+    current: Map<Long, T>,
+    startGen: Long,
+    currentMutationGen: Long,
+    mutatedAtGen: Map<Long, Long>,
+    pendingSeriesIds: Set<Long>,
+): Map<Long, T> {
+    if (currentMutationGen == startGen && pendingSeriesIds.isEmpty()) return fetched
+    val protectedIds = HashSet<Long>(pendingSeriesIds)
+    mutatedAtGen.forEach { (id, g) ->
+        if (g > startGen) protectedIds.add(id)
+    }
+    if (protectedIds.isEmpty()) return fetched
+    val out = LinkedHashMap(fetched)
+    protectedIds.forEach { id ->
+        val local = current[id]
+        if (local == null) out.remove(id) else out[id] = local
+    }
+    return out
 }

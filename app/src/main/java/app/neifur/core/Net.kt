@@ -9,7 +9,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 val USER_AGENT: String = "Neifur365/${BuildConfig.VERSION_NAME} (Android)"
@@ -42,7 +41,11 @@ suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
         }
 
         override fun onResponse(call: Call, response: Response) {
-            cont.resume(response)
+            if (cont.isCancelled) {
+                runCatching { response.close() }
+                return
+            }
+            cont.resume(response) { _, value, _ -> runCatching { value.close() } }
         }
     })
 }

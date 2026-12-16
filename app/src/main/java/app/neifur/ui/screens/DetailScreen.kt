@@ -512,8 +512,16 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
         val last = sid?.let { id -> allHistory.filter { it.animeId == id }.maxByOrNull { it.updatedAt } }
         val local = when {
             last == null -> -1
-            !last.finished -> eps.indexOfFirst { it.number == last.episode }
-            else -> eps.indexOfFirst { it.number > last.episode }.takeIf { it >= 0 } ?: eps.lastIndex
+            !last.finished -> {
+                val byId = last.episodeId?.let { eid -> eps.indexOfFirst { it.id == eid }.takeIf { it >= 0 } }
+                byId ?: eps.indexOfFirst { it.number == last.episode }
+            }
+            else -> {
+                val byIdNext = last.episodeId?.let { eid ->
+                    eps.indexOfFirst { it.id == eid }.takeIf { it >= 0 }?.let { idx -> (idx + 1).takeIf { it < eps.size } }
+                }
+                byIdNext ?: eps.indexOfFirst { it.number > last.episode }.takeIf { it >= 0 } ?: eps.lastIndex
+            }
         }
         val fromSite = if (site > 0) eps.indexOfFirst { it.number > site }.takeIf { it >= 0 } ?: eps.lastIndex else -1
         return maxOf(local, fromSite, 0)
@@ -1511,7 +1519,9 @@ private fun WatchButton(
     val targetIdx = ready?.target ?: -1
     val target = eps.getOrNull(targetIdx)
     val last = history.maxByOrNull { it.updatedAt }
-    val resuming = last != null && !last.finished && target != null && target.number == last.episode
+    val matchedById = last?.episodeId != null && target != null && target.id == last.episodeId
+    val matchedByLegacyNum = last?.episodeId == null && target != null && target.number == last?.episode
+    val resuming = last != null && !last.finished && (matchedById || matchedByLegacyNum)
     val loading = state is PlayState.Loading || (anime == null && !isTargetDownloaded && state !is PlayState.Ready && state !is PlayState.Error)
     val isError = state is PlayState.Error
     val needSignIn = !signedIn && !isTargetDownloaded

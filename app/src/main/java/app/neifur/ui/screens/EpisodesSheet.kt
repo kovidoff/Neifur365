@@ -635,7 +635,9 @@ private fun Episodes(
     val safeRange = range.coerceIn(0, (ranges.size - 1).coerceAtLeast(0))
     val resume = state.target
     val scopeIdSet = remember(state.scope) { state.scope.mapTo(HashSet()) { it.id } }
-    val historyByEp = remember(history) { history.associateBy { it.episode } }
+    val historyById = remember(history) { history.mapNotNull { e -> e.episodeId?.let { id -> id to e } }.toMap() }
+    val legacyByEp = remember(history) { history.filter { it.episodeId == null }.associateBy { it.episode } }
+    val numberCounts = remember(eps) { eps.groupingBy { it.number }.eachCount() }
     SideEffect { onBindAtTop { isListAtTop(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) } }
     LaunchedEffect(safeRange) {
         if (ranges.size > 1) onRange(ranges[safeRange].map { eps[it] })
@@ -679,8 +681,9 @@ private fun Episodes(
                 // Unknown until this range's translations are in (long shows): don't call it missing yet.
                 val counted = state.studios != null && ep.id in scopeIdSet
                 val missing = studio != null && counted && !studio.has(ep.id)
+                val epHistory = historyById[ep.id] ?: if ((numberCounts[ep.number] ?: 0) <= 1 && ep.number > 0) legacyByEp[ep.number] else null
                 EpisodeRow(
-                    ep, isMovie, historyByEp[ep.number], ep.number in 1..state.watchedOnSite, accent, i == resume,
+                    ep, isMovie, epHistory, ep.number in 1..state.watchedOnSite, accent, i == resume,
                     missingNote = if (missing) "Нет у ${studio!!.author}" + (state.fallbackFor(ep)?.let { " · включится ${it.author}" } ?: "") else null,
                     downloaded = downloads.find(ep.id),
                     downloadStatus = downloads.active[ep.id],

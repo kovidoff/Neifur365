@@ -6,7 +6,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
@@ -195,28 +197,65 @@ class Container(app: Application) {
             }.distinctUntilChanged().collectLatest { ready ->
                 if (!ready) return@collectLatest
                 delay(1200)
-                outboxLock.withLock {
-                    val snapshot = prefs.pendingWatched.first()
-                    if (snapshot.isEmpty()) return@withLock
-                    val appliedEntries = ArrayList<app.neifur.data.a365.ListEntry>()
-                    val touchedAnime = LinkedHashSet<Long>()
-                    for (item in snapshot) {
-                        val res = runCatching { a365.markWatched(item.translationId) }
-                        res.onSuccess { entry ->
-                            prefs.removePendingWatched(item.translationId)
-                            if (entry != null) appliedEntries += entry
-                            else if (item.animeId > 0L) touchedAnime += item.animeId
-                        }.onFailure { err ->
-                            if (err is CancellationException) throw err
-                            if (err is ApiHttpError && (err.code == 422 || err.code == 404)) {
-                                prefs.removePendingWatched(item.translationId)
-                            } else if (!online.value) {
-                                return@withLock
+                var backoffMs = 10_000L
+                while (currentCoroutineContext().isActive && online.value) {
+                    var anyTransientFailure = false
+                    var ownerChanged = false
+                    outboxLock.withLock {
+                        val owner = (account.state.value as? AccountState.SignedIn)?.profile ?: run {
+                            ownerChanged = true
+                            return@withLock
+                        }
+                        val startGen = account.generation
+                        val snapshot = prefs.pendingWatched.first()
+                        if (snapshot.isEmpty()) return@withLock
+                        val appliedEntries = ArrayList<app.neifur.data.a365.ListEntry>()
+                        val touchedAnime = LinkedHashSet<Long>()
+                        var progressed = false
+                        for (item in snapshot) {
+                            if (account.profile?.id != owner.id || account.generation != startGen) {
+                                ownerChanged = true
+                                break
+                            }
+                            val res = runCatching { a365.markWatched(item.translationId) }
+                            res.onSuccess { entry ->
+                                if (account.profile?.id != owner.id || account.generation != startGen) {
+                                    ownerChanged = true
+                                } else {
+                                    prefs.removePendingWatched(item.translationId, expectedOwnerId = owner.id)
+                                    progressed = true
+                                    if (entry != null) appliedEntries += entry
+                                    else if (item.animeId > 0L) touchedAnime += item.animeId
+                                }
+                            }.onFailure { err ->
+                                if (err is CancellationException) throw err
+                                if (err is ApiHttpError && (err.code == 422 || err.code == 404)) {
+                                    prefs.removePendingWatched(item.translationId, expectedOwnerId = owner.id)
+                                    progressed = true
+                                } else {
+                                    anyTransientFailure = true
+                                    if (!online.value) return@withLock
+                                }
+                            }
+                            if (ownerChanged) break
+                        }
+                        if (!ownerChanged && account.profile?.id == owner.id && account.generation == startGen) {
+                            if (appliedEntries.isNotEmpty()) {
+                                lists.applyEntries(appliedEntries, expectedOwnerId = owner.id, expectedGen = startGen)
+                            }
+                            touchedAnime.forEach {
+                                lists.reload(it, expectedOwnerId = owner.id, expectedGen = startGen)
                             }
                         }
+                        if (progressed && !anyTransientFailure) backoffMs = 10_000L
                     }
-                    if (appliedEntries.isNotEmpty()) lists.applyEntries(appliedEntries)
-                    touchedAnime.forEach { lists.reload(it) }
+                    if (ownerChanged || !online.value) break
+                    val remaining = prefs.pendingWatched.first()
+                    if (remaining.isEmpty()) break
+                    if (anyTransientFailure) {
+                        delay(backoffMs)
+                        backoffMs = (backoffMs * 2L).coerceAtMost(60_000L)
+                    }
                 }
             }
         }

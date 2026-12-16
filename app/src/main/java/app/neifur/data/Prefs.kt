@@ -28,6 +28,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 private val Context.store by preferencesDataStore(
     name = "neifur",
@@ -44,9 +48,33 @@ data class WatchEntry(
     val positionSec: Double = 0.0,
     val durationSec: Double = 0.0,
     val updatedAt: Long = 0,
+    val episodeId: Long? = null,
+    val episodeLabel: String? = null,
 ) {
     val progress: Float get() = if (durationSec > 0) (positionSec / durationSec).toFloat().coerceIn(0f, 1f) else 0f
     val finished: Boolean get() = durationSec > 0 && positionSec / durationSec > 0.92
+}
+
+internal fun WatchEntry.historyIdentityKey(): String =
+    episodeId?.let { "$animeId#id:$it" } ?: "$animeId#ep:$episode"
+
+internal fun WatchEntry.sameEpisodeAs(other: WatchEntry): Boolean {
+    if (animeId != other.animeId) return false
+    if (episodeId != null && other.episodeId != null) return episodeId == other.episodeId
+    return episode == other.episode
+}
+
+internal fun List<WatchEntry>.findForEpisode(
+    animeId: String,
+    episodeId: Long,
+    episodeNumber: Int,
+    ambiguousNumber: Boolean = false,
+): WatchEntry? {
+    firstOrNull { it.animeId == animeId && it.episodeId == episodeId }?.let { return it }
+    if (!ambiguousNumber && episodeNumber > 0) {
+        return firstOrNull { it.animeId == animeId && it.episodeId == null && it.episode == episodeNumber }
+    }
+    return null
 }
 
 @Serializable
@@ -109,9 +137,11 @@ private val BackupJson = kotlinx.serialization.json.Json {
 internal fun encodeSettingsBackup(b: SettingsBackup): String = BackupJson.encodeToString(SettingsBackup.serializer(), b)
 
 internal fun decodeSettingsBackup(raw: String): SettingsBackup {
-    val parsed = BackupJson.decodeFromString(SettingsBackup.serializer(), raw)
-    require(parsed.app == "Neifur365" && parsed.version in 1..2) { "Неподдерживаемый файл резервной копии" }
-    return parsed
+    val root = BackupJson.parseToJsonElement(raw).jsonObject
+    val app = root["app"]?.jsonPrimitive?.contentOrNull
+    val version = root["version"]?.jsonPrimitive?.intOrNull
+    require(app == "Neifur365" && version != null && version in 1..2) { "Неподдерживаемый файл резервной копии" }
+    return BackupJson.decodeFromJsonElement(SettingsBackup.serializer(), root)
 }
 
 class Prefs(private val context: Context) {
@@ -379,17 +409,19 @@ class Prefs(private val context: Context) {
         .map { raw -> raw?.let { runCatching { AppJson.decodeFromString(favSer, it) }.getOrNull() } ?: emptyList() }
         .flowOn(Dispatchers.Default)
 
-    suspend fun saveProgress(e: WatchEntry) = context.store.edit { p ->
+    suspend fun saveProgress(e: WatchEntry, expectedOwnerId: Long? = null) = context.store.edit { p ->
+        if (expectedOwnerId != null) {
+            val owner = p[KEY_OWNER]
+            if (owner != null && owner != expectedOwnerId.toString()) return@edit
+        }
         val cur = p[KEY_HISTORY]?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList()
-        val next = (listOf(e) + cur.filterNot { it.animeId == e.animeId && it.episode == e.episode }).take(600)
+        val next = (listOf(e) + cur.filterNot { it.sameEpisodeAs(e) }).take(600)
         p[KEY_HISTORY] = AppJson.encodeToString(historySer, next)
     }
 
-    /** Forgets everything watched on this phone, and the studios chosen for those titles: they open as new again. */
+    /** Forgets everything watched on this phone, keeping per-title studio picks intact. */
     suspend fun clearHistory() = context.store.edit { p ->
-        val ids = p[KEY_HISTORY]?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() }.orEmpty().map { it.animeId }.toSet()
         p.remove(KEY_HISTORY)
-        p[KEY_PICKS]?.let { picks -> p[KEY_PICKS] = picks.lines().filterNot { it.substringBefore('\t') in ids }.joinToString("\n") }
     }
 
     /** Forgets one title: its progress here and its chosen studio, so the title page treats it as new. */
@@ -410,7 +442,7 @@ class Prefs(private val context: Context) {
         context.store.edit { p ->
             val cur = p[KEY_HISTORY]?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList()
             val restored = (entries + cur.filterNot { it.animeId == animeId })
-                .distinctBy { it.animeId to it.episode }
+                .distinctBy { it.historyIdentityKey() }
                 .sortedByDescending { it.updatedAt }
                 .take(600)
             p[KEY_HISTORY] = AppJson.encodeToString(historySer, restored)
@@ -482,14 +514,29 @@ class Prefs(private val context: Context) {
         .map { raw -> raw?.let { runCatching { AppJson.decodeFromString(pendingWatchSer, it) }.getOrNull() } ?: emptyList() }
         .flowOn(Dispatchers.Default)
 
-    suspend fun enqueuePendingWatched(translationId: Long, animeId: Long) = context.store.edit { p ->
+    suspend fun enqueuePendingWatched(
+        translationId: Long,
+        animeId: Long,
+        expectedOwnerId: Long? = null,
+    ) = context.store.edit { p ->
+        if (expectedOwnerId != null) {
+            val owner = p[KEY_OWNER]
+            if (owner != null && owner != expectedOwnerId.toString()) return@edit
+        }
         val cur = p[KEY_PENDING_WATCHED]?.let { runCatching { AppJson.decodeFromString(pendingWatchSer, it) }.getOrNull() } ?: emptyList()
         if (cur.any { it.translationId == translationId }) return@edit
         val next = (cur + PendingWatch(translationId, animeId, System.currentTimeMillis())).takeLast(200)
         p[KEY_PENDING_WATCHED] = AppJson.encodeToString(pendingWatchSer, next)
     }
 
-    suspend fun removePendingWatched(translationId: Long) = context.store.edit { p ->
+    suspend fun removePendingWatched(
+        translationId: Long,
+        expectedOwnerId: Long? = null,
+    ) = context.store.edit { p ->
+        if (expectedOwnerId != null) {
+            val owner = p[KEY_OWNER]
+            if (owner != null && owner != expectedOwnerId.toString()) return@edit
+        }
         val cur = p[KEY_PENDING_WATCHED]?.let { runCatching { AppJson.decodeFromString(pendingWatchSer, it) }.getOrNull() } ?: emptyList()
         val next = cur.filterNot { it.translationId == translationId }
         if (next.isEmpty()) p.remove(KEY_PENDING_WATCHED) else p[KEY_PENDING_WATCHED] = AppJson.encodeToString(pendingWatchSer, next)

@@ -505,7 +505,7 @@ suspend fun exportWrappedCardPng(
     val outFile = File(dir, "neifur-wrapped-${report.targetYear}-${theme.name.lowercase()}-${format.width}x${format.height}.png")
     try {
         FileOutputStream(outFile).use { fos ->
-            outBmp.compress(Bitmap.CompressFormat.PNG, 96, fos)
+            check(outBmp.compress(Bitmap.CompressFormat.PNG, 96, fos)) { "PNG compress failed" }
         }
     } finally {
         outBmp.recycle()
@@ -538,17 +538,21 @@ suspend fun saveWrappedCardToGallery(ctx: Context, file: File): Boolean = withCo
         }
         val resolver = ctx.contentResolver
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+        var published = false
         try {
             resolver.openOutputStream(uri)?.use { out ->
                 file.inputStream().use { input -> input.copyTo(out) }
             } ?: return@runCatching false
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            true
-        } catch (t: Throwable) {
-            resolver.delete(uri, null, null)
+            published = resolver.update(uri, values, null, null) > 0
+            published
+        } catch (_: Throwable) {
             false
+        } finally {
+            if (!published) {
+                runCatching { resolver.delete(uri, null, null) }
+            }
         }
     }.getOrDefault(false)
 }

@@ -102,7 +102,8 @@ object EpisodeAlerts {
             .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
             .setInputData(workDataOf("demo" to demo))
             .build()
-        WorkManager.getInstance(ctx).enqueueUniqueWork(WORK_NOW, ExistingWorkPolicy.REPLACE, req)
+        val uniqueWork = if (demo) "${WORK_NOW}_demo" else WORK_NOW
+        WorkManager.getInstance(ctx).enqueueUniqueWork(uniqueWork, ExistingWorkPolicy.REPLACE, req)
     }
 
     fun permitted(ctx: Context): Boolean =
@@ -195,9 +196,11 @@ object EpisodeAlerts {
                 }
             }.awaitAll().filterNotNull()
         }
-        // Titles that left the followed lists stop being remembered.
-        val followed = entries.map { it.seriesId }.toSet()
-        c.prefs.saveAlertsSeen(seen.filterKeys { it in followed }, System.currentTimeMillis())
+        // Titles that left the followed lists stop being remembered; demo checks stay strictly read-only (NT-02).
+        if (!demo) {
+            val followed = entries.map { it.seriesId }.toSet()
+            c.prefs.saveAlertsSeen(seen.filterKeys { it in followed }, System.currentTimeMillis())
+        }
         app.neifur.core.DebugLog.i("Alerts", "Checked ${entries.size} titles -> ${alerts.size} alerts (demo=$demo)")
         alerts
     }

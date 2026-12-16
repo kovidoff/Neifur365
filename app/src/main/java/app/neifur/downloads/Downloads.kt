@@ -230,6 +230,48 @@ internal fun parseContentRangeTotal(header: String?): Long? {
     return totalStr.toLongOrNull()?.takeIf { it > 0L }
 }
 
+private val STRICT_CONTENT_RANGE_REGEX = Regex("""bytes\s+(\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
+
+internal sealed interface DownloadResponseCheck {
+    data class Valid(val isPartial: Boolean, val totalBytes: Long) : DownloadResponseCheck
+    data object RestartFromZero : DownloadResponseCheck
+    data class Invalid(val reason: String) : DownloadResponseCheck
+}
+
+internal fun validateDownloadResponse(
+    code: Int,
+    contentType: String?,
+    contentRange: String?,
+    contentLength: Long,
+    existing: Long,
+): DownloadResponseCheck {
+    val ct = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    if (ct.startsWith("text/") || "html" in ct || "json" in ct || "xml" in ct) {
+        return DownloadResponseCheck.Invalid("Сервер вернул страницу ошибки вместо видео")
+    }
+    return when (code) {
+        206 -> {
+            val match = contentRange?.trim()?.let { STRICT_CONTENT_RANGE_REGEX.matchEntire(it) }
+                ?: return if (existing > 0L) DownloadResponseCheck.RestartFromZero
+                else DownloadResponseCheck.Invalid("Некорректный диапазон ответа видеосервера")
+            val start = match.groupValues[1].toLongOrNull()
+            val end = match.groupValues[2].toLongOrNull()
+            val total = match.groupValues[3].toLongOrNull()
+            if (start == null || end == null || total == null || start < 0L || end < start || total <= end) {
+                return if (existing > 0L) DownloadResponseCheck.RestartFromZero
+                else DownloadResponseCheck.Invalid("Некорректный диапазон ответа видеосервера")
+            }
+            if (start != existing) {
+                return if (existing > 0L) DownloadResponseCheck.RestartFromZero
+                else DownloadResponseCheck.Invalid("Сервер отдал смещённый фрагмент видео")
+            }
+            DownloadResponseCheck.Valid(isPartial = existing > 0L, totalBytes = total)
+        }
+        in 200..299 -> DownloadResponseCheck.Valid(isPartial = false, totalBytes = contentLength.coerceAtLeast(0L))
+        else -> DownloadResponseCheck.Invalid("Сервер видео ответил $code")
+    }
+}
+
 private data class PendingDownload(
     val anime: AnimeStub,
     val episode: Episode,
@@ -340,11 +382,12 @@ class DownloadManager(
     init {
         scope.launch(Dispatchers.IO) {
             indexMutex.withLock {
-                val raw = readIndex()
+                val (raw, indexOk) = readIndexSafe()
                 val loaded = raw.filter { File(dir, it.videoFile).exists() }
                 val loadedIds = loaded.mapTo(HashSet()) { it.episodeId }
 
-                val restoredDtos = readQueue().filter { it.episodeId !in loadedIds }
+                val (rawQueue, queueOk) = readQueueSafe()
+                val restoredDtos = rawQueue.filter { it.episodeId !in loadedIds }
                 val restoredIds = restoredDtos.mapTo(HashSet()) { it.episodeId }
                 val restoredActive = LinkedHashMap<Long, DownloadStatus>()
                 synchronized(queue) {
@@ -363,17 +406,19 @@ class DownloadManager(
                         restoredActive[dto.episodeId] = pausedStatus(req, dto.bytes, dto.totalBytes)
                     }
                 }
-                val keepCurrent = currentId
-                // Preserve .part files for active or queue.json-restored downloads so resuming keeps partial progress.
-                dir.listFiles()?.filter { f ->
-                    if (!f.name.endsWith(".part")) return@filter false
-                    val epId = f.name.removePrefix("ep_").substringBefore('_').substringBefore('.').toLongOrNull()
-                    epId == null || (epId != keepCurrent && epId !in restoredIds)
-                }?.forEach { runCatching { it.delete() } }
+                if (indexOk && queueOk) {
+                    val keepCurrent = currentId
+                    // Only clean up orphaned .part files when both index and queue snapshots parsed intact (DL-04).
+                    dir.listFiles()?.filter { f ->
+                        if (!f.name.endsWith(".part")) return@filter false
+                        val epId = f.name.removePrefix("ep_").substringBefore('_').substringBefore('.').toLongOrNull()
+                        epId == null || (epId != keepCurrent && epId !in restoredIds)
+                    }?.forEach { runCatching { it.delete() } }
 
-                if (loaded.size != raw.size) writeIndex(loaded)
-                if (restoredDtos.size != readQueue().size) {
-                    queueWriteMutex.withLock { writeQueue(restoredDtos) }
+                    if (loaded.size != raw.size) writeIndex(loaded)
+                    if (restoredDtos.size != rawQueue.size) {
+                        queueWriteMutex.withLock { writeQueue(restoredDtos) }
+                    }
                 }
                 val existing = _state.value.items
                 val merged = if (existing.isEmpty()) loaded else (existing + loaded).distinctBy { it.episodeId }
@@ -438,24 +483,26 @@ class DownloadManager(
         val existing = s.active[episode.id]
         if (existing is DownloadStatus.Queued || existing is DownloadStatus.Running || existing is DownloadStatus.WaitingWifi) return
 
-        pausedByUserIds.remove(episode.id)
         val token = tokenGen.incrementAndGet()
-        activeTokens[episode.id] = token
         val req = PendingDownload(anime, episode, pickKey, pickName, token)
-        if (wifiOnlyCached && !isOnWifi()) {
-            synchronized(queue) {
-                requests[episode.id] = req
+        val waiting = synchronized(queue) {
+            pausedByUserIds.remove(episode.id)
+            activeTokens[episode.id] = token
+            requests[episode.id] = req
+            if (wifiOnlyCached && !isOnWifi()) {
                 waitingWifi[episode.id] = req
+                true
+            } else {
+                waitingWifi.remove(episode.id)
+                queue.removeAll { it.episode.id == episode.id }
+                queue.addLast(req)
+                false
             }
+        }
+        if (waiting) {
             _state.update { st -> st.copy(active = st.active + (episode.id to waitingStatus(req))) }
             persistQueueAsync()
             return
-        }
-        synchronized(queue) {
-            requests[episode.id] = req
-            waitingWifi.remove(episode.id)
-            queue.removeAll { it.episode.id == episode.id }
-            queue.addLast(req)
         }
         _state.update { st -> st.copy(active = st.active + (episode.id to queuedStatus(req))) }
         persistQueueAsync()
@@ -464,43 +511,46 @@ class DownloadManager(
     }
 
     fun pause(episodeId: Long) {
-        val req = synchronized(queue) {
-            queue.removeAll { it.episode.id == episodeId }
-            waitingWifi.remove(episodeId)
-            requests[episodeId]
-        } ?: return
         val cur = _state.value.active[episodeId]
         if (cur is DownloadStatus.Paused || cur is DownloadStatus.Failed) return
-        val (b, t) = (cur as? DownloadStatus.Running)?.let { it.bytes to it.totalBytes }
-            ?: pausedBytes[episodeId] ?: (0L to 0L)
-        synchronized(queue) { pausedBytes[episodeId] = b to t }
-        pausedByUserIds.add(episodeId)
-        activeTokens.remove(episodeId)
+        val req = synchronized(queue) {
+            val found = requests[episodeId] ?: return
+            queue.removeAll { it.episode.id == episodeId }
+            waitingWifi.remove(episodeId)
+            val (b, t) = (cur as? DownloadStatus.Running)?.let { it.bytes to it.totalBytes }
+                ?: pausedBytes[episodeId] ?: (0L to 0L)
+            pausedBytes[episodeId] = b to t
+            pausedByUserIds.add(episodeId)
+            activeTokens.remove(episodeId)
+            Triple(found, b, t)
+        }
         if (currentId == episodeId) {
             activeCall?.cancel()
             currentJob?.cancel()
         }
-        _state.update { it.copy(active = it.active + (episodeId to pausedStatus(req, b, t))) }
+        _state.update { it.copy(active = it.active + (episodeId to pausedStatus(req.first, req.second, req.third))) }
         persistQueueAsync()
     }
 
     fun resume(episodeId: Long) {
-        val req = synchronized(queue) { requests[episodeId] } ?: return
         if (_state.value.isDownloaded(episodeId)) {
             cancel(episodeId)
             return
         }
-        pausedByUserIds.remove(episodeId)
-        val token = tokenGen.incrementAndGet()
-        activeTokens[episodeId] = token
-        val nextReq = req.copy(token = token)
-        synchronized(queue) {
-            requests[episodeId] = nextReq
+        val (nextReq, waiting) = synchronized(queue) {
+            val req = requests[episodeId] ?: return
+            pausedByUserIds.remove(episodeId)
+            val token = tokenGen.incrementAndGet()
+            activeTokens[episodeId] = token
+            val next = req.copy(token = token)
+            requests[episodeId] = next
             queue.removeAll { it.episode.id == episodeId }
             waitingWifi.remove(episodeId)
-            if (wifiOnlyCached && !isOnWifi()) waitingWifi[episodeId] = nextReq else queue.addLast(nextReq)
+            val waitWifi = wifiOnlyCached && !isOnWifi()
+            if (waitWifi) waitingWifi[episodeId] = next else queue.addLast(next)
+            next to waitWifi
         }
-        val status = if (wifiOnlyCached && !isOnWifi()) waitingStatus(nextReq) else queuedStatus(nextReq)
+        val status = if (waiting) waitingStatus(nextReq) else queuedStatus(nextReq)
         _state.update { it.copy(active = it.active + (episodeId to status)) }
         persistQueueAsync()
         if (status is DownloadStatus.Queued) {
@@ -527,16 +577,16 @@ class DownloadManager(
     }
 
     fun cancel(episodeId: Long) {
-        pausedByUserIds.remove(episodeId)
-        activeTokens.remove(episodeId)
         synchronized(queue) {
+            pausedByUserIds.remove(episodeId)
+            activeTokens.remove(episodeId)
+            if (pauseForWifiId == episodeId) pauseForWifiId = null
             queue.removeAll { it.episode.id == episodeId }
             waitingWifi.remove(episodeId)
             requests.remove(episodeId)
             pausedBytes.remove(episodeId)
         }
         if (currentId == episodeId) {
-            if (pauseForWifiId == episodeId) pauseForWifiId = null
             activeCall?.cancel()
             currentJob?.cancel()
         }
@@ -555,10 +605,12 @@ class DownloadManager(
     }
 
     fun cancelAll() {
-        pausedByUserIds.clear()
-        activeTokens.clear()
-        pauseForWifiId = null
-        synchronized(queue) { queue.clear(); waitingWifi.clear(); requests.clear(); pausedBytes.clear() }
+        synchronized(queue) {
+            pausedByUserIds.clear()
+            activeTokens.clear()
+            pauseForWifiId = null
+            queue.clear(); waitingWifi.clear(); requests.clear(); pausedBytes.clear()
+        }
         activeCall?.cancel()
         currentJob?.cancel()
         _state.update { it.copy(active = emptyMap()) }
@@ -755,6 +807,7 @@ class DownloadManager(
                     break
                 }
                 var restarted416 = false
+                var rangeSteps = 0
                 while (true) {
                     val existing = if (scopedVideoPart.exists()) scopedVideoPart.length() else 0L
                     val reqBuilder = Request.Builder()
@@ -764,35 +817,41 @@ class DownloadManager(
                     if (existing > 0L) reqBuilder.header("Range", "bytes=$existing-")
                     val call = http.newCall(reqBuilder.build())
                     activeCall = call
+                    var needContinueRange = false
                     try {
                         call.execute().use { resp ->
                             if (resp.code == 416 && existing > 0L) {
                                 runCatching { scopedVideoPart.delete() }
                                 if (!restarted416) {
                                     restarted416 = true
+                                    needContinueRange = true
                                     return@use
                                 }
                                 throw ApiError("Сервер сбросил позицию докачки")
                             }
-                            if (!resp.isSuccessful) throw ApiError("Сервер видео ответил ${resp.code}")
                             val body = resp.body ?: throw ApiError("Пустой ответ видеосервера")
-                            val contentRange = resp.header("Content-Range")
-                            val isPartial = resp.code == 206 && existing > 0L &&
-                                (contentRange == null || contentRange.startsWith("bytes $existing-"))
-                            if (resp.code == 206 && existing > 0L && !isPartial) {
-                                runCatching { scopedVideoPart.delete() }
-                                if (!restarted416) {
-                                    restarted416 = true
-                                    return@use
+                            val check = validateDownloadResponse(
+                                code = resp.code,
+                                contentType = resp.header("Content-Type"),
+                                contentRange = resp.header("Content-Range"),
+                                contentLength = body.contentLength(),
+                                existing = existing,
+                            )
+                            val valid = when (check) {
+                                is DownloadResponseCheck.Invalid -> throw ApiError(check.reason)
+                                DownloadResponseCheck.RestartFromZero -> {
+                                    runCatching { scopedVideoPart.delete() }
+                                    if (!restarted416) {
+                                        restarted416 = true
+                                        needContinueRange = true
+                                        return@use
+                                    }
+                                    throw ApiError("Сервер сбросил позицию докачки")
                                 }
+                                is DownloadResponseCheck.Valid -> check
                             }
-                            val bodyLen = body.contentLength().coerceAtLeast(0L)
-                            val total = if (isPartial) {
-                                parseContentRangeTotal(contentRange)
-                                    ?: if (bodyLen > 0L) existing + bodyLen else 0L
-                            } else {
-                                bodyLen
-                            }
+                            val isPartial = valid.isPartial
+                            val total = valid.totalBytes
                             val remainingNeed = if (total > 0L) (total - if (isPartial) existing else 0L).coerceAtLeast(0L) else 0L
                             if (remainingNeed > 0L && dir.usableSpace < remainingNeed + (40L shl 20)) {
                                 throw ApiError("Не хватает места: нужно ${formatBytes(remainingNeed)}")
@@ -827,10 +886,17 @@ class DownloadManager(
                                 runCatching { scopedVideoPart.delete() }
                                 throw ApiError("Скачан пустой файл")
                             }
-                            if (total > 0L && written < total) throw ApiError("Загрузка оборвалась раньше времени")
+                            if (total > 0L && written < total) {
+                                if (resp.code == 206 && written > existing && rangeSteps < 32) {
+                                    rangeSteps++
+                                    needContinueRange = true
+                                    return@use
+                                }
+                                throw ApiError("Загрузка оборвалась раньше времени")
+                            }
                             completed = true
                         }
-                        if (completed || !restarted416) break
+                        if (completed || !needContinueRange) break
                     } catch (e: CancellationException) {
                         if (ep.id in pausedByUserIds || pauseForWifiId == ep.id || (wifiOnlyCached && !isOnWifi())) {
                             lastErr = e
@@ -857,53 +923,81 @@ class DownloadManager(
             if (pauseForWifiId == ep.id) throw CancellationException("wifi-pause")
             if (!completed) throw (lastErr ?: ApiError("Не удалось скачать видео"))
 
-            if (videoFinal.exists()) videoFinal.delete()
-            if (!scopedVideoPart.renameTo(videoFinal)) {
-                scopedVideoPart.copyTo(videoFinal, overwrite = true)
-                scopedVideoPart.delete()
-            }
-
             val subLang = if (tr.kind == TranslationKind.SubEn) "en" else if (tr.typeLang.isNotBlank()) tr.typeLang else "ru"
-            val saved = DownloadedEpisode(
-                episodeId = ep.id,
-                animeId = req.anime.id,
-                animeTitle = req.anime.title,
-                animePoster = req.anime.poster,
-                episodeNumber = ep.number,
-                episodeLabel = ep.label,
-                translationId = tr.id,
-                translationKind = tr.kind.name,
-                studioKey = tr.pickKey,
-                studioName = tr.author,
-                subLang = subLang,
-                height = chosenStream.height,
-                videoFile = videoName,
-                subFile = subName,
-                sizeBytes = videoFinal.length() + (subFinal?.length() ?: 0L),
-                downloadedAt = System.currentTimeMillis(),
-            )
-            synchronized(queue) { requests.remove(ep.id); pausedBytes.remove(ep.id) }
-            val stillCurrent = activeTokens.remove(ep.id, req.token)
-            if (!stillCurrent) {
-                runCatching { videoFinal.delete() }
-                subFinal?.let { runCatching { it.delete() } }
-                persistQueueAsync()
-                return
-            }
             indexMutex.withLock {
-                var updated: List<DownloadedEpisode> = emptyList()
-                _state.update { st ->
-                    updated = listOf(saved) + st.items.filterNot { it.episodeId == ep.id }
-                    st.copy(items = updated, active = st.active - ep.id)
+                val owned = synchronized(queue) {
+                    activeTokens[ep.id] == req.token && ep.id !in pausedByUserIds
                 }
-                writeIndex(updated)
+                if (!owned) {
+                    if (synchronized(queue) { activeTokens[ep.id] == null }) {
+                        subFinal?.let { runCatching { it.delete() } }
+                    }
+                    return
+                }
+
+                val previousItems = _state.value.items
+                val savedBase = DownloadedEpisode(
+                    episodeId = ep.id,
+                    animeId = req.anime.id,
+                    animeTitle = req.anime.title,
+                    animePoster = req.anime.poster,
+                    episodeNumber = ep.number,
+                    episodeLabel = ep.label,
+                    translationId = tr.id,
+                    translationKind = tr.kind.name,
+                    studioKey = tr.pickKey,
+                    studioName = tr.author,
+                    subLang = subLang,
+                    height = chosenStream.height,
+                    videoFile = videoName,
+                    subFile = subName,
+                    sizeBytes = 0L,
+                    downloadedAt = System.currentTimeMillis(),
+                )
+                var committedItems = previousItems
+                commitDownloadedFile(
+                    partFile = scopedVideoPart,
+                    finalFile = videoFinal,
+                    restorePartOnOwnershipLoss = { synchronized(queue) { ep.id in pausedByUserIds } },
+                    writeIndex = { finalVideoBytes ->
+                        val updated = listOf(savedBase.copy(sizeBytes = finalVideoBytes + (subFinal?.length() ?: 0L))) +
+                            previousItems.filterNot { it.episodeId == ep.id }
+                        committedItems = updated
+                        writeIndex(updated)
+                    },
+                    rollbackIndex = {
+                        writeIndex(previousItems)
+                    },
+                    commitOwnership = {
+                        synchronized(queue) {
+                            val currentOwned = activeTokens[ep.id] == req.token && ep.id !in pausedByUserIds
+                            if (currentOwned) {
+                                if (requests[ep.id]?.token == req.token) {
+                                    requests.remove(ep.id)
+                                    pausedBytes.remove(ep.id)
+                                }
+                                activeTokens.remove(ep.id, req.token)
+                                _state.update { st -> st.copy(items = committedItems, active = st.active - ep.id) }
+                            }
+                            currentOwned
+                        }
+                    },
+                ).getOrThrow()
             }
             persistQueueAsync()
+        } catch (_: OwnershipLostException) {
+            if (synchronized(queue) { activeTokens[ep.id] == null }) {
+                subFinal?.let { runCatching { it.delete() } }
+            }
+            return
         } catch (e: CancellationException) {
-            if (pausedByUserIds.remove(ep.id)) return
+            if (synchronized(queue) { pausedByUserIds.remove(ep.id) }) return
             if (handleWifiPause()) return
-            val stillCurrent = activeTokens.remove(ep.id, req.token)
-            if (stillCurrent || activeTokens[ep.id] == null) {
+            val (stillCurrent, noReplacement) = synchronized(queue) {
+                val removed = activeTokens.remove(ep.id, req.token)
+                removed to (removed || activeTokens[ep.id] == null)
+            }
+            if (noReplacement) {
                 dir.listFiles { _, name -> name.startsWith("ep_${ep.id}_") && name.endsWith(".mp4.part") }?.forEach { runCatching { it.delete() } }
                 runCatching { videoPart.delete() }
                 subFinal?.let { runCatching { it.delete() } }
@@ -912,10 +1006,13 @@ class DownloadManager(
             persistQueueAsync()
             throw e
         } catch (e: Throwable) {
-            if (pausedByUserIds.remove(ep.id)) return
+            if (synchronized(queue) { pausedByUserIds.remove(ep.id) }) return
             if (handleWifiPause()) return
-            val stillCurrent = activeTokens.remove(ep.id, req.token)
-            if (stillCurrent || activeTokens[ep.id] == null) {
+            val (stillCurrent, noReplacement) = synchronized(queue) {
+                val removed = activeTokens.remove(ep.id, req.token)
+                removed to (removed || activeTokens[ep.id] == null)
+            }
+            if (noReplacement) {
                 dir.listFiles { f -> f.name.startsWith("ep_${ep.id}_") && f.name.endsWith(".mp4.part") && f.length() == 0L }
                     ?.forEach { runCatching { it.delete() } }
                 subFinal?.let { runCatching { it.delete() } }
@@ -935,26 +1032,109 @@ class DownloadManager(
         }
     }
 
-    private fun readIndex(): List<DownloadedEpisode> = runCatching {
-        if (!indexFile.exists()) emptyList()
-        else AppJson.decodeFromString(listSer, indexFile.readText())
-    }.getOrDefault(emptyList())
+    private fun readIndexSafe(): Pair<List<DownloadedEpisode>, Boolean> {
+        if (!indexFile.exists()) return emptyList<DownloadedEpisode>() to true
+        return runCatching { AppJson.decodeFromString(listSer, indexFile.readText()) to true }
+            .getOrElse { emptyList<DownloadedEpisode>() to false }
+    }
 
-    private fun writeIndex(items: List<DownloadedEpisode>) =
+    private fun readIndex(): List<DownloadedEpisode> = readIndexSafe().first
+
+    private fun writeIndex(items: List<DownloadedEpisode>): Result<Unit> =
         atomicWrite(indexFile, AppJson.encodeToString(listSer, items))
 
-    private fun readQueue(): List<QueuedDownloadDto> =
-        if (!queueFile.exists()) emptyList() else runCatching { decodeDownloadQueue(queueFile.readText()) }.getOrDefault(emptyList())
+    private fun readQueueSafe(): Pair<List<QueuedDownloadDto>, Boolean> {
+        if (!queueFile.exists()) return emptyList<QueuedDownloadDto>() to true
+        return runCatching { decodeDownloadQueue(queueFile.readText()) to true }
+            .getOrElse { emptyList<QueuedDownloadDto>() to false }
+    }
 
-    private fun writeQueue(items: List<QueuedDownloadDto>) =
+    private fun writeQueue(items: List<QueuedDownloadDto>): Result<Unit> =
         atomicWrite(queueFile, encodeDownloadQueue(items))
 
-    private fun atomicWrite(target: File, text: String) = runCatching {
-        val tmp = File(dir, "${target.name}.tmp")
+    private fun atomicWrite(target: File, text: String): Result<Unit> = runCatching {
+        val tmp = File(dir, "${target.name}.${System.nanoTime()}.tmp")
         tmp.writeText(text)
         if (!tmp.renameTo(target)) {
             tmp.copyTo(target, overwrite = true)
             tmp.delete()
         }
+    }
+}
+
+internal class OwnershipLostException : Exception("Download task lost ownership before commit")
+
+/**
+ * Atomically promotes [partFile] to [finalFile], persists the download index via [writeIndex],
+ * and finalizes task ownership via [commitOwnership] (executed under the queue lock).
+ *
+ * Rolls back both [finalFile] (restoring any prior file backup or returning the part file) and
+ * the download index whenever [writeIndex] fails or task ownership was lost concurrently (DL-03 / DL-04).
+ */
+internal fun commitDownloadedFile(
+    partFile: File,
+    finalFile: File,
+    restorePartOnOwnershipLoss: () -> Boolean,
+    writeIndex: (Long) -> Result<Unit>,
+    rollbackIndex: () -> Unit,
+    commitOwnership: () -> Boolean,
+): Result<Long> {
+    val backupFile = File(finalFile.parentFile, "${finalFile.name}.${System.nanoTime()}.bak")
+    var backedUp = false
+    var installedFinal = false
+
+    fun restoreFinalFile(restorePart: Boolean) {
+        if (installedFinal) {
+            if (restorePart && !partFile.exists()) {
+                if (!finalFile.renameTo(partFile)) {
+                    runCatching { finalFile.copyTo(partFile, overwrite = true) }
+                    runCatching { finalFile.delete() }
+                }
+            } else {
+                runCatching { finalFile.delete() }
+            }
+        }
+        if (backedUp && backupFile.exists()) {
+            if (!backupFile.renameTo(finalFile)) {
+                runCatching { backupFile.copyTo(finalFile, overwrite = true) }
+                runCatching { backupFile.delete() }
+            }
+        }
+    }
+
+    return runCatching {
+        if (finalFile.exists()) {
+            if (!finalFile.renameTo(backupFile)) {
+                finalFile.copyTo(backupFile, overwrite = true)
+                finalFile.delete()
+            }
+            backedUp = true
+        }
+        if (!partFile.renameTo(finalFile)) {
+            try {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            } catch (e: Throwable) {
+                runCatching { finalFile.delete() }
+                restoreFinalFile(restorePart = false)
+                throw e
+            }
+        }
+        installedFinal = true
+        val finalSize = finalFile.length()
+
+        writeIndex(finalSize).onFailure { err ->
+            restoreFinalFile(restorePart = true)
+            throw err
+        }
+
+        if (!commitOwnership()) {
+            rollbackIndex()
+            restoreFinalFile(restorePart = restorePartOnOwnershipLoss())
+            throw OwnershipLostException()
+        }
+
+        if (backedUp) runCatching { backupFile.delete() }
+        finalSize
     }
 }

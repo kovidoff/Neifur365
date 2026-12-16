@@ -267,7 +267,7 @@ fun WrappedScreen(
     }
 
     val report = remember(localDemo, profile, lists.titles, history, studios, picks, preferredKind, targetYear, scopeChoice, metaByMalId) {
-        if (localDemo || profile == null || lists.titles.isEmpty()) {
+        if (localDemo || profile == null) {
             demoWrappedReport(profile?.name ?: "Зритель", profile?.avatarUrl)
         } else {
             computeWrappedReport(
@@ -660,9 +660,12 @@ fun WrappedScreen(
                                         val aInt = appAccent.toArgb()
                                         val bInt = appAccentEnd.toArgb()
                                         scope.launch {
-                                            runCatching { exportWrappedCardPng(ctx, report, pickedCardTheme, pickedCardFormat, aInt, bInt) }
-                                                .onSuccess { file -> shareWrappedCard(ctx, file) }
-                                                .onFailure { notice = "Не получилось собрать открытку" to true }
+                                            runCatching {
+                                                val file = exportWrappedCardPng(ctx, report, pickedCardTheme, pickedCardFormat, aInt, bInt)
+                                                shareWrappedCard(ctx, file)
+                                            }.onFailure {
+                                                notice = "Не получилось отправить открытку" to true
+                                            }
                                             sharing = false
                                         }
                                     }

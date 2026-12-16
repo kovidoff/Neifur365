@@ -241,7 +241,13 @@ fun LibraryScreen(
     val wide = isLibraryWide(vm.status, LocalAppearance.current.libraryLayout)
 
     val gridState = rememberLazyGridState()
-    LaunchedEffect(scrollTopSignal) { if (scrollTopSignal > 0) gridState.animateScrollToItem(0) }
+    var handledScrollTop by rememberSaveable { mutableIntStateOf(scrollTopSignal) }
+    LaunchedEffect(scrollTopSignal) {
+        if (handledScrollTop != scrollTopSignal) {
+            handledScrollTop = scrollTopSignal
+            gridState.animateScrollToItem(0)
+        }
+    }
     var prevStatus by rememberSaveable { mutableStateOf(vm.status) }
     LaunchedEffect(vm.status) {
         if (prevStatus != vm.status) {

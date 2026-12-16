@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.neifur.PlaySession
 import app.neifur.container
 import app.neifur.data.WatchEntry
+import app.neifur.data.findForEpisode
 import app.neifur.downloads.DownloadStatus
 import app.neifur.downloads.DownloadedAnime
 import app.neifur.downloads.DownloadedEpisode
@@ -57,8 +58,9 @@ fun playDownloaded(ctx: Context, anime: DownloadedAnime, startEpisodeId: Long? =
         startEpisodeId != null -> anime.episodes.indexOfFirst { it.episodeId == startEpisodeId }.coerceAtLeast(0)
         else -> {
             val h = history.filter { it.animeId == anime.animeId }
+            val numberCounts = anime.episodes.groupingBy { it.episodeNumber }.eachCount()
             val unfinished = anime.episodes.indexOfFirst { ep ->
-                val e = h.firstOrNull { it.episode == ep.episodeNumber }
+                val e = h.findForEpisode(anime.animeId, ep.episodeId, ep.episodeNumber, (numberCounts[ep.episodeNumber] ?: 0) > 1)
                 e == null || !e.finished
             }
             if (unfinished >= 0) unfinished else 0
@@ -403,9 +405,10 @@ private fun DownloadedAnimeCard(
         }
         if (expanded) {
             Box(Modifier.padding(vertical = 10.dp).fillMaxWidth().height(1.dp).background(Nf.Line.copy(alpha = 0.55f)))
+            val numberCounts = remember(anime.episodes) { anime.episodes.groupingBy { it.episodeNumber }.eachCount() }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 anime.episodes.forEach { ep ->
-                    val watch = history.firstOrNull { it.animeId == anime.animeId && it.episode == ep.episodeNumber }
+                    val watch = history.findForEpisode(anime.animeId, ep.episodeId, ep.episodeNumber, (numberCounts[ep.episodeNumber] ?: 0) > 1)
                     val finished = watch?.finished == true
                     Column(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Nf.Ink.copy(alpha = 0.55f))

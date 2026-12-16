@@ -2,6 +2,7 @@ package app.neifur.seasonal
 
 import app.neifur.AnimeStub
 import app.neifur.data.WatchEntry
+import app.neifur.data.historyIdentityKey
 import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.ListedTitle
 import app.neifur.data.a365.ListsState
@@ -483,9 +484,9 @@ private fun detectBestDayRecord(historyEntries: List<Pair<WatchEntry, ZonedDateT
     if (genuine.size < 3) return null
     val byDay = genuine
         .groupBy { (_, zdt) -> zdt.toLocalDate() }
-        .maxByOrNull { (_, list) -> list.distinctBy { it.first.animeId to it.first.episode }.size }
+        .maxByOrNull { (_, list) -> list.distinctBy { it.first.historyIdentityKey() }.size }
         ?: return null
-    val count = byDay.value.distinctBy { it.first.animeId to it.first.episode }.size
+    val count = byDay.value.distinctBy { it.first.historyIdentityKey() }.size
     if (count < 3) return null
     val d = byDay.key
     return "Рекорд дня: ${d.dayOfMonth}\u00A0${monthGenitiveRu(d.monthValue)} — $count\u00A0${pluralRu(count, "серия", "серии", "серий")}"
@@ -1220,7 +1221,7 @@ fun computeWrappedReport(
         val epMin = episodeMinutesFor(t, m)
         val userScore = t.entry.score?.takeIf { sc -> sc in 1..10 }
         val watched = effectiveWatchedFor(t)
-        val minsTotal = watched * epMin + t.entry.rewatches.coerceAtLeast(0) * 10 * epMin
+        val minsTotal = watched * epMin
         val caption = when {
             userScore == 10 && t.entry.rewatches > 0 ->
                 "Твоя безоговорочная 10/10 и\u00A0пересмотр — главный хит\u00A0${if (isYearScope) "года" else "коллекции"}"

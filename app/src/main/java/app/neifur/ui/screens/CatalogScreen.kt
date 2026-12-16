@@ -119,6 +119,8 @@ class CatalogVm(private val c: Container) : ViewModel() {
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    var refreshError by mutableStateOf<String?>(null)
+        private set
     var moreError by mutableStateOf<String?>(null)
         private set
 
@@ -323,12 +325,15 @@ class CatalogVm(private val c: Container) : ViewModel() {
         val hasItems = items.isNotEmpty()
         val isPull = pull && hasItems
         val isFilterReload = !pull && hasItems
-        end = false; nextOffset = 0
+        if (!isPull) {
+            end = false
+            nextOffset = 0
+        }
         refreshing = isPull
         reloading = isFilterReload
         loading = !hasItems
         loadingMore = false
-        error = null; moreError = null
+        error = null; refreshError = null; moreError = null
         job = viewModelScope.launch {
             if (debounce > 0) delay(debounce)
             runCatching { fetch(0) }
@@ -338,6 +343,8 @@ class CatalogVm(private val c: Container) : ViewModel() {
                     if (!isPull) {
                         error = it.userMessage()
                         items = emptyList()
+                    } else {
+                        refreshError = it.userMessage()
                     }
                 }
             loading = false
@@ -348,6 +355,7 @@ class CatalogVm(private val c: Container) : ViewModel() {
 
     fun loadMore() {
         if (loading || reloading || loadingMore || end || job?.isActive == true) return
+        refreshError = null
         moreError = null
         job = viewModelScope.launch {
             loadingMore = true
@@ -653,6 +661,9 @@ fun CatalogScreen(
                             verticalArrangement = Arrangement.spacedBy(18.dp),
                             modifier = Modifier.fillMaxSize().graphicsLayer { alpha = gridAlpha },
                         ) {
+                            if (vm.refreshError != null && vm.items.isNotEmpty()) item(span = { GridItemSpan(cols) }, key = "refresh-error") {
+                                InlineRetryBanner(vm.refreshError.orEmpty(), vm::refresh)
+                            }
                             if (vm.items.isEmpty()) items(cols * 4) { PosterCardSkeleton(width = null) }
                             else {
                                 items(vm.items, key = { it.id }, contentType = { "card" }) { a ->
@@ -678,21 +689,7 @@ fun CatalogScreen(
                                         CircularProgressIndicator(Modifier.size(24.dp), color = Nf.Violet, strokeWidth = 2.5.dp)
                                     }
                                 } else if (vm.moreError != null) item(span = { GridItemSpan(cols) }) {
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(18.dp))
-                                            .background(Nf.Surface).border(1.dp, Nf.Line, RoundedCornerShape(18.dp))
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(Icons.Rounded.WifiOff, null, tint = Nf.TextMute, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(vm.moreError.orEmpty(), style = Type.Caption, color = Nf.TextDim, modifier = Modifier.weight(1f), maxLines = 2)
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(
-                                            "Повторить", style = Type.Label, color = Nf.Text,
-                                            modifier = Modifier.clip(CircleShape).background(Nf.SurfaceHi).pressable(0.94f) { vm.loadMore() }.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        )
-                                    }
+                                    InlineRetryBanner(vm.moreError.orEmpty(), vm::loadMore, Modifier.padding(top = 6.dp))
                                 }
                             }
                         }
@@ -1247,5 +1244,29 @@ private fun MultiGenreSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun InlineRetryBanner(
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .background(Nf.Surface).border(1.dp, Nf.Line, RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.WifiOff, null, tint = Nf.TextMute, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(message, style = Type.Caption, color = Nf.TextDim, modifier = Modifier.weight(1f), maxLines = 2)
+        Spacer(Modifier.width(10.dp))
+        Text(
+            "Повторить", style = Type.Label, color = Nf.Text,
+            modifier = Modifier.clip(CircleShape).background(Nf.SurfaceHi).pressable(0.94f, onClick = onRetry)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+        )
     }
 }
