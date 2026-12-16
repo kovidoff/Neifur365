@@ -280,11 +280,11 @@ class HomeVm(c: Container) : PlaybackVm(c) {
     }
 
     fun load(pull: Boolean = false) {
-        if (pull && refreshing) return
+        if (refreshing) return
         refreshError = null
         feedJob?.cancel()
         val hasReady = feed.value is Load.Ready
-        if (pull && hasReady) refreshing = true else if (!hasReady) feed.value = Load.Loading
+        refreshing = (pull && hasReady) || feed.value is Load.Error
         feedJob = viewModelScope.launch {
             runCatchingCancellable {
                 coroutineScope {
@@ -430,7 +430,7 @@ fun HomeScreen(
     LaunchedEffect(scrollTopSignal) {
         if (handledScrollTop != scrollTopSignal) {
             handledScrollTop = scrollTopSignal
-            listState.animateScrollToItem(0)
+            listState.returnToTop()
         }
     }
     val layout = rememberScreenLayout()
@@ -453,6 +453,7 @@ fun HomeScreen(
             isRefreshing = vm.refreshing || (lists.loading && lists.loaded),
             onRefresh = { vm.load(pull = true); vm.refreshLists(force = true); vm.loadSchedule(force = true) },
             indicatorTopPadding = statusTop + 66.dp,
+            refreshError = if (f is Load.Ready) lists.error ?: lists.queueError ?: vm.refreshError else null,
             modifier = Modifier.fillMaxSize(),
         ) {
             when (f) {
@@ -509,7 +510,6 @@ fun HomeScreen(
                         if (winterActive) filterWinterSeasonRow(data?.winter, data?.ongoing) else emptyList()
                     }
                     LazyColumn(state = listState, contentPadding = PaddingValues(bottom = bottomBarContentPadding())) {
-                        val issue = lists.error ?: lists.queueError ?: vm.refreshError
                         when (heroStyle) {
                             HomeHeroStyle.Poster -> item(key = "hero", contentType = "hero") {
                                 val heroVisible by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
@@ -529,12 +529,6 @@ fun HomeScreen(
                             }
                         }
 
-                        if (issue != null) item(key = "refresh-error") {
-                            InlineRetryBanner("Не удалось обновить данные. $issue", {
-                                vm.load(pull = true)
-                                vm.refreshLists(force = true)
-                            }, Modifier.padding(horizontal = padH, vertical = 10.dp))
-                        }
                         if (cont.isNotEmpty()) item(key = "continue", contentType = "continue") {
                             Appear("continue", 0, vm.appeared) {
                                 ContinueRow(

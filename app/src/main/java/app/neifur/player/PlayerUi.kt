@@ -8,7 +8,6 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandHorizontally
@@ -28,7 +27,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,7 +51,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FitScreen
-import androidx.compose.material.icons.rounded.KeyboardDoubleArrowLeft
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowRight
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
@@ -74,9 +71,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -104,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.neifur.PlaySession
+import app.neifur.data.SeekStyle
 import app.neifur.container
 import app.neifur.ui.Nf
 import app.neifur.ui.Type
@@ -123,11 +121,11 @@ internal fun time(sec: Double): String {
 
 internal fun speedLabel(v: Double): String = if (v % 1.0 == 0.0) "${v.toInt()}×" else "${v.toString().trimEnd('0')}×"
 
-/** A double-tap seek burst: consecutive double-taps on the same side within [windowMs] sum up visually (5, 10, 15 s...). */
+/** The first double tap starts a burst. Additional taps advance one step each. */
 internal data class SeekBurst(val side: Int, val seconds: Int, val at: Long)
 
 internal fun nextSeekBurst(current: SeekBurst?, side: Int, stepSec: Int, nowMs: Long, windowMs: Long = 850L): SeekBurst {
-    val secs = if (current != null && current.side == side && nowMs - current.at < windowMs) current.seconds + stepSec else stepSec
+    val secs = if (current != null && current.side == side && nowMs - current.at in 0 until windowMs) current.seconds + stepSec else stepSec
     return SeekBurst(side, secs, nowMs)
 }
 
@@ -245,7 +243,10 @@ fun PlayerScreen(
     val tabs = remember(episodes.size, hasSubTracks, hasAudioChoice) {
         listOfNotNull(PanelTab.Translation, PanelTab.Episodes.takeIf { episodes.size > 1 }, PanelTab.Subs.takeIf { hasSubTracks || hasAudioChoice })
     }
-    var burst by remember { mutableStateOf<SeekBurst?>(null) }
+    var burst by remember(session.anime.id, index) { mutableStateOf<SeekBurst?>(null) }
+    var seekTouch by remember { mutableStateOf(Offset.Unspecified) }
+    val rapidSeek = burst != null && seekTouch.isSpecified
+    val seekStyle by remember { ctx.container.prefs.seekStyle }.collectAsState(SeekStyle.Arc)
     // Keep high-frequency gesture state inside State holders read only by leaf overlays so PlayerScreen doesn't recompose at 60–120 FPS.
     val levelState = remember { mutableStateOf<Level?>(null) }
     val scrubState = remember { mutableStateOf<Double?>(null) }
@@ -295,18 +296,20 @@ fun PlayerScreen(
         }
     }
 
-    fun seekStep(side: Int) {
+    fun seekStep(side: Int, touch: Offset) {
         if (!player.loaded || player.duration <= 0.0) return
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!rapidSeek || burst?.side != side) seekTouch = touch
         player.seekBy(side * stepSec.toDouble())
         burst = nextSeekBurst(burst, side, stepSec, now)
     }
 
     fun jumpOpening() {
         if (!player.loaded || player.duration <= 0.0) return
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.uptimeMillis()
+        seekTouch = Offset.Unspecified
         player.seekBy(JUMP_SECONDS.toDouble())
-        burst = nextSeekBurst(burst, 1, JUMP_SECONDS, now)
+        burst = nextSeekBurst(null, 1, JUMP_SECONDS, now)
         menu = null
         interaction++
     }
@@ -422,7 +425,7 @@ fun PlayerScreen(
         // ---- gestures (all disabled while locked) ----
         if (!locked) Box(
             Modifier.fillMaxSize()
-                .pointerInput(Unit) {
+                .pointerInput(rapidSeek, session.anime.id, index, stepSec) {
                     val topEdge = with(density) { 56.dp.toPx() }
                     val sideEdge = with(density) { 36.dp.toPx() }
                     fun inDeadZone(o: Offset) = o.y < topEdge || o.y > size.height - sideEdge || o.x < sideEdge || o.x > size.width - sideEdge
@@ -430,15 +433,19 @@ fun PlayerScreen(
                         onTap = { o ->
                             if (System.currentTimeMillis() < suppressTap.until) return@detectTapGestures
                             if (inDeadZone(o) && panelNow == null) return@detectTapGestures
-                            if (panelNow != null) panel = null
-                            else { controls = !controls; interaction++ }
+                            when {
+                                panelNow != null -> panel = null
+                                rapidSeek && o.x < size.width / 3f -> seekStep(-1, o)
+                                rapidSeek && o.x > size.width * 2 / 3f -> seekStep(1, o)
+                                else -> { burst = null; controls = !controls; interaction++ }
+                            }
                         },
-                        onDoubleTap = { o ->
+                        onDoubleTap = if (rapidSeek) null else { o ->
                             if (System.currentTimeMillis() < suppressTap.until) return@detectTapGestures
                             if (inDeadZone(o) || panelNow != null) return@detectTapGestures
                             when {
-                                o.x < size.width / 3f -> seekStep(-1)
-                                o.x > size.width * 2 / 3f -> seekStep(1)
+                                o.x < size.width / 3f -> seekStep(-1, o)
+                                o.x > size.width * 2 / 3f -> seekStep(1, o)
                                 else -> togglePlay(fromGesture = true)
                             }
                         },
@@ -727,9 +734,7 @@ fun PlayerScreen(
             modifier = Modifier.align(Alignment.Center).padding(top = 130.dp),
         )
 
-        // ---- double-tap seek ripples (above the controls, so they read even when those are shown) ----
-        SeekRipple(burst, -1, Modifier.align(Alignment.CenterStart))
-        SeekRipple(burst, 1, Modifier.align(Alignment.CenterEnd))
+        SeekFeedback(burst, seekStyle, seekTouch)
 
         // ---- play/pause pop ----
         PopOverlay(pop, Modifier.align(Alignment.Center))
@@ -969,27 +974,6 @@ private fun BoxScope.LevelBarsOverlay(levelProvider: () -> Level?) {
     LevelBar(level?.takeIf { it.volume }, Icons.AutoMirrored.Rounded.VolumeUp, Modifier.align(Alignment.CenterEnd).displayCutoutPadding().padding(end = 40.dp))
 }
 
-@Composable
-private fun SeekRipple(burst: SeekBurst?, side: Int, modifier: Modifier) {
-    val active = burst?.side == side
-    val secs = remember { mutableIntStateOf(10) }
-    if (active) secs.intValue = burst!!.seconds
-    AnimatedVisibility(active, modifier, enter = fadeIn(tween(120)), exit = fadeOut(tween(340))) {
-        Box(
-            Modifier.padding(horizontal = 38.dp).clip(RoundedCornerShape(24.dp))
-                .background(Color(0xB3090910)).border(1.dp, Nf.Line, RoundedCornerShape(24.dp))
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(if (side < 0) Icons.Rounded.KeyboardDoubleArrowLeft else Icons.Rounded.KeyboardDoubleArrowRight, null, tint = Color.White, modifier = Modifier.size(26.dp))
-                AnimatedContent(secs.intValue, label = "secs", transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith fadeOut(tween(80)) }) { s ->
-                    Text((if (side < 0) "−" else "+") + "$s с", style = Type.Label, color = Color.White)
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun LevelBar(level: Level?, icon: ImageVector, modifier: Modifier) {

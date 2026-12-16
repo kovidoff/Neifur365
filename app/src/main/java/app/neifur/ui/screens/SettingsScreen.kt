@@ -131,6 +131,8 @@ import app.neifur.AppIcon
 import app.neifur.AppIconManager
 import app.neifur.BuildConfig
 import app.neifur.Container
+import app.neifur.data.SeekStyle
+import app.neifur.player.SeekStylePicker
 import app.neifur.alerts.EpisodeAlerts
 import app.neifur.core.DebugLevel
 import app.neifur.core.DebugLog
@@ -312,6 +314,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
     val holdBoost = c.prefs.holdBoost.eager(true)
     val sideGestures = c.prefs.sideGestures.eager(true)
     val swipeSeek = c.prefs.swipeSeek.eager(true)
+    val seekStyle = c.prefs.seekStyle.eager(SeekStyle.Arc)
     val rememberBrightness = c.prefs.rememberBrightness.eager(false)
     val aniSkip = c.prefs.aniSkip.eager(false)
     val normalizeAudio = c.prefs.normalizeAudio.eager(false)
@@ -324,6 +327,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
     fun setSeekStep(v: Int) = viewModelScope.launch { c.prefs.setSeekStep(v) }
     fun setHoldBoost(on: Boolean) = viewModelScope.launch { c.prefs.setHoldBoost(on) }
     fun setSideGestures(on: Boolean) = viewModelScope.launch { c.prefs.setSideGestures(on) }
+    fun setSeekStyle(style: SeekStyle) = viewModelScope.launch { c.prefs.setSeekStyle(style) }
     fun setSwipeSeek(on: Boolean) = viewModelScope.launch { c.prefs.setSwipeSeek(on) }
     fun setRememberBrightness(on: Boolean) = viewModelScope.launch { c.prefs.setRememberBrightness(on) }
     fun setAniSkip(on: Boolean) = viewModelScope.launch { c.prefs.setAniSkip(on) }
@@ -425,7 +429,7 @@ fun SettingsScreen(
     LaunchedEffect(scrollTopSignal) {
         if (handledScrollTop != scrollTopSignal) {
             handledScrollTop = scrollTopSignal
-            listState.animateScrollToItem(0)
+            listState.returnToTop()
         }
     }
     val ctx = LocalContext.current
@@ -593,6 +597,7 @@ fun SettingsSectionScreen(
     val holdBoost by vm.holdBoost.collectAsStateWithLifecycle()
     val sideGestures by vm.sideGestures.collectAsStateWithLifecycle()
     val swipeSeek by vm.swipeSeek.collectAsStateWithLifecycle()
+    val seekStyle by vm.seekStyle.collectAsStateWithLifecycle()
     val rememberBrightness by vm.rememberBrightness.collectAsStateWithLifecycle()
     val aniSkip by vm.aniSkip.collectAsStateWithLifecycle()
     val normalizeAudio by vm.normalizeAudio.collectAsStateWithLifecycle()
@@ -697,6 +702,10 @@ fun SettingsSectionScreen(
                             StepTile(5, Icons.Rounded.Replay5, "Точнее", seekStep) { vm.setSeekStep(it) }
                             StepTile(10, Icons.Rounded.Replay10, "Быстрее", seekStep) { vm.setSeekStep(it) }
                         }
+                        Spacer(Modifier.height(16.dp))
+                        Text("Вид перемотки", style = Type.Label, color = Nf.TextDim)
+                        Spacer(Modifier.height(8.dp))
+                        SeekStylePicker(seekStyle, seekStep, vm::setSeekStyle)
                         Divider()
                         ToggleRow(
                             Icons.Rounded.FastForward, "Ускорение при удержании",

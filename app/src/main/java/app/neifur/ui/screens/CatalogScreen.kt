@@ -209,8 +209,8 @@ class CatalogVm(private val c: Container) : ViewModel() {
     fun removeRecentSearch(term: String) = viewModelScope.launch { c.prefs.removeRecentSearch(term) }
     fun clearRecentSearches() = viewModelScope.launch { c.prefs.clearRecentSearches() }
 
-    fun retry() = reload(0)
-    fun refresh() = reload(0, pull = true)
+    fun retry() = refresh()
+    fun refresh() { if (!refreshing && !reloading) reload(0, pull = true) }
 
     private fun resetRandomPool() {
         randomJob?.cancel()
@@ -329,15 +329,17 @@ class CatalogVm(private val c: Container) : ViewModel() {
             end = false
             nextOffset = 0
         }
-        refreshing = isPull
+        refreshing = isPull || (pull && error != null)
         reloading = isFilterReload
         loading = !hasItems
         loadingMore = false
-        error = null; refreshError = null; moreError = null
+        if (!pull) error = null
+        refreshError = null
+        moreError = null
         job = viewModelScope.launch {
             if (debounce > 0) delay(debounce)
             runCatching { fetch(0) }
-                .onSuccess { items = it; nextOffset = it.size; end = it.size < PAGE }
+                .onSuccess { error = null; items = it; nextOffset = it.size; end = it.size < PAGE }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     if (!isPull) {
@@ -355,7 +357,6 @@ class CatalogVm(private val c: Container) : ViewModel() {
 
     fun loadMore() {
         if (loading || reloading || loadingMore || end || job?.isActive == true) return
-        refreshError = null
         moreError = null
         job = viewModelScope.launch {
             loadingMore = true
@@ -500,7 +501,7 @@ fun CatalogScreen(
     LaunchedEffect(scrollTopSignal) {
         if (handledScrollTop != scrollTopSignal) {
             handledScrollTop = scrollTopSignal
-            grid.animateScrollToItem(0)
+            grid.returnToTop()
         }
     }
 
@@ -627,6 +628,7 @@ fun CatalogScreen(
         Box(Modifier.fillMaxSize().imePadding()) {
             NfPullToRefreshBox(
                 isRefreshing = vm.refreshing,
+                refreshError = vm.refreshError,
                 onRefresh = vm::refresh,
                 indicatorTopPadding = 8.dp,
                 modifier = Modifier.fillMaxSize(),
@@ -661,9 +663,6 @@ fun CatalogScreen(
                             verticalArrangement = Arrangement.spacedBy(18.dp),
                             modifier = Modifier.fillMaxSize().graphicsLayer { alpha = gridAlpha },
                         ) {
-                            if (vm.refreshError != null && vm.items.isNotEmpty()) item(span = { GridItemSpan(cols) }, key = "refresh-error") {
-                                InlineRetryBanner(vm.refreshError.orEmpty(), vm::refresh)
-                            }
                             if (vm.items.isEmpty()) items(cols * 4) { PosterCardSkeleton(width = null) }
                             else {
                                 items(vm.items, key = { it.id }, contentType = { "card" }) { a ->

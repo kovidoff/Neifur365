@@ -245,7 +245,7 @@ fun LibraryScreen(
     LaunchedEffect(scrollTopSignal) {
         if (handledScrollTop != scrollTopSignal) {
             handledScrollTop = scrollTopSignal
-            gridState.animateScrollToItem(0)
+            gridState.returnToTop()
         }
     }
     var prevStatus by rememberSaveable { mutableStateOf(vm.status) }
@@ -259,7 +259,8 @@ fun LibraryScreen(
     Box(Modifier.fillMaxSize().background(Nf.Ink)) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         NfPullToRefreshBox(
-            isRefreshing = signedIn && lists.loading && lists.loaded,
+            isRefreshing = signedIn && lists.loading && (lists.loaded || lists.error != null),
+            refreshError = if (signedIn && lists.loaded && vm.notice == null) lists.error else null,
             onRefresh = { if (signedIn) vm.refresh() },
             indicatorTopPadding = statusTop + 8.dp,
             modifier = Modifier.fillMaxSize(),
@@ -306,9 +307,6 @@ fun LibraryScreen(
                                 onSelect = { vm.quickFilter = it },
                             )
                         }
-                    }
-                    if (lists.loaded && lists.error != null) item(span = { GridItemSpan(cols) }, key = "refresh-error") {
-                        InlineRetryBanner(lists.error.orEmpty(), vm::refresh)
                     }
                     // Asked once, where it makes sense: above what the viewer is watching.
                     if (vm.status == ListStatus.Watching && vm.query.isBlank() && lists.loaded && lists.count(ListStatus.Watching) > 0 && !alertsAsked && !alertsOn) {

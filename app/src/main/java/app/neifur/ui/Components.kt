@@ -2,7 +2,6 @@
 
 package app.neifur.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -15,7 +14,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,8 +74,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -85,7 +82,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -94,16 +90,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.material.icons.rounded.AcUnit
-import androidx.compose.material.icons.rounded.Refresh
-import app.neifur.seasonal.LocalWinterActive
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableLongStateOf
 import kotlinx.coroutines.delay
 import app.neifur.AnimeStub
 import app.neifur.core.normalizePosterDiskKey
@@ -483,55 +473,37 @@ fun NfPullToRefreshBox(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     indicatorTopPadding: Dp = 8.dp,
+    refreshError: String? = null,
+    errorBottomPadding: Dp = bottomBarContentPadding(8.dp),
     content: @Composable BoxScope.() -> Unit,
 ) {
     val state = rememberPullToRefreshState()
-    val haptics = rememberNfHaptics()
-    val density = LocalDensity.current
-    var triggeredAt by remember { mutableLongStateOf(0L) }
-    var latched by remember { mutableStateOf(false) }
-
-    LaunchedEffect(isRefreshing) {
-        if (isRefreshing) {
-            latched = true
-        } else if (latched) {
-            val elapsed = System.currentTimeMillis() - triggeredAt
-            if (elapsed < 550L) delay(550L - elapsed)
-            latched = false
+    var holding by remember { mutableStateOf(false) }
+    val busy = isRefreshing || holding
+    val currentRefresh by rememberUpdatedState(onRefresh)
+    val currentBusy by rememberUpdatedState(busy)
+    val request = remember {
+        {
+            if (!currentBusy && !holding) {
+                holding = true
+                currentRefresh()
+            }
         }
     }
-
-    LaunchedEffect(latched, isRefreshing) {
-        if (latched && !isRefreshing) {
-            delay(1200L)
-            latched = false
+    LaunchedEffect(holding) {
+        if (holding) {
+            delay(520)
+            holding = false
         }
     }
-
-    val visualRefreshing = isRefreshing || latched
-    val raw = state.distanceFraction
-    var wasRefreshing by remember { mutableStateOf(false) }
-    var settling by remember { mutableStateOf(false) }
-    if (visualRefreshing) {
-        if (!wasRefreshing) wasRefreshing = true
-        if (settling) settling = false
-    } else {
-        if (wasRefreshing) {
-            wasRefreshing = false
-            settling = raw > 0.02f
-        } else if (settling && raw <= 0.02f) {
-            settling = false
-        }
-    }
-    var armedHaptic by remember { mutableStateOf(false) }
-    LaunchedEffect(raw, visualRefreshing) {
-        if (visualRefreshing) {
-            armedHaptic = false
-        } else if (raw >= 1f && !armedHaptic) {
-            armedHaptic = true
-            haptics.tick()
-        } else if (raw < 0.85f) {
-            armedHaptic = false
+    // A retry never changes the list's keys or the height of its first row.
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(refreshError, busy) {
+        if (busy) return@LaunchedEffect
+        notice = refreshError
+        if (refreshError != null) {
+            delay(7500)
+            notice = null
         }
     }
 
@@ -544,91 +516,19 @@ fun NfPullToRefreshBox(
 
     Box(modifier.nestedScroll(topOverscrollGuard)) {
         PullToRefreshBox(
-            isRefreshing = visualRefreshing,
-            onRefresh = {
-                triggeredAt = System.currentTimeMillis()
-                latched = true
-                onRefresh()
-            },
+            isRefreshing = busy,
+            onRefresh = request,
             state = state,
             modifier = Modifier.fillMaxSize(),
             indicator = {
-                val pullProgress = pullRefreshProgress(raw)
-                val showSpinner = visualRefreshing || settling
-                val visible = visualRefreshing || settling || pullProgress > 0.01f
-                if (visible) {
-                    val scale = if (visualRefreshing) 1f else if (settling) 0.68f + 0.32f * pullProgress else 0.72f + 0.28f * pullProgress
-                    val alpha = if (visualRefreshing) 1f else pullProgress
-                    val shiftPx = when {
-                        visualRefreshing -> 0f
-                        settling -> with(density) { (-18.dp * (1f - pullProgress)).toPx() }
-                        else -> with(density) { (-16.dp * (1f - pullProgress)).toPx() }
-                    }
-                    val accent = Nf.Violet
-                    val ready = visualRefreshing || settling || raw >= 1f
-                    Box(
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = indicatorTopPadding)
-                            .size(42.dp)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                this.alpha = alpha
-                                translationY = shiftPx
-                            }
-                            .shadow(12.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
-                            .clip(CircleShape)
-                            .background(Nf.SurfaceHi)
-                            .border(
-                                1.dp,
-                                if (ready) accent.copy(alpha = 0.55f) else Nf.Line,
-                                CircleShape,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AnimatedContent(
-                            targetState = showSpinner,
-                            transitionSpec = {
-                                (fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.8f)) togetherWith
-                                    (fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.85f))
-                            },
-                            label = "ptr-icon",
-                        ) { spinner ->
-                            if (spinner) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = accent,
-                                    trackColor = accent.copy(alpha = 0.18f),
-                                    strokeWidth = 2.4.dp,
-                                )
-                            } else {
-                                Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-                                    Canvas(Modifier.fillMaxSize()) {
-                                        drawArc(
-                                            color = accent,
-                                            startAngle = -90f,
-                                            sweepAngle = 300f * pullProgress,
-                                            useCenter = false,
-                                            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
-                                        )
-                                    }
-                                    val winter = LocalWinterActive.current
-                                    Icon(
-                                        if (winter) Icons.Rounded.AcUnit else Icons.Rounded.Refresh,
-                                        contentDescription = "Обновление",
-                                        tint = if (raw >= 1f) accent else Nf.TextDim,
-                                        modifier = Modifier
-                                            .size(19.dp)
-                                            .graphicsLayer { rotationZ = pullProgress * 220f },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                RefreshIndicator(state.distanceFraction, busy, Modifier.align(Alignment.TopCenter).padding(top = indicatorTopPadding))
             },
             content = content,
+        )
+        NfToast(
+            message = notice, isError = true, actionLabel = "Повторить", onAction = request,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp)
+                .padding(bottom = errorBottomPadding).widthIn(max = 480.dp),
         )
     }
 }

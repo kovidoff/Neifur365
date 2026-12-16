@@ -119,8 +119,11 @@ fun WatchNextScreen(open: OpenAnime, onBack: () -> Unit) {
             Pill("Смотрю", selected = !planned) { planned = false }
             Pill("Включая запланированное", selected = planned) { planned = true }
         }
-        if (vm.refreshing && rows.isNotEmpty()) vm.error?.let { InlineRetryBanner(it, vm::retry) }
-        NfPullToRefreshBox(vm.loading && rows.isNotEmpty() && vm.refreshing, { vm.load(reset = true) }, Modifier.weight(1f)) {
+        NfPullToRefreshBox(
+            vm.loading && rows.isNotEmpty() && vm.refreshing, { vm.load(reset = true) }, Modifier.weight(1f),
+            refreshError = vm.error.takeIf { vm.refreshing && rows.isNotEmpty() },
+            errorBottomPadding = navBarBottomPadding(12.dp),
+        ) {
             if (rows.isEmpty()) {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {

@@ -188,7 +188,8 @@ class ScheduleVm(private val c: Container) : ViewModel() {
     }
 
     fun load(pull: Boolean = false) {
-        if (pull && state.value is Load.Ready) refreshing = true else if (state.value !is Load.Ready) state.value = Load.Loading
+        if (refreshing) return
+        refreshing = (pull && state.value is Load.Ready) || state.value is Load.Error
         viewModelScope.launch {
             runCatchingCancellable {
                 val extra = c.lists.state.value.titles.values

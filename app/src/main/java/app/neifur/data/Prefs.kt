@@ -88,6 +88,14 @@ data class SavedAnime(
 data class PendingWatch(val translationId: Long, val animeId: Long, val savedAt: Long = 0)
 
 /** Portable backup of user settings and studio preferences. Never includes cookies, tokens or account data. */
+enum class SeekStyle(val key: String, val title: String) {
+    Arc("arc", "Дуга"), Flow("flow", "Поток"), Pill("pill", "Капсула");
+
+    companion object {
+        fun fromKey(key: String?) = entries.firstOrNull { it.key == key } ?: Arc
+    }
+}
+
 @Serializable
 data class SettingsBackup(
     val app: String = "Neifur365",
@@ -102,6 +110,7 @@ data class SettingsBackup(
     val holdBoost: Boolean = true,
     val sideGestures: Boolean = true,
     val swipeSeek: Boolean = true,
+    val seekStyle: String = SeekStyle.Arc.key,
     val rememberBrightness: Boolean = false,
     val aniSkip: Boolean = false,
     val normalizeAudio: Boolean = false,
@@ -164,6 +173,7 @@ class Prefs(private val context: Context) {
     private val KEY_SEEK_STEP = intPreferencesKey("seek_step")
     private val KEY_HOLD_BOOST = stringPreferencesKey("hold_boost")
     private val KEY_SIDE_GESTURES = stringPreferencesKey("side_gestures")
+    private val KEY_SEEK_STYLE = stringPreferencesKey("seek_style")
     private val KEY_SWIPE_SEEK = stringPreferencesKey("swipe_seek")
     private val KEY_DOWNLOAD_QUALITY = intPreferencesKey("download_quality")
     private val KEY_AUTO_DELETE_DL = stringPreferencesKey("auto_delete_dl")
@@ -490,6 +500,9 @@ class Prefs(private val context: Context) {
 
     /** Vertical swipes on the left/right halves of the player adjust brightness and volume. On by default. */
     val sideGestures: Flow<Boolean> = context.store.data.map { it[KEY_SIDE_GESTURES] != "off" }.distinctUntilChanged()
+    val seekStyle = context.store.data.map { SeekStyle.fromKey(it[KEY_SEEK_STYLE]) }.distinctUntilChanged()
+    suspend fun setSeekStyle(style: SeekStyle) = context.store.edit { it[KEY_SEEK_STYLE] = style.key }
+
     val swipeSeek: Flow<Boolean> = context.store.data.map { it[KEY_SWIPE_SEEK] != "off" }.distinctUntilChanged()
     suspend fun setSideGestures(on: Boolean) = context.store.edit { if (on) it.remove(KEY_SIDE_GESTURES) else it[KEY_SIDE_GESTURES] = "off" }
     suspend fun setSwipeSeek(on: Boolean) = context.store.edit { if (on) it.remove(KEY_SWIPE_SEEK) else it[KEY_SWIPE_SEEK] = "off" }
@@ -574,6 +587,7 @@ class Prefs(private val context: Context) {
             holdBoost = d[KEY_HOLD_BOOST] != "off",
             sideGestures = d[KEY_SIDE_GESTURES] != "off",
             swipeSeek = d[KEY_SWIPE_SEEK] != "off",
+            seekStyle = SeekStyle.fromKey(d[KEY_SEEK_STYLE]).key,
             rememberBrightness = d[KEY_REMEMBER_BRIGHTNESS] == "on",
             aniSkip = d[KEY_ANISKIP] == "on",
             normalizeAudio = d[KEY_NORMALIZE_AUDIO] == "on",
@@ -620,6 +634,7 @@ class Prefs(private val context: Context) {
             p[KEY_SEEK_STEP] = if (b.seekStep == 5) 5 else 10
             if (b.holdBoost) p.remove(KEY_HOLD_BOOST) else p[KEY_HOLD_BOOST] = "off"
             if (b.sideGestures) p.remove(KEY_SIDE_GESTURES) else p[KEY_SIDE_GESTURES] = "off"
+            p[KEY_SEEK_STYLE] = SeekStyle.fromKey(b.seekStyle).key
             if (b.swipeSeek) p.remove(KEY_SWIPE_SEEK) else p[KEY_SWIPE_SEEK] = "off"
             if (b.rememberBrightness) p[KEY_REMEMBER_BRIGHTNESS] = "on" else { p.remove(KEY_REMEMBER_BRIGHTNESS); p.remove(KEY_BRIGHTNESS) }
             if (b.aniSkip) p[KEY_ANISKIP] = "on" else p.remove(KEY_ANISKIP)

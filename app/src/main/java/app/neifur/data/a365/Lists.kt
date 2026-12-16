@@ -243,7 +243,7 @@ class Lists(
         }
         countAfterRefresh = countAiredNow
         airedJob?.cancel()
-        _state.update { it.copy(loading = true, error = null, queueError = null) }
+        _state.update { it.copy(loading = true, queueError = null) }
         val startGen = mutationGen.get()
         val next = refreshWatchNext()
         job = scope.launch {
@@ -258,7 +258,7 @@ class Lists(
                 val merged = mergeRefreshedLists(
                     fetched, known, startGen, mutationGen.get(), mutatedAtGen, pendingMutations.keys,
                 )
-                _state.update { it.copy(loaded = true, titles = merged, updatedAt = System.currentTimeMillis()) }
+                _state.update { it.copy(loaded = true, error = null, titles = merged, updatedAt = System.currentTimeMillis()) }
                 persistSnapshot()
                 hydrateCards(user.id, ownerGen)
             }.onFailure { error ->
