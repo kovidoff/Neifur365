@@ -1,16 +1,16 @@
 package app.neifur.player
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,11 +28,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardDoubleArrowLeft
+import androidx.compose.material.icons.rounded.KeyboardDoubleArrowRight
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,9 +54,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -62,95 +67,123 @@ import app.neifur.data.SeekStyle
 import app.neifur.ui.Nf
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
-import kotlin.math.PI
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
-/**
- * Fixed, symmetric anchor point for each seek feedback style so the indicator never jumps around the video.
- */
+/** Fixed, symmetric anchor point for each seek feedback style so the indicator never jumps around the video. */
 internal fun seekAnchor(style: SeekStyle, side: Int, width: Float, height: Float): Offset = when (style) {
-    SeekStyle.Pill -> Offset(width * 0.5f, height * 0.27f)
     SeekStyle.Arc -> Offset(width * (0.5f + side * 0.32f), height * 0.5f)
     SeekStyle.Flow -> Offset(width * (0.5f + side * 0.25f), height * 0.5f)
 }
 
 @Composable
 internal fun SeekFeedback(burst: SeekBurst?, style: SeekStyle) {
+    when (style) {
+        SeekStyle.Arc -> Box(Modifier.fillMaxSize()) {
+            ArcSeekRipple(burst, -1, Modifier.align(Alignment.CenterStart))
+            ArcSeekRipple(burst, 1, Modifier.align(Alignment.CenterEnd))
+        }
+        SeekStyle.Flow -> FlowSeekOverlay(burst)
+    }
+}
+
+/** Exact Neifur 1.8.0 classic side half-moon seek ripple. */
+@Composable
+private fun ArcSeekRipple(burst: SeekBurst?, side: Int, modifier: Modifier) {
+    val active = burst?.side == side
+    val secs = remember { mutableIntStateOf(10) }
+    if (active) secs.intValue = burst!!.seconds
+    AnimatedVisibility(active, modifier, enter = fadeIn(tween(120)), exit = fadeOut(tween(340))) {
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(0.36f)
+                .drawWithCache {
+                    val r = size.height * 0.95f
+                    val cx = if (side < 0) -r * 0.45f else size.width + r * 0.45f
+                    val center = Offset(cx, size.height / 2)
+                    val brush = Brush.radialGradient(listOf(Color(0x4DFFFFFF), Color(0x1AFFFFFF)), center, r)
+                    onDrawBehind { drawCircle(brush, r, center) }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    if (side < 0) Icons.Rounded.KeyboardDoubleArrowLeft else Icons.Rounded.KeyboardDoubleArrowRight,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(40.dp),
+                )
+                AnimatedContent(
+                    targetState = secs.intValue,
+                    label = "secs",
+                    transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith fadeOut(tween(80)) },
+                ) { s ->
+                    Text((if (side < 0) "−" else "+") + "$s с", style = Type.Display, color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+private class FlowWave(val id: Long, val progress: Animatable<Float, AnimationVector1D> = Animatable(0f))
+
+/**
+ * YouTube-style "Поток" seek feedback:
+ * First double-tap glides in a single crisp chevron beside the counter (`+10  >`).
+ * Each consecutive double-tap spawns a trailing chevron that glides smoothly into the lead chevron (`+30  >>`),
+ * with zero idle pulsing or overlapping stroke vertex dots.
+ */
+@Composable
+private fun FlowSeekOverlay(burst: SeekBurst?) {
     var last by remember { mutableStateOf<SeekBurst?>(null) }
-    LaunchedEffect(burst) { if (burst != null) last = burst }
+    var lastTapAt by remember { mutableStateOf(0L) }
+    var lastSide by remember { mutableIntStateOf(0) }
+    val leadProgress = remember { Animatable(0f) }
+    val waves = remember { mutableStateListOf<FlowWave>() }
+
+    LaunchedEffect(burst?.at, burst?.side) {
+        if (burst == null) return@LaunchedEffect
+        val sameBurst = last != null && lastSide == burst.side && burst.at != lastTapAt && burst.seconds > (last?.seconds ?: 0)
+        last = burst
+        lastTapAt = burst.at
+        lastSide = burst.side
+        if (!sameBurst) {
+            waves.clear()
+            leadProgress.snapTo(0f)
+            leadProgress.animateTo(1f, tween(210, easing = FastOutSlowInEasing))
+        } else {
+            if (leadProgress.value < 1f) leadProgress.snapTo(1f)
+            val wave = FlowWave(burst.at)
+            waves.add(wave)
+            if (waves.size > 3) waves.removeAt(0)
+            launch {
+                wave.progress.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+                waves.remove(wave)
+            }
+        }
+    }
+
+    LaunchedEffect(burst == null) {
+        if (burst == null) {
+            delay(250)
+            waves.clear()
+            last = null
+            lastSide = 0
+        }
+    }
+
     val shown = burst ?: last ?: return
     AnimatedVisibility(
         visible = burst != null,
-        enter = fadeIn(tween(110)),
+        enter = fadeIn(tween(100)),
         exit = fadeOut(tween(240)),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val side = shown.side
-            val anchor = seekAnchor(style, side, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
-            if (style == SeekStyle.Arc) {
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(0.36f)
-                        .align(if (side < 0) Alignment.CenterStart else Alignment.CenterEnd)
-                        .graphicsLayer { scaleX = -side.toFloat() }
-                        .clipToBounds()
-                        .drawWithCache {
-                            val radius = maxOf(size.width * 1.65f, size.height * 0.95f)
-                            val center = Offset(size.width - radius, size.height * 0.5f)
-                            val brush = Brush.radialGradient(
-                                listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.08f)),
-                                center,
-                                radius,
-                            )
-                            onDrawBehind {
-                                drawCircle(brush, radius, center)
-                                drawCircle(Color.White.copy(alpha = 0.10f), radius, center, style = Stroke(1.dp.toPx()))
-                            }
-                        },
-                )
-            }
-
-            val pop = remember { Animatable(1f) }
-            LaunchedEffect(shown.at) {
-                pop.snapTo(1.08f)
-                pop.animateTo(1f, tween(160, easing = FastOutSlowInEasing))
-            }
-            val clock = rememberInfiniteTransition(label = "seek")
-            val phase by clock.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(640, easing = LinearEasing)),
-                label = "seek-arrows",
-            )
+            val anchor = seekAnchor(SeekStyle.Flow, side, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
             val label = (if (side < 0) "−" else "+") + shown.seconds
-            val capsule = style == SeekStyle.Pill
-            val flow = style == SeekStyle.Flow
-            val containerMod = when {
-                capsule -> Modifier
-                    .clip(CircleShape)
-                    .background(Color(0xE611121A))
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                    .padding(horizontal = 16.dp, vertical = 9.dp)
-                flow -> Modifier
-                    .drawBehind {
-                        // Subtle radial scrim keeps white YouTube-style label legible over bright anime scenes.
-                        val r = maxOf(size.width, size.height) * 0.82f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                listOf(Color.Black.copy(alpha = 0.34f), Color.Transparent),
-                                center = center,
-                                radius = r,
-                            ),
-                            radius = r,
-                            center = center,
-                        )
-                    }
-                    .padding(horizontal = 18.dp, vertical = 12.dp)
-                else -> Modifier
-            }
-            val accent = if (capsule) Nf.Violet else Color.White
 
             Box(
                 Modifier
@@ -160,170 +193,255 @@ internal fun SeekFeedback(burst: SeekBurst?, style: SeekStyle) {
                             item.place((anchor.x - item.width / 2f).roundToInt(), (anchor.y - item.height / 2f).roundToInt())
                         }
                     }
-                    .then(containerMod),
+                    .drawBehind {
+                        val r = maxOf(size.width, size.height) * 0.8f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                listOf(Color.Black.copy(alpha = 0.32f), Color.Transparent),
+                                center = center,
+                                radius = r,
+                            ),
+                            radius = r,
+                            center = center,
+                        )
+                    }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
             ) {
-                @Composable
-                fun number() {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    if (side < 0) FlowChevronCanvas(side, Color.White, leadProgress.value, waves.map { it.progress.value }, Modifier.size(30.dp, 22.dp))
                     Text(
-                        text = if (flow) label else "$label с",
+                        text = label,
                         color = Color.White,
                         maxLines = 1,
                         softWrap = false,
                         style = Type.Title.copy(
-                            fontSize = if (capsule) 17.sp else if (flow) 24.sp else 22.sp,
-                            lineHeight = if (capsule) 22.sp else 28.sp,
+                            fontSize = 24.sp,
+                            lineHeight = 28.sp,
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum",
-                            shadow = Shadow(Color.Black.copy(alpha = 0.65f), Offset(0f, 2f), 10f),
+                            shadow = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 2f), 10f),
                         ),
-                        modifier = Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value },
                     )
-                }
-
-                @Composable
-                fun arrows() {
-                    SeekArrows(
-                        side = side,
-                        color = accent,
-                        modifier = Modifier.size(
-                            width = if (capsule) 26.dp else if (flow) 36.dp else 38.dp,
-                            height = if (capsule) 15.dp else if (flow) 18.dp else 20.dp,
-                        ),
-                        phase = { phase },
-                    )
-                }
-
-                if (style == SeekStyle.Arc) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        arrows()
-                        number()
-                    }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (capsule) 8.dp else 12.dp),
-                    ) {
-                        if (side < 0) arrows()
-                        number()
-                        if (side > 0) arrows()
-                    }
+                    if (side > 0) FlowChevronCanvas(side, Color.White, leadProgress.value, waves.map { it.progress.value }, Modifier.size(30.dp, 22.dp))
                 }
             }
         }
     }
 }
 
-/**
- * Draws 3 cascading chevrons using a single continuous [Path] per chevron (StrokeJoin.Round + StrokeCap.Round),
- * completely eliminating alpha-blending vertex dots while gliding smoothly in the seek direction.
- */
 @Composable
-private fun SeekArrows(side: Int, color: Color, modifier: Modifier, phase: () -> Float) {
+private fun FlowChevronCanvas(
+    side: Int,
+    color: Color,
+    leadProgress: Float,
+    waveProgresses: List<Float>,
+    modifier: Modifier,
+) {
     val path = remember { Path() }
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val strokeWidth = (h * 0.16f).coerceAtLeast(1.6.dp.toPx())
+        val strokeWidth = (h * 0.145f).coerceAtLeast(1.8.dp.toPx())
         val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val shadowOffsetY = (h * 0.07f).coerceAtMost(1.8.dp.toPx())
-        val p = phase()
-        val chevronW = w * 0.21f
-        val topY = h * 0.16f
-        val botY = h * 0.84f
+        val chevronW = h * 0.44f
+        val topY = h * 0.14f
+        val botY = h * 0.86f
         val midY = h * 0.5f
+        val restX = w - chevronW - strokeWidth
+        val travel = w * 0.44f
+        val shadowDy = (h * 0.06f).coerceAtMost(1.6.dp.toPx())
 
         scale(side.toFloat(), 1f) {
-            repeat(3) { i ->
-                // Smooth traveling wave from arrow 0 -> 1 -> 2 in the seek direction.
-                val shifted = ((p - i * 0.22f) % 1f + 1f) % 1f
-                val wave = if (shifted < 0.65f) sin((shifted / 0.65f) * PI).toFloat() else 0f
-                val alpha = 0.22f + 0.78f * wave
-                val glideX = w * 0.055f * wave
-                val x = w * (0.08f + i * 0.29f) + glideX
-
-                path.reset()
-                path.moveTo(x, topY + shadowOffsetY)
-                path.lineTo(x + chevronW, midY + shadowOffsetY)
-                path.lineTo(x, botY + shadowOffsetY)
-                drawPath(path, Color.Black.copy(alpha = 0.28f * alpha), style = stroke)
-
-                path.reset()
-                path.moveTo(x, topY)
-                path.lineTo(x + chevronW, midY)
-                path.lineTo(x, botY)
-                drawPath(path, color.copy(alpha = alpha), style = stroke)
+            // Trailing chevrons gliding smoothly into the lead chevron on consecutive taps.
+            for (p in waveProgresses) {
+                val alpha = when {
+                    p < 0.25f -> (p / 0.25f) * 0.62f
+                    p < 0.82f -> 0.62f + ((p - 0.25f) / 0.57f) * 0.33f
+                    else -> ((1f - p) / 0.18f).coerceIn(0f, 1f) * 0.95f
+                }
+                val x = restX - travel * (1f - p)
+                drawSingleChevron(path, x, topY, midY, botY, chevronW, shadowDy, color, alpha, stroke)
             }
+            // Lead chevron glides smoothly into place on first tap and rests crisp white.
+            val leadX = restX - travel * 0.55f * (1f - leadProgress)
+            drawSingleChevron(path, leadX, topY, midY, botY, chevronW, shadowDy, color, leadProgress.coerceIn(0f, 1f), stroke)
         }
     }
 }
 
+private fun DrawScope.drawSingleChevron(
+    path: Path,
+    x: Float,
+    topY: Float,
+    midY: Float,
+    botY: Float,
+    chevronW: Float,
+    shadowDy: Float,
+    color: Color,
+    alpha: Float,
+    stroke: Stroke,
+) {
+    if (alpha <= 0.01f) return
+    path.reset()
+    path.moveTo(x, topY + shadowDy)
+    path.lineTo(x + chevronW, midY + shadowDy)
+    path.lineTo(x, botY + shadowDy)
+    drawPath(path, Color.Black.copy(alpha = 0.26f * alpha), style = stroke)
+
+    path.reset()
+    path.moveTo(x, topY)
+    path.lineTo(x + chevronW, midY)
+    path.lineTo(x, botY)
+    drawPath(path, color.copy(alpha = alpha), style = stroke)
+}
+
 @Composable
 internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyle) -> Unit) {
-    var preview by remember { mutableIntStateOf(0) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    var previewTick by remember { mutableIntStateOf(0) }
+    val accent = Nf.Violet
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         SeekStyle.entries.forEach { style ->
             val active = style == current
-            val accent = Nf.Violet
-            val shape = RoundedCornerShape(15.dp)
+            val shape = RoundedCornerShape(16.dp)
             val border by animateColorAsState(if (active) accent else Nf.Line, label = "seek-border")
-            val pulse = remember { Animatable(0f) }
-            LaunchedEffect(active, seconds, preview) {
-                pulse.snapTo(0f)
-                if (active) pulse.animateTo(2f, tween(1280, easing = LinearEasing))
+            val bg by animateColorAsState(if (active) accent.copy(alpha = 0.10f) else Nf.Ink, label = "seek-bg")
+            val flowLead = remember { Animatable(1f) }
+            val flowWave = remember { Animatable(1f) }
+            val arcFade = remember { Animatable(1f) }
+
+            LaunchedEffect(active, seconds, previewTick) {
+                if (!active) {
+                    flowLead.snapTo(1f)
+                    flowWave.snapTo(1f)
+                    arcFade.snapTo(1f)
+                    return@LaunchedEffect
+                }
+                if (style == SeekStyle.Flow) {
+                    flowWave.snapTo(1f)
+                    flowLead.snapTo(0f)
+                    flowLead.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+                    delay(140)
+                    flowWave.snapTo(0f)
+                    flowWave.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
+                } else {
+                    arcFade.snapTo(0.45f)
+                    arcFade.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+                }
             }
+
             Column(
                 Modifier
                     .weight(1f)
                     .semantics { selected = active }
-                    .pressable(0.96f) { preview++; onPick(style) }
+                    .pressable(0.97f) { previewTick++; onPick(style) }
                     .clip(shape)
-                    .background(Nf.Ink)
-                    .background(if (active) accent.copy(alpha = 0.12f) else Color.Transparent)
+                    .background(bg)
                     .border(1.dp, border, shape)
-                    .padding(vertical = 9.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(10.dp),
             ) {
-                val ink = if (active) accent else Nf.TextDim
-                Box(Modifier.fillMaxWidth().height(40.dp), contentAlignment = Alignment.Center) {
-                    val pill = style == SeekStyle.Pill
-                    val arc = style == SeekStyle.Arc
-                    if (arc) {
+                // Mini dark player frame preview
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(68.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Nf.Surface)
+                        .border(1.dp, Nf.Line.copy(alpha = 0.7f), RoundedCornerShape(11.dp))
+                        .clipToBounds(),
+                ) {
+                    if (style == SeekStyle.Arc) {
+                        // True curved half-moon side arc matching the real 1.8.0 player ripple
                         Box(
                             Modifier
                                 .align(Alignment.CenterEnd)
                                 .fillMaxHeight()
-                                .fillMaxWidth(0.72f)
-                                .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
-                                .background(ink.copy(alpha = 0.13f)),
-                        )
-                    }
-                    val chip = if (pill) {
-                        Modifier
-                            .clip(CircleShape)
-                            .background(Nf.SurfaceHi)
-                            .border(1.dp, Nf.Line, CircleShape)
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                    } else {
-                        Modifier
-                    }
-                    Row(
-                        chip.then(if (arc) Modifier.padding(start = 16.dp) else Modifier),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (arc) {
+                                .fillMaxWidth(0.50f)
+                                .drawWithCache {
+                                    val r = size.height * 0.95f
+                                    val c = Offset(size.width + r * 0.42f, size.height / 2f)
+                                    val tint = if (active) accent else Color.White
+                                    val brush = Brush.radialGradient(
+                                        listOf(tint.copy(alpha = 0.36f), tint.copy(alpha = 0.10f)),
+                                        c,
+                                        r,
+                                    )
+                                    onDrawBehind { drawCircle(brush, r, c, alpha = arcFade.value) }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                SeekArrows(1, ink, Modifier.size(19.dp, 10.dp)) { pulse.value % 1f }
-                                Text("+$seconds с", style = Type.Caption, color = Nf.Text)
+                                Icon(
+                                    Icons.Rounded.KeyboardDoubleArrowRight,
+                                    contentDescription = null,
+                                    tint = if (active) Color.White else Nf.TextDim,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    "+$seconds с",
+                                    style = Type.Caption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                                    color = if (active) Color.White else Nf.TextDim,
+                                )
                             }
-                        } else {
-                            Text(if (pill) "+$seconds с" else "+$seconds", style = Type.Caption, color = Nf.Text)
-                            SeekArrows(1, ink, Modifier.size(18.dp, 10.dp)) { pulse.value % 1f }
+                        }
+                    } else {
+                        // Clean YouTube "Поток" preview on the right half of the mini frame
+                        Row(
+                            Modifier.align(Alignment.CenterEnd).padding(end = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "+$seconds",
+                                style = Type.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                color = if (active) Color.White else Nf.TextDim,
+                            )
+                            val waveList = if (flowWave.value < 0.99f) listOf(flowWave.value) else emptyList()
+                            FlowChevronCanvas(
+                                side = 1,
+                                color = if (active) Color.White else Nf.TextDim,
+                                leadProgress = flowLead.value,
+                                waveProgresses = waveList,
+                                modifier = Modifier.size(18.dp, 13.dp),
+                            )
                         }
                     }
+
+                    // Tiny subtle player timeline at bottom of the mini frame
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f)),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(0.42f)
+                                .clip(CircleShape)
+                                .background(if (active) accent else Nf.TextMute),
+                        )
+                    }
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(style.title, style = Type.Caption, color = ink, maxLines = 1)
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    style.title,
+                    style = Type.Label,
+                    color = if (active) Nf.Text else Nf.TextDim,
+                    maxLines = 1,
+                )
+                Text(
+                    if (style == SeekStyle.Arc) "Классическая" else "Как в YouTube",
+                    style = Type.Caption,
+                    color = if (active) accent else Nf.TextMute,
+                    maxLines = 1,
+                )
             }
         }
     }

@@ -18,18 +18,15 @@ class MotionTest {
     }
 
     @Test fun seekLabelsAreSymmetricAndFixed() {
+        assertEquals(listOf(SeekStyle.Arc, SeekStyle.Flow), SeekStyle.entries)
+        assertEquals(SeekStyle.Arc, SeekStyle.fromKey("pill"))
         for (style in SeekStyle.entries) {
             val a = seekAnchor(style, -1, 2400f, 1080f)
             val b = seekAnchor(style, 1, 2400f, 1080f)
             assertEquals(2400f, a.x + b.x, .1f)
-            assertEquals(a.y, b.y, .1f)
+            assertEquals(540f, a.y, .1f)
+            assertEquals(540f, b.y, .1f)
             assertTrue(b.x <= 2000f)
-            if (style == SeekStyle.Pill) {
-                assertEquals(1200f, a.x, .1f)
-                assertTrue(a.y < 400f)
-            } else {
-                assertEquals(540f, a.y, .1f)
-            }
         }
     }
 

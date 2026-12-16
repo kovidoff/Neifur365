@@ -616,7 +616,8 @@ private fun ClassicBottomBar(current: String, onSelect: (String) -> Unit) {
     Column(
         Modifier.fillMaxWidth()
             .background(Nf.Surface)
-            .navigationBarsPadding(),
+            .clickable(remember { MutableInteractionSource() }, indication = null) {}
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
     ) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Nf.Line.copy(alpha = 0.75f)))
         Row(

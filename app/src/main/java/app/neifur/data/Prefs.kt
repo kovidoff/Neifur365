@@ -89,7 +89,7 @@ data class PendingWatch(val translationId: Long, val animeId: Long, val savedAt:
 
 /** Portable backup of user settings and studio preferences. Never includes cookies, tokens or account data. */
 enum class SeekStyle(val key: String, val title: String) {
-    Arc("arc", "Дуга"), Flow("flow", "Поток"), Pill("pill", "Капсула");
+    Arc("arc", "Дуга"), Flow("flow", "Поток");
 
     companion object {
         fun fromKey(key: String?) = entries.firstOrNull { it.key == key } ?: Arc

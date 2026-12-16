@@ -325,7 +325,7 @@ fun EmptyState(
 }
 
 private val FLOATING_BAR_CLEARANCE = 84.dp
-private val CLASSIC_BAR_CLEARANCE = 64.dp
+private val CLASSIC_BAR_CLEARANCE = 68.dp
 
 @Composable
 fun bottomBarContentPadding(extra: Dp = 16.dp): Dp {
