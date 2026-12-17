@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.neifur.data.SeekStyle
 import app.neifur.ui.Nf
+import app.neifur.ui.NfMotion
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
 import kotlinx.coroutines.delay
@@ -166,17 +168,6 @@ private fun FlowSeekOverlay(burst: SeekBurst?) {
         val unit = min(w, h) / 1080f
         val scale = min(unit * 1.05f, w / 810f)
         val anchor = seekAnchor(SeekStyle.Flow, motion.direction, w, h)
-        // Subtle radial scrim keeps white vector glyphs legible over bright anime scenes.
-        val scrimRadius = 220f * scale
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(Color.Black.copy(alpha = 0.28f), Color.Transparent),
-                center = anchor,
-                radius = scrimRadius,
-            ),
-            radius = scrimRadius,
-            center = anchor,
-        )
         withTransform({
             translate(left = anchor.x, top = anchor.y)
             scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
@@ -201,10 +192,16 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
         SeekStyle.entries.forEach { style ->
             val active = style == current
             val shape = RoundedCornerShape(16.dp)
-            val border by animateColorAsState(if (active) accent else Nf.Line, label = "seek-border")
-            val bg by animateColorAsState(if (active) accent.copy(alpha = 0.10f) else Nf.Ink, label = "seek-bg")
+            val border by animateColorAsState(if (active) accent else Nf.Line, NfMotion.colorSpec(), label = "seek-border")
+            val bg by animateColorAsState(if (active) accent.copy(alpha = 0.12f) else Nf.Ink, NfMotion.colorSpec(), label = "seek-bg")
+            val titleColor by animateColorAsState(if (active) Nf.Text else Nf.TextDim, NfMotion.colorSpec(), label = "seek-title")
+            val subColor by animateColorAsState(if (active) accent else Nf.TextMute, NfMotion.colorSpec(), label = "seek-sub")
+            val previewInk by animateColorAsState(if (active) Color.White else Nf.TextDim, NfMotion.colorSpec(), label = "seek-ink")
+            val timelineColor by animateColorAsState(if (active) accent else Nf.TextMute, NfMotion.colorSpec(), label = "seek-bar")
+            val arcTint by animateColorAsState(if (active) accent else Color.White, NfMotion.colorSpec(), label = "seek-arc")
             val arcFade = remember { Animatable(1f) }
-            val previewMotion = remember { FlowSeekMotion(groupMs = 680L) }
+            val flowRestAlpha = remember { Animatable(1f) }
+            val previewMotion = remember { FlowSeekMotion(groupMs = 620L) }
             val previewChevron = remember { Path() }
             var previewNow by remember { mutableLongStateOf(0L) }
             var previewAnimated by remember { mutableIntStateOf(0) }
@@ -224,26 +221,32 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                         previewMotion.add(seconds, t)
                         previewNow = t
                         previewAnimated = 0
+                        flowRestAlpha.snapTo(1f)
                     } else {
+                        flowRestAlpha.snapTo(1f)
                         previewAnimated = 1
-                        val tapTimes = longArrayOf(0L, 270L, 540L, 810L)
+                        val tapTimes = longArrayOf(0L, 260L, 520L, 780L)
+                        val start = SystemClock.uptimeMillis()
+                        previewMotion.add(seconds, start)
+                        var nextTap = 1
                         while (true) {
-                            previewMotion.reset()
-                            val start = SystemClock.uptimeMillis()
-                            previewMotion.add(seconds, start)
-                            var nextTap = 1
-                            while (true) {
-                                val now = withFrameMillis { SystemClock.uptimeMillis() }
-                                while (nextTap < tapTimes.size && now - start >= tapTimes[nextTap]) {
-                                    previewMotion.add(seconds, now)
-                                    nextTap++
-                                }
-                                previewNow = now
-                                if (!previewMotion.visible(now)) break
+                            val now = withFrameMillis { SystemClock.uptimeMillis() }
+                            while (nextTap < tapTimes.size && now - start >= tapTimes[nextTap]) {
+                                previewMotion.add(seconds, now)
+                                nextTap++
                             }
-                            // Brief calm pause at alpha = 0 before smoothly fading in the next loop.
-                            delay(420L)
+                            previewNow = now
+                            if (!previewMotion.visible(now)) break
                         }
+                        // Smoothly fade back into the calm static thumbnail and stay at rest.
+                        delay(140L)
+                        previewMotion.reset()
+                        val rest = SystemClock.uptimeMillis()
+                        previewMotion.add(seconds, rest)
+                        previewNow = rest
+                        previewAnimated = 0
+                        flowRestAlpha.snapTo(0f)
+                        flowRestAlpha.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
                     }
                 }
             }
@@ -276,9 +279,8 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                                 .drawWithCache {
                                     val r = size.height * 0.95f
                                     val c = Offset(size.width + r * 0.42f, size.height / 2f)
-                                    val tint = if (active) accent else Color.White
                                     val brush = Brush.radialGradient(
-                                        listOf(tint.copy(alpha = 0.36f), tint.copy(alpha = 0.10f)),
+                                        listOf(arcTint.copy(alpha = 0.36f), arcTint.copy(alpha = 0.10f)),
                                         c,
                                         r,
                                     )
@@ -290,21 +292,20 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                                 Icon(
                                     Icons.Rounded.KeyboardDoubleArrowRight,
                                     contentDescription = null,
-                                    tint = if (active) Color.White else Nf.TextDim,
+                                    tint = previewInk,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
                                     "+$seconds с",
                                     style = Type.Caption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
-                                    color = if (active) Color.White else Nf.TextDim,
+                                    color = previewInk,
                                 )
                             }
                         }
                     } else {
-                        val tint = if (active) Color.White else Nf.TextDim
                         val anim = previewAnimated == 1
                         val now = previewNow
-                        Canvas(Modifier.fillMaxSize()) {
+                        Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = if (anim) 1f else flowRestAlpha.value }) {
                             if (now == 0L) return@Canvas
                             val scale = min(size.height / 245f, size.width / 540f)
                             withTransform({
@@ -316,7 +317,7 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                                     now = now,
                                     animate = anim,
                                     chevronPath = previewChevron,
-                                    color = tint,
+                                    color = previewInk,
                                     shadow = false,
                                 )
                             }
@@ -338,7 +339,7 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                                 .fillMaxHeight()
                                 .fillMaxWidth(0.42f)
                                 .clip(CircleShape)
-                                .background(if (active) accent else Nf.TextMute),
+                                .background(timelineColor),
                         )
                     }
                 }
@@ -347,13 +348,13 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                 Text(
                     style.title,
                     style = Type.Label,
-                    color = if (active) Nf.Text else Nf.TextDim,
+                    color = titleColor,
                     maxLines = 1,
                 )
                 Text(
                     if (style == SeekStyle.Arc) "Классическая" else "Минималистичная",
                     style = Type.Caption,
-                    color = if (active) accent else Nf.TextMute,
+                    color = subColor,
                     maxLines = 1,
                 )
             }
