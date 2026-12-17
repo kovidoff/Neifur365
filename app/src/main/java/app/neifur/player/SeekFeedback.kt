@@ -3,9 +3,9 @@ package app.neifur.player
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -49,8 +49,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +63,7 @@ import app.neifur.ui.Nf
 import app.neifur.ui.NfMotion
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
+import app.neifur.ui.rememberNfHaptics
 import kotlinx.coroutines.delay
 import kotlin.math.min
 
@@ -187,18 +190,26 @@ private fun FlowSeekOverlay(burst: SeekBurst?) {
 @Composable
 internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyle) -> Unit) {
     var previewTick by remember { mutableIntStateOf(0) }
+    val haptics = rememberNfHaptics()
     val accent = Nf.Violet
+    val surface = Nf.Surface
+    val inkBase = Nf.Ink.compositeOver(surface)
+    val inkActive = accent.copy(alpha = 0.16f).compositeOver(surface)
+    val lineBase = Nf.Line.compositeOver(surface)
+    val lineActive = accent.copy(alpha = 0.62f).compositeOver(surface)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         SeekStyle.entries.forEach { style ->
             val active = style == current
             val shape = RoundedCornerShape(16.dp)
-            val border by animateColorAsState(if (active) accent else Nf.Line, NfMotion.colorSpec(), label = "seek-border")
-            val bg by animateColorAsState(if (active) accent.copy(alpha = 0.12f) else Nf.Ink, NfMotion.colorSpec(), label = "seek-bg")
-            val titleColor by animateColorAsState(if (active) Nf.Text else Nf.TextDim, NfMotion.colorSpec(), label = "seek-title")
-            val subColor by animateColorAsState(if (active) accent else Nf.TextMute, NfMotion.colorSpec(), label = "seek-sub")
-            val previewInk by animateColorAsState(if (active) Color.White else Nf.TextDim, NfMotion.colorSpec(), label = "seek-ink")
-            val timelineColor by animateColorAsState(if (active) accent else Nf.TextMute, NfMotion.colorSpec(), label = "seek-bar")
-            val arcTint by animateColorAsState(if (active) accent else Color.White, NfMotion.colorSpec(), label = "seek-arc")
+            // Exact SurfaceTile transition: single float curve + pre-composited lerp avoids alpha flash.
+            val progress by animateFloatAsState(if (active) 1f else 0f, NfMotion.quickSpec(), label = "seek-sel")
+            val bg = lerp(inkBase, inkActive, progress)
+            val border = lerp(lineBase, lineActive, progress)
+            val titleColor = lerp(Nf.TextDim, Nf.Text, progress)
+            val subColor = lerp(Nf.TextMute, accent, progress)
+            val previewInk = lerp(Nf.TextDim, Color.White, progress)
+            val timelineColor = lerp(Nf.TextMute, accent, progress)
+            val arcTint = lerp(Color.White, accent, progress)
             val arcFade = remember { Animatable(1f) }
             val flowRestAlpha = remember { Animatable(1f) }
             val previewMotion = remember { FlowSeekMotion(groupMs = 620L) }
@@ -255,10 +266,14 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                 Modifier
                     .weight(1f)
                     .semantics { selected = active }
-                    .pressable(0.97f) { previewTick++; onPick(style) }
                     .clip(shape)
                     .background(bg)
                     .border(1.dp, border, shape)
+                    .pressable(0.95f) {
+                        haptics.tick()
+                        previewTick++
+                        onPick(style)
+                    }
                     .padding(10.dp),
             ) {
                 Box(
