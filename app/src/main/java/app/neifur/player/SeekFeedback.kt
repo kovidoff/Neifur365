@@ -59,6 +59,7 @@ import app.neifur.data.SeekStyle
 import app.neifur.ui.Nf
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
+import kotlinx.coroutines.delay
 import kotlin.math.min
 
 /** Fixed, symmetric anchor point for each seek feedback style so the indicator never jumps around the video. */
@@ -203,7 +204,7 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
             val border by animateColorAsState(if (active) accent else Nf.Line, label = "seek-border")
             val bg by animateColorAsState(if (active) accent.copy(alpha = 0.10f) else Nf.Ink, label = "seek-bg")
             val arcFade = remember { Animatable(1f) }
-            val previewMotion = remember { FlowSeekMotion(groupMs = 950L) }
+            val previewMotion = remember { FlowSeekMotion(groupMs = 680L) }
             val previewChevron = remember { Path() }
             var previewNow by remember { mutableLongStateOf(0L) }
             var previewAnimated by remember { mutableIntStateOf(0) }
@@ -225,24 +226,24 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                         previewAnimated = 0
                     } else {
                         previewAnimated = 1
-                        val t1 = SystemClock.uptimeMillis()
-                        previewMotion.add(seconds, t1)
-                        var firedSecond = false
+                        val tapTimes = longArrayOf(0L, 270L, 540L, 810L)
                         while (true) {
-                            val now = withFrameMillis { SystemClock.uptimeMillis() }
-                            if (!firedSecond && now - t1 >= 340L) {
-                                firedSecond = true
-                                previewMotion.add(seconds, now)
+                            previewMotion.reset()
+                            val start = SystemClock.uptimeMillis()
+                            previewMotion.add(seconds, start)
+                            var nextTap = 1
+                            while (true) {
+                                val now = withFrameMillis { SystemClock.uptimeMillis() }
+                                while (nextTap < tapTimes.size && now - start >= tapTimes[nextTap]) {
+                                    previewMotion.add(seconds, now)
+                                    nextTap++
+                                }
+                                previewNow = now
+                                if (!previewMotion.visible(now)) break
                             }
-                            previewNow = now
-                            if (!previewMotion.visible(now)) break
+                            // Brief calm pause at alpha = 0 before smoothly fading in the next loop.
+                            delay(420L)
                         }
-                        // Settle on crisp static "+10  >" after the demo finishes so the card is never blank.
-                        previewMotion.reset()
-                        val rest = SystemClock.uptimeMillis()
-                        previewMotion.add(seconds, rest)
-                        previewNow = rest
-                        previewAnimated = 0
                     }
                 }
             }
@@ -305,9 +306,9 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                         val now = previewNow
                         Canvas(Modifier.fillMaxSize()) {
                             if (now == 0L) return@Canvas
-                            val scale = min(size.height / 145f, size.width / 420f)
+                            val scale = min(size.height / 245f, size.width / 540f)
                             withTransform({
-                                translate(left = size.width * 0.42f, top = size.height * 0.46f)
+                                translate(left = size.width * 0.62f, top = size.height * 0.44f)
                                 scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
                             }) {
                                 previewMotion.draw(
@@ -350,7 +351,7 @@ internal fun SeekStylePicker(current: SeekStyle, seconds: Int, onPick: (SeekStyl
                     maxLines = 1,
                 )
                 Text(
-                    if (style == SeekStyle.Arc) "Классическая" else "Как в YouTube",
+                    if (style == SeekStyle.Arc) "Классическая" else "Минималистичная",
                     style = Type.Caption,
                     color = if (active) accent else Nf.TextMute,
                     maxLines = 1,
