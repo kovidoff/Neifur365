@@ -175,9 +175,13 @@ class ScheduleVm(private val c: Container) : ViewModel() {
     var refreshing by mutableStateOf(false)
         private set
     var onlyMine by mutableStateOf(false)
+        private set
     var selectedIdx by mutableIntStateOf(0)
 
     init {
+        viewModelScope.launch {
+            c.prefs.scheduleOnlyMine.collect { onlyMine = it }
+        }
         viewModelScope.launch {
             c.shikimori.cachedSchedule()?.takeIf { it.isNotEmpty() }?.let { state.value = Load.Ready(it) }
             load()
@@ -185,6 +189,11 @@ class ScheduleVm(private val c: Container) : ViewModel() {
         viewModelScope.launch {
             c.online.collect { if (it && state.value is Load.Error) load() }
         }
+    }
+
+    fun updateOnlyMine(on: Boolean) {
+        onlyMine = on
+        viewModelScope.launch { c.prefs.setScheduleOnlyMine(on) }
     }
 
     fun load(pull: Boolean = false) {
@@ -301,7 +310,7 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
                     val mineTint by animateColorAsState(if (on) Nf.Mint else Nf.TextDim, colorSpec, label = "mt")
                     Row(
                         Modifier.height(36.dp).clip(CircleShape).background(bg).border(1.dp, br, CircleShape)
-                            .pressable(0.92f) { vm.onlyMine = !vm.onlyMine }.padding(horizontal = 12.dp),
+                            .pressable(0.92f) { vm.updateOnlyMine(!vm.onlyMine) }.padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Rounded.Bookmark, null, tint = mineTint, modifier = Modifier.size(15.dp))
@@ -412,6 +421,31 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
                                     if (vm.onlyMine) "В этот день нет серий из ваших списков" else "На этот день нет запланированных серий",
                                     style = Type.Body, color = Nf.TextDim, modifier = Modifier.padding(top = 6.dp),
                                 )
+                                if (vm.onlyMine && hasAnyMine) {
+                                    val nearestIdx = remember(idx, days, schedule) {
+                                        (1 until days.size).map { (idx + it) % days.size }
+                                            .firstOrNull { dIdx -> schedule[days[dIdx]].orEmpty().any { it.isMine } }
+                                    }
+                                    if (nearestIdx != null) {
+                                        val targetLabel = when (nearestIdx) {
+                                            0 -> "Сегодня"
+                                            1 -> "Завтра"
+                                            else -> days[nearestIdx].format(DATE_FMT)
+                                        }
+                                        Spacer(Modifier.height(16.dp))
+                                        Row(
+                                            Modifier.clip(CircleShape).background(Nf.Mint.copy(alpha = 0.14f))
+                                                .border(1.dp, Nf.Mint.copy(alpha = 0.4f), CircleShape)
+                                                .pressable(0.94f) { scope.launch { pagerState.animateScrollToPage(nearestIdx) } }
+                                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.Bookmark, null, tint = Nf.Mint, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(7.dp))
+                                            Text("Ближайший: $targetLabel", style = Type.Label, color = Nf.Mint)
+                                        }
+                                    }
+                                }
                             }
                         } else {
                             LazyColumn(

@@ -198,16 +198,7 @@ fun WatchStatsSheet(
                             .padding(2.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (profile.avatarUrl.isNullOrBlank()) {
-                            Box(
-                                Modifier.fillMaxSize().clip(CircleShape).background(Nf.SurfaceHi),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.Person, null, tint = Nf.TextDim, modifier = Modifier.size(22.dp))
-                            }
-                        } else {
-                            PosterImage(profile.avatarUrl, Modifier.fillMaxSize().clip(CircleShape))
-                        }
+                        AvatarImage(profile.avatarUrl, profile.name, Modifier.fillMaxSize().clip(CircleShape), iconSize = 22.dp)
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {

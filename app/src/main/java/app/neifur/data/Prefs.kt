@@ -111,6 +111,7 @@ data class SettingsBackup(
     val sideGestures: Boolean = true,
     val swipeSeek: Boolean = true,
     val seekStyle: String = SeekStyle.Arc.key,
+    val autoNext: Boolean = true,
     val rememberBrightness: Boolean = false,
     val aniSkip: Boolean = false,
     val normalizeAudio: Boolean = false,
@@ -175,6 +176,8 @@ class Prefs(private val context: Context) {
     private val KEY_SIDE_GESTURES = stringPreferencesKey("side_gestures")
     private val KEY_SEEK_STYLE = stringPreferencesKey("seek_style")
     private val KEY_SWIPE_SEEK = stringPreferencesKey("swipe_seek")
+    private val KEY_AUTO_NEXT = stringPreferencesKey("auto_next")
+    private val KEY_SCHEDULE_ONLY_MINE = stringPreferencesKey("schedule_only_mine")
     private val KEY_DOWNLOAD_QUALITY = intPreferencesKey("download_quality")
     private val KEY_AUTO_DELETE_DL = stringPreferencesKey("auto_delete_dl")
     private val KEY_REMEMBER_BRIGHTNESS = stringPreferencesKey("remember_brightness")
@@ -507,6 +510,12 @@ class Prefs(private val context: Context) {
     suspend fun setSideGestures(on: Boolean) = context.store.edit { if (on) it.remove(KEY_SIDE_GESTURES) else it[KEY_SIDE_GESTURES] = "off" }
     suspend fun setSwipeSeek(on: Boolean) = context.store.edit { if (on) it.remove(KEY_SWIPE_SEEK) else it[KEY_SWIPE_SEEK] = "off" }
 
+    val autoNext: Flow<Boolean> = context.store.data.map { it[KEY_AUTO_NEXT] != "0" }.distinctUntilChanged()
+    suspend fun setAutoNext(on: Boolean) = context.store.edit { if (on) it.remove(KEY_AUTO_NEXT) else it[KEY_AUTO_NEXT] = "0" }
+
+    val scheduleOnlyMine: Flow<Boolean> = context.store.data.map { it[KEY_SCHEDULE_ONLY_MINE] == "1" }.distinctUntilChanged()
+    suspend fun setScheduleOnlyMine(on: Boolean) = context.store.edit { if (on) it[KEY_SCHEDULE_ONLY_MINE] = "1" else it.remove(KEY_SCHEDULE_ONLY_MINE) }
+
     /** Quality for offline downloads: 0 follows the player's quality setting, otherwise 1080/720/480. */
     val downloadQuality: Flow<Int> = context.store.data.map { it[KEY_DOWNLOAD_QUALITY] ?: 0 }.distinctUntilChanged()
     suspend fun setDownloadQuality(q: Int) = context.store.edit { if (q <= 0) it.remove(KEY_DOWNLOAD_QUALITY) else it[KEY_DOWNLOAD_QUALITY] = q }
@@ -588,6 +597,7 @@ class Prefs(private val context: Context) {
             sideGestures = d[KEY_SIDE_GESTURES] != "off",
             swipeSeek = d[KEY_SWIPE_SEEK] != "off",
             seekStyle = SeekStyle.fromKey(d[KEY_SEEK_STYLE]).key,
+            autoNext = d[KEY_AUTO_NEXT] != "0",
             rememberBrightness = d[KEY_REMEMBER_BRIGHTNESS] == "on",
             aniSkip = d[KEY_ANISKIP] == "on",
             normalizeAudio = d[KEY_NORMALIZE_AUDIO] == "on",
@@ -636,6 +646,7 @@ class Prefs(private val context: Context) {
             if (b.sideGestures) p.remove(KEY_SIDE_GESTURES) else p[KEY_SIDE_GESTURES] = "off"
             p[KEY_SEEK_STYLE] = SeekStyle.fromKey(b.seekStyle).key
             if (b.swipeSeek) p.remove(KEY_SWIPE_SEEK) else p[KEY_SWIPE_SEEK] = "off"
+            if (b.autoNext) p.remove(KEY_AUTO_NEXT) else p[KEY_AUTO_NEXT] = "0"
             if (b.rememberBrightness) p[KEY_REMEMBER_BRIGHTNESS] = "on" else { p.remove(KEY_REMEMBER_BRIGHTNESS); p.remove(KEY_BRIGHTNESS) }
             if (b.aniSkip) p[KEY_ANISKIP] = "on" else p.remove(KEY_ANISKIP)
             if (b.normalizeAudio) p[KEY_NORMALIZE_AUDIO] = "on" else p.remove(KEY_NORMALIZE_AUDIO)

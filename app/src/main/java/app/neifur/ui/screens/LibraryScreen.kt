@@ -93,12 +93,14 @@ data class LibraryNotice(val text: String, val isError: Boolean = false, val onU
 enum class ListQuickFilter(val label: String) {
     All("Все"),
     Ongoing("Онгоинги"),
+    Released("Вышли"),
     NewEpisodes("Новые серии"),
     Unrated("Без оценки"),
 }
 
 internal fun quickFiltersFor(status: ListStatus): List<ListQuickFilter> = when (status) {
     ListStatus.Watching -> listOf(ListQuickFilter.All, ListQuickFilter.Ongoing, ListQuickFilter.NewEpisodes)
+    ListStatus.Planned -> listOf(ListQuickFilter.All, ListQuickFilter.Ongoing, ListQuickFilter.Released)
     ListStatus.Completed -> listOf(ListQuickFilter.All, ListQuickFilter.Unrated)
     else -> emptyList()
 }
@@ -110,6 +112,8 @@ internal fun applyListQuickFilter(
 ): List<ListedTitle> = when {
     status == ListStatus.Watching && filter == ListQuickFilter.Ongoing -> items.filter { it.airing }
     status == ListStatus.Watching && filter == ListQuickFilter.NewEpisodes -> items.filter { it.aired != null && it.aired > it.entry.watched }
+    status == ListStatus.Planned && filter == ListQuickFilter.Ongoing -> items.filter { it.airing }
+    status == ListStatus.Planned && filter == ListQuickFilter.Released -> items.filter { !it.airing }
     status == ListStatus.Completed && filter == ListQuickFilter.Unrated -> items.filter { it.entry.score == null }
     else -> items
 }
@@ -136,7 +140,16 @@ class LibraryVm(private val c: Container) : ViewModel() {
     fun ensureAiredCounts(force: Boolean = false) = c.lists.ensureAiredCounts(force)
 
     fun bump(t: ListedTitle) = viewModelScope.launch {
-        c.lists.bump(t.entry.seriesId).onFailure { notice = LibraryNotice(it.userMessage(), isError = true) }
+        val prevStatus = t.status
+        val prevWatched = t.entry.watched
+        val prevScore = t.entry.score
+        val nextWatched = prevWatched + 1
+        val total = t.total
+        val completed = total != null && !t.airing && nextWatched >= total
+        val msg = if (completed) "Перенесено в «Просмотрено»" else "Отмечена ${if (total != null) minOf(nextWatched, total) else nextWatched} серия"
+        c.lists.bump(t.entry.seriesId)
+            .onSuccess { notice = LibraryNotice(msg) { restore(t, prevStatus, prevWatched, prevScore) } }
+            .onFailure { notice = LibraryNotice(it.userMessage(), isError = true) }
     }
 
     fun change(t: ListedTitle, s: ListStatus?, watched: Int, score: Int?, comment: String? = null) = viewModelScope.launch {
@@ -592,7 +605,7 @@ private fun Header(account: AccountState, downloads: DownloadsState, onDownloads
                     .padding(start = 4.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                PosterImage(p.avatarUrl, Modifier.size(28.dp).clip(CircleShape))
+                AvatarImage(p.avatarUrl, p.name, Modifier.size(28.dp).clip(CircleShape), iconSize = 15.dp)
                 Spacer(Modifier.width(7.dp))
                 Text(p.name, style = Type.Label, color = Nf.Text, maxLines = 1, modifier = Modifier.widthIn(max = 96.dp), overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.width(5.dp))

@@ -249,6 +249,7 @@ private fun AppRoot() {
     var catalogTop by rememberSaveable { mutableIntStateOf(0) }
     var listsTop by rememberSaveable { mutableIntStateOf(0) }
     var settingsTop by rememberSaveable { mutableIntStateOf(0) }
+    var catalogFocusSearchSignal by rememberSaveable { mutableIntStateOf(0) }
     var pendingCatalogQuery by remember { mutableStateOf<app.neifur.ui.screens.CatalogQuery?>(null) }
     var activeTab by rememberSaveable { mutableStateOf("home") }
     if (route != null && tabs.any { it.route == route }) {
@@ -294,7 +295,7 @@ private fun AppRoot() {
                             HomeScreen(
                                 open,
                                 scrollTopSignal = homeTop,
-                                onSearch = { nav.openCatalogTab() },
+                                onSearch = { catalogFocusSearchSignal++; nav.openCatalogTab() },
                                 onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
                                 onSchedule = { nav.navigate("schedule") { launchSingleTop = true } },
                                 onWatchNext = { nav.navigate("watch-next") { launchSingleTop = true } },
@@ -307,6 +308,7 @@ private fun AppRoot() {
                             CatalogScreen(
                                 open,
                                 scrollTopSignal = catalogTop,
+                                focusSearchSignal = catalogFocusSearchSignal,
                                 pendingQuery = pendingCatalogQuery,
                                 onPendingQueryConsumed = { pendingCatalogQuery = null },
                                 onSchedule = { nav.navigate("schedule") { launchSingleTop = true } },
@@ -389,7 +391,7 @@ private fun AppRoot() {
                         popEnterTransition = { pushPopEnter(initialState.destination.route) },
                         popExitTransition = { pushPopExit() },
                     ) {
-                        DownloadsScreen(onBack = { nav.popBackStack() })
+                        DownloadsScreen(open = open, onBack = { nav.popBackStack() })
                     }
                     composable(
                         "schedule",

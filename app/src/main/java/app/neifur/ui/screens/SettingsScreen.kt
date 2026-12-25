@@ -150,6 +150,7 @@ import app.neifur.data.a365.MirrorHealth
 import app.neifur.data.a365.MirrorOrigin
 import app.neifur.data.a365.MirrorStatus
 import app.neifur.data.a365.VideoChannel
+import app.neifur.data.a365.isAdultMirrorHost
 import app.neifur.data.labsSummary
 import app.neifur.downloads.formatBytes
 import app.neifur.nfViewModel
@@ -297,6 +298,10 @@ class SettingsVm(private val c: Container) : ViewModel() {
             mirrorError = "Введите домен, например anime365.ru"
             return false
         }
+        if (isAdultMirrorHost(h)) {
+            mirrorError = "Адреса Hentai 365 не добавляются в общий список Anime 365"
+            return false
+        }
         mirrorError = null
         viewModelScope.launch {
             c.prefs.setCustomMirrors((c.prefs.customMirrors.first() + h).distinct())
@@ -314,6 +319,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
     val holdBoost = c.prefs.holdBoost.eager(true)
     val sideGestures = c.prefs.sideGestures.eager(true)
     val swipeSeek = c.prefs.swipeSeek.eager(true)
+    val autoNext = c.prefs.autoNext.eager(true)
     val seekStyle = c.prefs.seekStyle.eager(SeekStyle.Arc)
     val rememberBrightness = c.prefs.rememberBrightness.eager(false)
     val aniSkip = c.prefs.aniSkip.eager(false)
@@ -329,6 +335,7 @@ class SettingsVm(private val c: Container) : ViewModel() {
     fun setSideGestures(on: Boolean) = viewModelScope.launch { c.prefs.setSideGestures(on) }
     fun setSeekStyle(style: SeekStyle) = viewModelScope.launch { c.prefs.setSeekStyle(style) }
     fun setSwipeSeek(on: Boolean) = viewModelScope.launch { c.prefs.setSwipeSeek(on) }
+    fun setAutoNext(on: Boolean) = viewModelScope.launch { c.prefs.setAutoNext(on) }
     fun setRememberBrightness(on: Boolean) = viewModelScope.launch { c.prefs.setRememberBrightness(on) }
     fun setAniSkip(on: Boolean) = viewModelScope.launch { c.prefs.setAniSkip(on) }
     fun setNormalizeAudio(on: Boolean) = viewModelScope.launch { c.prefs.setNormalizeAudio(on) }
@@ -369,6 +376,8 @@ class SettingsVm(private val c: Container) : ViewModel() {
             }
             withContext(Dispatchers.Default) { c.prefs.importBackupJson(raw) }
         }.onSuccess { res ->
+            val alertsEnabled = c.prefs.alerts.first()
+            EpisodeAlerts.schedule(ctx, alertsEnabled)
             val details = buildList {
                 if (res.studios > 0) add("${res.studios} студ.")
                 if (res.picks > 0) add("${res.picks} привязок")
@@ -597,6 +606,7 @@ fun SettingsSectionScreen(
     val holdBoost by vm.holdBoost.collectAsStateWithLifecycle()
     val sideGestures by vm.sideGestures.collectAsStateWithLifecycle()
     val swipeSeek by vm.swipeSeek.collectAsStateWithLifecycle()
+    val autoNext by vm.autoNext.collectAsStateWithLifecycle()
     val seekStyle by vm.seekStyle.collectAsStateWithLifecycle()
     val rememberBrightness by vm.rememberBrightness.collectAsStateWithLifecycle()
     val aniSkip by vm.aniSkip.collectAsStateWithLifecycle()
@@ -755,6 +765,12 @@ fun SettingsSectionScreen(
                             "Метки опенинга и эндинга по точному хронометражу серии. Если студия добавила своё интро — остаётся +85",
                             aniSkip,
                         ) { vm.setAniSkip(it) }
+                        Divider()
+                        ToggleRow(
+                            Icons.Rounded.FastForward, "Автопереход к следующей серии",
+                            "Запускает следующую серию через 7 секунд после окончания",
+                            autoNext,
+                        ) { vm.setAutoNext(it) }
                     }
                 }
             }
@@ -880,7 +896,7 @@ fun SettingsSectionScreen(
                             Row(
                                 Modifier
                                     .weight(1f)
-                                    .pressable(0.95f) { exportLauncher.launch("neifur365-backup.json") }
+                                    .pressable(0.95f) { exportLauncher.launch("neifur365-backup-${java.time.LocalDate.now()}.json") }
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(Nf.Violet.copy(alpha = 0.14f))
                                     .border(1.dp, Nf.Violet.copy(alpha = 0.38f), RoundedCornerShape(16.dp))
@@ -2831,7 +2847,7 @@ private fun AccountCard(vm: SettingsVm, onOpenGenre: (Int) -> Unit = {}, onOpenW
                 is AccountState.SignedIn -> Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(62.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Nf.Violet, Nf.AccentEnd))).padding(2.5.dp)) {
-                            PosterImage(s.profile.avatarUrl, Modifier.fillMaxSize().clip(CircleShape))
+                            AvatarImage(s.profile.avatarUrl, s.profile.name, Modifier.fillMaxSize().clip(CircleShape), iconSize = 26.dp)
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {

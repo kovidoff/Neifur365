@@ -1441,7 +1441,7 @@ internal fun WatchNextCard(
     val badgeBg = if (item.isNewRelease) Nf.Mint else Color(0xCC0B0C10)
     val badgeFg = if (item.isNewRelease) Nf.Ink else Nf.Text
     val grid = origin == "watch-all"
-    val canQuickPlay = grid || picks.containsKey(stub.id) || offlineAnimeIds.contains(stub.id)
+    val canQuickPlay = picks.containsKey(stub.id) || offlineAnimeIds.contains(stub.id)
     val isBusy = busyId == stub.id
     Column(
         modifier.pressable(onLongClick = onLongPress?.let { action -> { action(stub, series) } }) { open(stub, origin) },

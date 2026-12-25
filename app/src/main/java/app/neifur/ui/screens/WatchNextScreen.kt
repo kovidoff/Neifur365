@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import app.neifur.AnimeStub
 import app.neifur.Container
 import app.neifur.OpenAnime
 import app.neifur.core.runCatchingCancellable
@@ -26,6 +27,7 @@ import app.neifur.data.a365.*
 import app.neifur.container
 import app.neifur.nfViewModel
 import app.neifur.ui.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal data class WatchPages(
@@ -94,6 +96,9 @@ fun WatchNextScreen(open: OpenAnime, onBack: () -> Unit) {
     val layout = rememberScreenLayout()
     val pad = layout.horizontalPadding
     var planned by rememberSaveable(id) { mutableStateOf(false) }
+    var quick by remember { mutableStateOf<Pair<AnimeStub, Series?>?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(notice) { if (notice != null) { delay(2800); notice = null } }
     val watchingGrid = rememberLazyGridState()
     val allGrid = rememberLazyGridState()
     val grid = if (planned) allGrid else watchingGrid
@@ -112,52 +117,71 @@ fun WatchNextScreen(open: OpenAnime, onBack: () -> Unit) {
         if (nearEnd && more && vm.error == null && !vm.loading) vm.load()
     }
 
-    Column(Modifier.fillMaxSize().background(Nf.Ink)) {
-        NfTopBar("Серии к просмотру", onBack = onBack)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = pad),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill("Смотрю", selected = !planned) { planned = false }
-            Pill("Включая запланированное", selected = planned) { planned = true }
-        }
-        NfPullToRefreshBox(
-            vm.loading && rows.isNotEmpty() && vm.refreshing, { vm.load(reset = true) }, Modifier.weight(1f),
-            refreshError = vm.error.takeIf { vm.refreshing && rows.isNotEmpty() },
-            errorBottomPadding = navBarBottomPadding(12.dp),
-        ) {
-            if (rows.isEmpty()) {
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    when {
-                        vm.loading -> CircularProgressIndicator(color = Nf.Violet)
-                        vm.error != null -> EmptyState("Серии не загрузились", vm.error.orEmpty(), Icons.Rounded.WifiOff,
-                            action = "Повторить", onAction = vm::retry)
-                        else -> EmptyState("Пока всё просмотрено", "Новые серии появятся здесь", Icons.Rounded.CheckCircle)
+    Box(Modifier.fillMaxSize().background(Nf.Ink)) {
+        Column(Modifier.fillMaxSize()) {
+            NfTopBar("Серии к просмотру", onBack = onBack)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = pad),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Смотрю", selected = !planned) { planned = false }
+                Pill("Включая запланированное", selected = planned) { planned = true }
+            }
+            NfPullToRefreshBox(
+                vm.loading && rows.isNotEmpty() && vm.refreshing, { vm.load(reset = true) }, Modifier.weight(1f),
+                refreshError = vm.error.takeIf { vm.refreshing && rows.isNotEmpty() },
+                errorBottomPadding = navBarBottomPadding(12.dp),
+            ) {
+                if (rows.isEmpty()) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        when {
+                            vm.loading -> CircularProgressIndicator(color = Nf.Violet)
+                            vm.error != null -> EmptyState("Серии не загрузились", vm.error.orEmpty(), Icons.Rounded.WifiOff,
+                                action = "Повторить", onAction = vm::retry)
+                            else -> EmptyState("Пока всё просмотрено", "Новые серии появятся здесь", Icons.Rounded.CheckCircle)
+                        }
                     }
-                }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(if (layout.isTablet) 148.dp else 104.dp),
-                    state = grid, modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    contentPadding = PaddingValues(start = pad, end = pad, top = 18.dp, bottom = navBarBottomPadding()),
-                ) {
-                    items(rows, key = { it.series.id }) { item ->
-                        WatchNextCard(item, lists.titles[item.series.id]?.series, picks, offline, vm.quickPlayBusyId,
-                            open, modifier = Modifier.fillMaxWidth(), origin = "watch-all",
-                            onQuickPlay = { episode, stub ->
-                                vm.quickPlay(ctx, stub, episode.episode.number, episode.episode.id) { open(stub, "watch-all") }
-                            })
-                    }
-                    if (!vm.refreshing && (vm.loading || vm.error != null)) item(span = { GridItemSpan(maxLineSpan) }) {
-                        val error = vm.error
-                        if (error != null) InlineRetryBanner(error, vm::retry)
-                        else Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(24.dp), color = Nf.Violet, strokeWidth = 2.dp)
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(layout.posterColumns),
+                        state = grid, modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                        contentPadding = PaddingValues(start = pad, end = pad, top = 18.dp, bottom = navBarBottomPadding()),
+                    ) {
+                        items(rows, key = { it.series.id }) { item ->
+                            WatchNextCard(
+                                item, lists.titles[item.series.id]?.series, picks, offline, vm.quickPlayBusyId,
+                                open, modifier = Modifier.fillMaxWidth(), origin = "watch-all",
+                                onQuickPlay = { episode, stub ->
+                                    vm.quickPlay(ctx, stub, episode.episode.number, episode.episode.id) { open(stub, "watch-all") }
+                                },
+                                onLongPress = { stub, series -> quick = stub to series },
+                            )
+                        }
+                        if (!vm.refreshing && (vm.loading || vm.error != null)) item(span = { GridItemSpan(maxLineSpan) }) {
+                            val error = vm.error
+                            if (error != null) InlineRetryBanner(error, vm::retry)
+                            else Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(24.dp), color = Nf.Violet, strokeWidth = 2.dp)
+                            }
                         }
                     }
                 }
             }
         }
+        NfToast(
+            notice,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = pad).padding(bottom = navBarBottomPadding(12.dp)),
+        )
+    }
+
+    quick?.let { (stub, series) ->
+        QuickAnimeSheet(
+            stub = stub,
+            series = series,
+            onDismiss = { quick = null },
+            onOpen = { open(stub, "watch-all") },
+            onNotice = { notice = it },
+        )
     }
 }

@@ -666,6 +666,10 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
 
     fun download(ep: Episode) {
         if (!signedIn) { askSignIn = true; return }
+        if ((c.account.state.value as? AccountState.SignedIn)?.profile?.subscribed == false) {
+            notice = "Для скачивания нужна подписка Anime 365"
+            return
+        }
         val r = play as? PlayState.Ready ?: return
         val s = series?.stub() ?: stub ?: offlineStub ?: return
         c.downloads.enqueue(s, ep, pickKey ?: r.studio?.key, r.studio?.author)
@@ -675,6 +679,10 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
     fun downloadBatch(eps: List<Episode>) {
         if (eps.isEmpty()) return
         if (!signedIn) { askSignIn = true; return }
+        if ((c.account.state.value as? AccountState.SignedIn)?.profile?.subscribed == false) {
+            notice = "Для скачивания нужна подписка Anime 365"
+            return
+        }
         val r = play as? PlayState.Ready ?: return
         val s = series?.stub() ?: stub ?: offlineStub ?: return
         val pk = pickKey ?: r.studio?.key

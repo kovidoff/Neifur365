@@ -29,6 +29,15 @@ internal object SitePages {
         return Profile(id, name, avatar, subscribed, subscribedUntil)
     }
 
+    /** Extracts a user avatar from a public `/users/<id>` page when the private profile lacks web cookies. */
+    fun publicAvatar(html: String, base: String): String? {
+        val doc = Jsoup.parse(html, base)
+        return (doc.selectFirst("content .card-image.hide-on-small-and-down img")
+            ?: doc.selectFirst(".card-image img"))
+            ?.absUrl("src")
+            ?.takeIf { it.isNotBlank() && !it.contains("syncCookies", ignoreCase = true) }
+    }
+
     private val RU_MONTHS = mapOf(
         "янв" to 1, "фев" to 2, "мар" to 3, "апр" to 4, "май" to 5, "мая" to 5, "июн" to 6,
         "июл" to 7, "авг" to 8, "сен" to 9, "окт" to 10, "ноя" to 11, "дек" to 12,

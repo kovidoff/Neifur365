@@ -15,6 +15,7 @@ keystore.properties
 # Local promo drafts, agent instructions & banner builder (README uses assets/)
 promo/
 AGENTS.md
+GEMINI_NOTES.md
 
 # OS / editor noise
 .DS_Store

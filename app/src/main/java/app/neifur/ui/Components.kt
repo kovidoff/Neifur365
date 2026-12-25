@@ -48,6 +48,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -88,6 +89,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.BoxScope
@@ -199,6 +201,41 @@ fun PosterImage(url: String?, modifier: Modifier = Modifier, contentScale: Conte
         onError = { failed = true },
         contentDescription = null,
         contentScale = contentScale,
+        modifier = modifier.background(Nf.Surface),
+    )
+}
+
+@Composable
+fun AvatarImage(
+    url: String?,
+    name: String?,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 20.dp,
+) {
+    val ctx = LocalContext.current
+    val source = url?.trim()?.takeIf { it.isNotBlank() }
+    var failed by remember(source) { mutableStateOf(false) }
+    if (source == null || failed) {
+        val initial = remember(name) {
+            name?.trim()?.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString()
+        }
+        Box(modifier.background(Nf.SurfaceHi), contentAlignment = Alignment.Center) {
+            if (initial != null) {
+                Text(initial, style = Type.Title.copy(fontSize = (iconSize.value * 0.85f).sp), color = Nf.Violet)
+            } else {
+                Icon(Icons.Rounded.Person, null, tint = Nf.TextDim, modifier = Modifier.size(iconSize))
+            }
+        }
+        return
+    }
+    AsyncImage(
+        model = remember(source, ctx) {
+            ImageRequest.Builder(ctx).data(source).diskCacheKey(normalizePosterDiskKey(source))
+                .crossfade(180).build()
+        },
+        onError = { failed = true },
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
         modifier = modifier.background(Nf.Surface),
     )
 }

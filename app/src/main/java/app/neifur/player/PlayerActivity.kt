@@ -55,6 +55,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -83,10 +84,11 @@ class PlayerActivity : ComponentActivity() {
     /** The translation playing, the alternatives for this episode and the qualities, for the panel and title. */
     private var stream by mutableStateOf(StreamUi())
     private var notice by mutableStateOf<String?>(null)
-    /** Episodes of this title finished on this phone, for the checkmarks in the episode list. */
-    private var watched by mutableStateOf<Set<Int>>(emptySet())
+    /** Episodes of this title finished on this phone or marked on Anime 365, for the checkmarks in the episode list. */
+    private var watchedIds by mutableStateOf<Set<Long>>(emptySet())
     /** Cached pref so saveProgress() can synchronously queue watched downloads before onDestroy() flushes them. */
     private var autoDeleteWatchedEnabled = false
+    private var autoNextEnabled by mutableStateOf(true)
     /** Restored when returning from PiP so manual player brightness never leaks onto other apps. */
     private var savedWindowBrightness: Float = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
     /** The studio key the viewer wants; each episode resolves it to its own translation. */
@@ -236,6 +238,7 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch { container.prefs.autoDeleteWatched.collect { autoDeleteWatchedEnabled = it } }
+        lifecycleScope.launch { container.prefs.autoNext.collect { autoNextEnabled = it } }
         media = MediaControls(
             this, player,
             onNext = { if (index + 1 < session.episodes.size) loadEpisode(index + 1) },
@@ -335,11 +338,23 @@ class PlayerActivity : ComponentActivity() {
         }
         lifecycleScope.launch { snapshotFlow { notice }.collectLatest { if (it != null) { delay(4500); notice = null } } }
         lifecycleScope.launch {
-            snapshotFlow { sessionState?.anime?.id }.collectLatest { animeId ->
-                if (animeId == null) return@collectLatest
-                container.prefs.history.collect { h ->
-                    watched = h.filter { it.animeId == animeId && it.finished }.mapTo(HashSet()) { it.episode }
-                }
+            snapshotFlow { sessionState?.anime?.id to sessionState?.episodes }.collectLatest { (animeId, eps) ->
+                if (animeId == null || eps == null) { watchedIds = emptySet(); return@collectLatest }
+                val seriesId = animeId.toLongOrNull()
+                val numberCounts = eps.groupingBy { it.number }.eachCount()
+                combine(container.prefs.history, container.lists.state) { h, lists ->
+                    val watchedOnSite = if (seriesId != null) lists.titles[seriesId]?.entry?.watched ?: 0 else 0
+                    val done = HashSet<Long>()
+                    for (e in eps) {
+                        val ambiguous = (numberCounts[e.number] ?: 0) > 1
+                        val local = h.findForEpisode(animeId, e.id, e.number, ambiguous)
+                        val isWhole = e.episodeInt != null && e.episodeInt > 0.0 && e.episodeInt % 1.0 == 0.0
+                        if (local?.finished == true || (watchedOnSite > 0 && isWhole && !ambiguous && e.number in 1..watchedOnSite)) {
+                            done += e.id
+                        }
+                    }
+                    done
+                }.collect { watchedIds = it }
             }
         }
         // Keep the PiP window's buttons (and auto-enter) in step with playback.
@@ -353,9 +368,9 @@ class PlayerActivity : ComponentActivity() {
                 val curSession = sessionState ?: return@NeifurTheme
                 PlayerScreen(
                     player = player, session = curSession, index = index, resolving = resolving, reconnecting = reconnecting,
-                    error = error, inPip = inPip, isForeground = !backgrounded || inPip, stream = stream, notice = notice, watched = watched,
+                    error = error, inPip = inPip, isForeground = !backgrounded || inPip, stream = stream, notice = notice, watchedIds = watchedIds,
                     sleep = sleep, sleepRemainingMs = { sleepRemainingMs },
-                    autoNextBlocked = sleep == SleepTimer.EndOfEpisode || sleepStoppedEpisode,
+                    autoNextBlocked = !autoNextEnabled || sleep == SleepTimer.EndOfEpisode || sleepStoppedEpisode,
                     onTranslation = ::switchTranslation, onHeight = { h -> loadEpisode(index, resumeAt = player.position, height = h, keep = true, preservePaused = player.paused) },
                     onBack = { finish() }, onRetry = { channelChecked = false; channelProbeJob?.cancel(); channelProbeJob = null; freshEmbedRetried = false; clearPrefetch(); loadEpisode(index) }, onEpisode = { loadEpisode(it) }, onPip = { enterPip() },
                     onVideoBounds = { r ->

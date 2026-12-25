@@ -71,6 +71,7 @@ import app.neifur.ui.FavouriteStudios
 import app.neifur.ui.FavouriteTint
 import app.neifur.ui.ListOverline
 import app.neifur.ui.Nf
+import app.neifur.ui.NfMotion
 import app.neifur.ui.rememberFavouriteStudios
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
@@ -156,7 +157,7 @@ internal fun playerPanelWidth(screenWidthDp: Int): androidx.compose.ui.unit.Dp {
 @Composable
 fun PlayerPanel(
     tab: PanelTab?, tabs: List<PanelTab>, hasAudioChoice: Boolean = false, player: MpvPlayer, stream: StreamUi,
-    episodes: List<Episode>, index: Int, watched: Set<Int>,
+    episodes: List<Episode>, index: Int, watchedIds: Set<Long>,
     onTab: (PanelTab) -> Unit, onClose: () -> Unit,
     onSelectTrack: (String, Track?) -> Unit, onSubScale: (Double) -> Unit,
     onTranslation: (Translation) -> Unit, onEpisode: (Int) -> Unit,
@@ -199,7 +200,7 @@ fun PlayerPanel(
                 ) { t ->
                     when (t) {
                         PanelTab.Translation -> TranslationTab(stream, onTranslation)
-                        PanelTab.Episodes -> EpisodesTab(episodes, index, watched, onEpisode)
+                        PanelTab.Episodes -> EpisodesTab(episodes, index, watchedIds, onEpisode)
                         PanelTab.Subs -> SubsTab(player, onSelectTrack, onSubScale)
                     }
                 }
@@ -326,40 +327,84 @@ private fun TranslationRow(t: Translation, stream: StreamUi, isFav: Boolean, fav
 
 /** The title's episodes: jump anywhere without leaving the player. */
 @Composable
-private fun EpisodesTab(episodes: List<Episode>, index: Int, watched: Set<Int>, onEpisode: (Int) -> Unit) {
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = (index - 2).coerceAtLeast(0))
-    LazyColumn(state = list, contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        itemsIndexed(episodes, key = { _, e -> e.id }) { i, e ->
-            val now = i == index
-            val seen = e.number in watched
-            val rowOn = Nf.Violet.copy(alpha = 0.16f)
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 58.dp).clip(RoundedCornerShape(16.dp))
-                    .background(if (now) rowOn else Color.Transparent).clickable(enabled = !now) { onEpisode(i) }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+private fun EpisodesTab(episodes: List<Episode>, index: Int, watchedIds: Set<Long>, onEpisode: (Int) -> Unit) {
+    val chunk = 50
+    val ranges = remember(episodes.size) { if (episodes.size > 60) episodes.indices.chunked(chunk) else listOf(episodes.indices.toList()) }
+    var selectedRange by remember(episodes.size, index / chunk) {
+        mutableIntStateOf(if (ranges.size > 1 && index >= 0) (index / chunk).coerceIn(0, ranges.lastIndex) else 0)
+    }
+    val safeRange = selectedRange.coerceIn(0, (ranges.size - 1).coerceAtLeast(0))
+    val activeIndices = ranges.getOrNull(safeRange).orEmpty()
+    val initialPos = remember(safeRange, index) {
+        val local = activeIndices.indexOf(index)
+        if (local >= 0) (local - 2).coerceAtLeast(0) else 0
+    }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = initialPos)
+    LaunchedEffect(safeRange) {
+        val local = activeIndices.indexOf(index)
+        list.scrollToItem(if (local >= 0) (local - 2).coerceAtLeast(0) else 0)
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (ranges.size > 1) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
-                        .background(if (now) Nf.Violet.copy(alpha = 0.3f) else if (seen) Nf.Mint.copy(alpha = 0.14f) else Color(0x14FFFFFF)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    when {
-                        now -> Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                        seen -> Icon(Icons.Rounded.Check, null, tint = Nf.Mint, modifier = Modifier.size(18.dp))
-                        else -> Text(if (e.number > 0) e.number.toString() else "•", style = Type.Title.copy(fontSize = if (e.number >= 1000) 12.sp else 15.sp), color = Color.White)
-                    }
+                itemsIndexed(ranges) { ri, r ->
+                    val on = ri == safeRange
+                    val bg by animateColorAsState(if (on) Nf.Violet.copy(alpha = 0.24f) else Color(0x12FFFFFF), NfMotion.colorSpec(), label = "prg")
+                    Text(
+                        "${episodes[r.first()].number}–${episodes[r.last()].number}",
+                        style = Type.Caption,
+                        color = if (on) Nf.Violet else Color(0xB3FFFFFF),
+                        modifier = Modifier.clip(CircleShape).background(bg)
+                            .border(1.dp, if (on) Nf.Violet.copy(alpha = 0.55f) else Color.Transparent, CircleShape)
+                            .pressable(0.94f) { selectedRange = ri }
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                    )
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(e.label, style = Type.Title.copy(fontSize = 15.sp), color = Color.White, maxLines = 1)
-                    val epTitle = e.episodeTitle?.takeIf { it.isNotBlank() }
-                    val sub = when {
-                        now -> listOfNotNull("Сейчас смотрите", epTitle).joinToString(" · ")
-                        seen -> listOfNotNull("Просмотрено", epTitle).joinToString(" · ")
-                        else -> epTitle
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+        LazyColumn(
+            state = list,
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            items(activeIndices, key = { episodes[it].id }) { i ->
+                val e = episodes[i]
+                val now = i == index
+                val seen = e.id in watchedIds
+                val rowOn = Nf.Violet.copy(alpha = 0.16f)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 58.dp).clip(RoundedCornerShape(16.dp))
+                        .background(if (now) rowOn else Color.Transparent).clickable(enabled = !now) { onEpisode(i) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (now) Nf.Violet.copy(alpha = 0.3f) else if (seen) Nf.Mint.copy(alpha = 0.14f) else Color(0x14FFFFFF)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            now -> Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            seen -> Icon(Icons.Rounded.Check, null, tint = Nf.Mint, modifier = Modifier.size(18.dp))
+                            else -> Text(if (e.number > 0) e.number.toString() else "•", style = Type.Title.copy(fontSize = if (e.number >= 1000) 12.sp else 15.sp), color = Color.White)
+                        }
                     }
-                    if (sub != null) Text(sub, style = Type.Caption, color = if (now) Nf.Violet else Color(0x80FFFFFF), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(e.label, style = Type.Title.copy(fontSize = 15.sp), color = Color.White, maxLines = 1)
+                        val epTitle = e.episodeTitle?.takeIf { it.isNotBlank() }
+                        val sub = when {
+                            now -> listOfNotNull("Сейчас смотрите", epTitle).joinToString(" · ")
+                            seen -> listOfNotNull("Просмотрено", epTitle).joinToString(" · ")
+                            else -> epTitle
+                        }
+                        if (sub != null) Text(sub, style = Type.Caption, color = if (now) Nf.Violet else Color(0x80FFFFFF), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }

@@ -213,7 +213,7 @@ private data class Level(val volume: Boolean, val value: Float)
 fun PlayerScreen(
     player: MpvPlayer, session: PlaySession, index: Int, resolving: Boolean, reconnecting: Boolean, error: String?, inPip: Boolean,
     isForeground: Boolean = true,
-    stream: StreamUi, notice: String?, watched: Set<Int>,
+    stream: StreamUi, notice: String?, watchedIds: Set<Long>,
     sleep: SleepTimer, sleepRemainingMs: () -> Long, autoNextBlocked: Boolean,
     onBack: () -> Unit, onRetry: () -> Unit, onEpisode: (Int) -> Unit, onPip: () -> Unit,
     onSelectTrack: (String, Track?) -> Unit, onSubScale: (Double) -> Unit,
@@ -839,7 +839,7 @@ fun PlayerScreen(
             onClose = { menu = null },
         )
         PlayerPanel(
-            tab = panel, tabs = tabs, hasAudioChoice = hasAudioChoice, player = player, stream = stream, episodes = episodes, index = index, watched = watched,
+            tab = panel, tabs = tabs, hasAudioChoice = hasAudioChoice, player = player, stream = stream, episodes = episodes, index = index, watchedIds = watchedIds,
             onTab = { panel = it }, onClose = { panel = null },
             onSelectTrack = onSelectTrack, onSubScale = onSubScale,
             onTranslation = { onTranslation(it); panel = null }, onEpisode = { onEpisode(it); panel = null },

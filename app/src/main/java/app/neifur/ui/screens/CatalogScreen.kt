@@ -57,12 +57,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -458,6 +461,7 @@ private fun catalogYearOptions(today: java.time.LocalDate = java.time.LocalDate.
 fun CatalogScreen(
     open: OpenAnime,
     scrollTopSignal: Int = 0,
+    focusSearchSignal: Int = 0,
     pendingQuery: CatalogQuery? = null,
     onPendingQueryConsumed: () -> Unit = {},
     onSchedule: () -> Unit = {},
@@ -484,11 +488,23 @@ fun CatalogScreen(
     val padH = layout.horizontalPadding
     val grid = rememberLazyGridState()
     val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val searchFocusRequester = remember { FocusRequester() }
     val haptics = rememberNfHaptics()
     var handledQueryVersion by rememberSaveable { mutableIntStateOf(vm.queryVersion) }
     var handledScrollTop by rememberSaveable { mutableIntStateOf(scrollTopSignal) }
+    var handledFocusSearch by rememberSaveable { mutableIntStateOf(focusSearchSignal) }
 
-    LaunchedEffect(Unit) { focus.clearFocus() }
+    LaunchedEffect(Unit) { if (handledFocusSearch == focusSearchSignal) focus.clearFocus() }
+
+    LaunchedEffect(focusSearchSignal) {
+        if (handledFocusSearch != focusSearchSignal) {
+            handledFocusSearch = focusSearchSignal
+            delay(80)
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboard?.show()
+        }
+    }
 
     LaunchedEffect(pendingQuery) {
         if (pendingQuery != null) {
@@ -570,6 +586,7 @@ fun CatalogScreen(
                     onFocusChange = { searchFocused = it },
                     onValue = { vm.update(q.copy(search = it)) },
                     onSearch = { vm.rememberSearch(); focus.clearFocus() },
+                    focusRequester = searchFocusRequester,
                     modifier = Modifier.width(360.dp),
                 )
                 FilterChipsRow(
@@ -599,6 +616,7 @@ fun CatalogScreen(
                 onFocusChange = { searchFocused = it },
                 onValue = { vm.update(q.copy(search = it)) },
                 onSearch = { vm.rememberSearch(); focus.clearFocus() },
+                focusRequester = searchFocusRequester,
                 modifier = Modifier.padding(horizontal = padH).fillMaxWidth(),
             )
 
@@ -798,6 +816,7 @@ private fun CatalogSearchBox(
     onValue: (String) -> Unit,
     onSearch: () -> Unit,
     modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
 ) {
     val border by animateColorAsState(if (focused || value.isNotEmpty()) Nf.Violet.copy(alpha = 0.55f) else Nf.Line, NfMotion.colorSpec(), label = "csb")
     Row(
@@ -814,7 +833,9 @@ private fun CatalogSearchBox(
                 textStyle = Type.Body.copy(color = Nf.Text), cursorBrush = SolidColor(Nf.Violet),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                modifier = Modifier.fillMaxWidth().onFocusChanged { onFocusChange(it.isFocused) },
+                modifier = Modifier.fillMaxWidth()
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                    .onFocusChanged { onFocusChange(it.isFocused) },
             )
         }
         AnimatedVisibility(

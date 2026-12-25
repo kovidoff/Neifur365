@@ -71,6 +71,10 @@ internal fun hostMatchesDomain(host: String, domain: String): Boolean {
     return h == d || h.endsWith(".$d")
 }
 
+internal val ADULT_MIRROR_HOSTS = listOf("hentai365.org", "h365-art.org", "hentai365.ru", "smotret-hentai.ru")
+
+internal fun isAdultMirrorHost(host: String): Boolean = ADULT_MIRROR_HOSTS.any { hostMatchesDomain(host, it) }
+
 internal fun isHardMirrorFailure(e: Throwable): Boolean =
     e is MirrorBlockedException ||
         e is java.net.UnknownHostException ||
@@ -217,7 +221,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
     }
 
     suspend fun mirrorList(): List<Pair<String, MirrorOrigin>> {
-        val custom = prefs.customMirrors.first().filterNot { it in BUILTIN }
+        val custom = prefs.customMirrors.first().filterNot { it in BUILTIN || isAdultMirrorHost(it) }
         known = (BUILTIN + custom).toSet()
         return BUILTIN.map { it to MirrorOrigin.Builtin } + custom.map { it to MirrorOrigin.Custom }
     }
@@ -244,9 +248,12 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
 
     /** The address requests go to: the saved one, an active session failover, or the fastest live one. */
     suspend fun host(): String {
-        val failover = sessionFailoverHost
+        val failover = sessionFailoverHost?.takeUnless(::isAdultMirrorHost)
         val saved = prefs.mirror.first()
-        val chosen = failover ?: saved
+        if (saved != null && isAdultMirrorHost(saved)) {
+            prefs.setMirror(null)
+        }
+        val chosen = failover ?: saved?.takeUnless(::isAdultMirrorHost)
         if (chosen != null) {
             if (chosen !in known) known = known + chosen
             return chosen
@@ -256,10 +263,11 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
 
     suspend fun resolveMirror(exclude: String? = null, forceReprobe: Boolean = false): String = resolveLock.withLock {
         if (!forceReprobe) {
-            val existing = sessionFailoverHost?.takeIf { it != exclude } ?: prefs.mirror.first()?.takeIf { it != exclude }
+            val existing = sessionFailoverHost?.takeIf { it != exclude && !isAdultMirrorHost(it) }
+                ?: prefs.mirror.first()?.takeIf { it != exclude && !isAdultMirrorHost(it) }
             if (existing != null) return existing
         }
-        val live = probeAll().filter { it.ok && it.host != exclude }
+        val live = probeAll().filter { it.ok && it.host != exclude && !isAdultMirrorHost(it.host) }
         val manual = !prefs.mirrorAuto.first()
         val cur = prefs.mirror.first()
         val pick = live.firstOrNull { manual && exclude == null && !forceReprobe && it.host == cur }
@@ -687,11 +695,16 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         }
         val avatar = apiAvatar
             ?: cachedAvatarFor?.invoke(u.id)
-            ?: if (cookies.header().isNotEmpty()) {
+            ?: (if (cookies.header().isNotEmpty()) {
                 runCatchingCancellable {
                     mirrored { base -> SitePages.profile(text(Request.Builder().url("$base/users/profile?dynpage=1").build()), base)?.avatarUrl }
                 }.getOrNull()
-            } else null
+            } else null)
+            ?: runCatchingCancellable {
+                mirrored { base ->
+                    SitePages.publicAvatar(text(Request.Builder().url("$base/users/${u.id}?dynpage=1").build()), base)
+                }
+            }.getOrNull()
         return Profile(u.id, u.name.ifBlank { "Профиль" }, avatar, u.isPremium, subscribedUntil)
     }
 

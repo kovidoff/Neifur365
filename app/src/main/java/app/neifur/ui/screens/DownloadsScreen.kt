@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.neifur.OpenAnime
 import app.neifur.container
 import app.neifur.data.WatchEntry
 import app.neifur.data.findForEpisode
@@ -77,7 +78,7 @@ fun playDownloaded(ctx: Context, anime: DownloadedAnime, startEpisodeId: Long? =
 }
 
 @Composable
-fun DownloadsScreen(onBack: () -> Unit) {
+fun DownloadsScreen(open: OpenAnime = { _, _ -> }, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val c = ctx.container
     val state by c.downloads.state.collectAsStateWithLifecycle()
@@ -95,6 +96,7 @@ fun DownloadsScreen(onBack: () -> Unit) {
         }
     }
     var confirmClearAll by remember { mutableStateOf(false) }
+    var confirmCancelAll by remember { mutableStateOf(false) }
     var confirmDeleteAnime by remember { mutableStateOf<DownloadedAnime?>(null) }
     var confirmDeleteEp by remember { mutableStateOf<DownloadedEpisode?>(null) }
     val padH = rememberScreenLayout().horizontalPadding
@@ -139,11 +141,24 @@ fun DownloadsScreen(onBack: () -> Unit) {
                 } else {
                     if (activeList.isNotEmpty()) {
                         item(key = "h-active") {
+                            val failedIds = activeList.filterIsInstance<DownloadStatus.Failed>().map { it.episodeId }
                             Row(
                                 Modifier.fillMaxWidth().padding(start = padH + 6.dp, end = padH, top = 4.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text("СКАЧИВАЮТСЯ", style = Type.Overline, color = Nf.TextMute, modifier = Modifier.weight(1f))
+                                if (failedIds.isNotEmpty()) Text(
+                                    "Повторить",
+                                    style = Type.Caption,
+                                    color = Nf.Violet,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Nf.Violet.copy(alpha = 0.14f))
+                                        .border(1.dp, Nf.Violet.copy(alpha = 0.35f), CircleShape)
+                                        .pressable(0.93f) { failedIds.forEach { c.downloads.retry(it) } }
+                                        .padding(horizontal = 11.dp, vertical = 4.dp),
+                                )
                                 when {
                                     state.hasPausable -> Text(
                                         "Пауза",
@@ -167,6 +182,16 @@ fun DownloadsScreen(onBack: () -> Unit) {
                                             .padding(horizontal = 11.dp, vertical = 4.dp),
                                     )
                                 }
+                                Text(
+                                    "Отменить все",
+                                    style = Type.Caption,
+                                    color = Nf.Red,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Nf.Red.copy(alpha = 0.12f))
+                                        .pressable(0.93f) { confirmCancelAll = true }
+                                        .padding(horizontal = 11.dp, vertical = 4.dp),
+                                )
                             }
                         }
                         items(activeList, key = { "act-${it.episodeId}" }) { st ->
@@ -195,6 +220,8 @@ fun DownloadsScreen(onBack: () -> Unit) {
                                 history = history,
                                 padH = padH,
                                 modifier = Modifier.animateItem(),
+                                onOpenAnime = { open(anime.stub(), "downloads") },
+                                onQuickPlay = { playDownloaded(ctx, anime, startEpisodeId = null, history = history) },
                                 onPlay = { ep -> playDownloaded(ctx, anime, ep.episodeId, history) },
                                 onDeleteEpisode = { ep -> confirmDeleteEp = ep },
                                 onDeleteAnime = { confirmDeleteAnime = anime },
@@ -230,6 +257,15 @@ fun DownloadsScreen(onBack: () -> Unit) {
         destructive = true,
         onConfirm = { c.downloads.clearAll(); confirmClearAll = false },
         onDismiss = { confirmClearAll = false },
+    )
+
+    if (confirmCancelAll) NfDialog(
+        title = "Отменить все загрузки в очереди?",
+        message = "Недокачанные файлы будут удалены, уже готовые серии сохранятся.",
+        confirmText = "Отменить все",
+        destructive = true,
+        onConfirm = { c.downloads.cancelAll(); confirmCancelAll = false },
+        onDismiss = { confirmCancelAll = false },
     )
 
     confirmDeleteAnime?.let { anime ->
@@ -364,6 +400,8 @@ private fun DownloadedAnimeCard(
     history: List<WatchEntry>,
     padH: Dp,
     modifier: Modifier,
+    onOpenAnime: () -> Unit,
+    onQuickPlay: () -> Unit,
     onPlay: (DownloadedEpisode) -> Unit,
     onDeleteEpisode: (DownloadedEpisode) -> Unit,
     onDeleteAnime: () -> Unit,
@@ -381,7 +419,11 @@ private fun DownloadedAnimeCard(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).pressable(0.985f) { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PosterImage(anime.poster, Modifier.width(50.dp).aspectRatio(0.7f).clip(RoundedCornerShape(12.dp)))
+            PosterImage(
+                anime.poster,
+                Modifier.width(50.dp).aspectRatio(0.7f).clip(RoundedCornerShape(12.dp))
+                    .pressable(0.92f, onClick = onOpenAnime),
+            )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(anime.title, style = Type.Title.copy(fontSize = 15.5.sp), color = Nf.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -391,6 +433,11 @@ private fun DownloadedAnimeCard(
                     style = Type.Caption, color = Nf.Mint, modifier = Modifier.padding(top = 3.dp),
                 )
             }
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(Nf.Violet.copy(alpha = 0.16f)).pressable(0.88f, onClick = onQuickPlay),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Rounded.PlayArrow, "Смотреть", tint = Nf.Violet, modifier = Modifier.size(20.dp)) }
+            Spacer(Modifier.width(6.dp))
             Box(
                 Modifier.size(36.dp).clip(CircleShape).background(Nf.Ink).pressable(0.88f, onClick = onDeleteAnime),
                 contentAlignment = Alignment.Center,

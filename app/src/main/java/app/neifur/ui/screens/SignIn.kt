@@ -68,7 +68,7 @@ import app.neifur.nfViewModel
 import app.neifur.ui.LocalAccent
 import app.neifur.ui.Nf
 import app.neifur.ui.NfBottomSheet
-import app.neifur.ui.PosterImage
+import app.neifur.ui.AvatarImage
 import app.neifur.ui.Type
 import app.neifur.ui.pressable
 import kotlinx.coroutines.delay
@@ -247,11 +247,7 @@ fun SignedInCard(p: Profile) {
             Modifier.size(46.dp).clip(CircleShape).background(Nf.Surface),
             contentAlignment = Alignment.Center,
         ) {
-            if (p.avatarUrl.isNullOrBlank()) {
-                Icon(Icons.Rounded.Person, null, tint = Nf.TextDim, modifier = Modifier.size(22.dp))
-            } else {
-                PosterImage(p.avatarUrl, Modifier.fillMaxSize())
-            }
+            AvatarImage(p.avatarUrl, p.name, Modifier.fillMaxSize(), iconSize = 22.dp)
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {

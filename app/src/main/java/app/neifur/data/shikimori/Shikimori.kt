@@ -401,12 +401,13 @@ class ShikimoriApi(
                     ?.let { return@withLock it.third }
             }
             val fields = """
-                id name russian kind score status episodes episodesAired nextEpisodeAt
+                id name russian kind rating score status episodes episodesAired nextEpisodeAt
                 airedOn { year } poster { originalUrl mainUrl main2xUrl }
             """.trimIndent()
             runCatchingCancellable {
                 val popular = query("""{ animes(status: "ongoing", order: popularity, limit: 50, censored: false) { $fields } }""")["animes"]
                     .decodeList<Anime>()
+                    .filterNot { it.rating.equals("rx", ignoreCase = true) }
                 val have = popular.mapTo(HashSet()) { it.id }
                 val missing = extraMalIds.filter { it > 0L && it.toString() !in have }.distinct().take(50)
                 val extra = if (missing.isEmpty()) emptyList() else runCatchingCancellable {
