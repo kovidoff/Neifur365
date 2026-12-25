@@ -210,8 +210,11 @@ internal data class QueuedDownloadDto(
 internal fun encodeDownloadQueue(items: List<QueuedDownloadDto>): String =
     AppJson.encodeToString(ListSerializer(QueuedDownloadDto.serializer()), items)
 
+internal fun decodeDownloadQueueStrict(raw: String): Result<List<QueuedDownloadDto>> =
+    runCatching { AppJson.decodeFromString(ListSerializer(QueuedDownloadDto.serializer()), raw) }
+
 internal fun decodeDownloadQueue(raw: String): List<QueuedDownloadDto> =
-    runCatching { AppJson.decodeFromString(ListSerializer(QueuedDownloadDto.serializer()), raw) }.getOrDefault(emptyList())
+    decodeDownloadQueueStrict(raw).getOrDefault(emptyList())
 
 /** Resolved local video and optional subtitle file ready for libmpv. */
 data class LocalEpisode(val meta: DownloadedEpisode, val video: File, val sub: File?)
@@ -344,17 +347,17 @@ class DownloadManager(
     @Volatile private var currentId: Long? = null
     @Volatile private var pauseForWifiId: Long? = null
     @Volatile private var wifiOnlyCached: Boolean = false
+    @Volatile private var indexLoadFailed: Boolean = false
     @Volatile private var activeCall: Call? = null
     private var currentJob: Job? = null
     private var pumpJob: Job? = null
 
     private fun isOnWifi(): Boolean {
-        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return true
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return false
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
-            !cm.isActiveNetworkMetered
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
     private fun waitingStatus(req: PendingDownload) = DownloadStatus.WaitingWifi(
@@ -404,6 +407,14 @@ class DownloadManager(
         scope.launch(Dispatchers.IO) {
             indexMutex.withLock {
                 val (raw, indexOk) = readIndexSafe()
+                if (!indexOk) {
+                    indexLoadFailed = true
+                    runCatching {
+                        val corrupt = File(dir, "index.json.corrupt")
+                        if (indexFile.exists() && !corrupt.exists()) indexFile.copyTo(corrupt)
+                    }
+                    DebugLog.e("Downloads", "index.json failed to parse; keeping files untouched")
+                }
                 val loaded = raw.filter { File(dir, it.videoFile).exists() }
                 val loadedIds = loaded.mapTo(HashSet()) { it.episodeId }
 
@@ -646,52 +657,56 @@ class DownloadManager(
     }
 
     fun delete(episodeId: Long) {
-        val removed = _state.value.find(episodeId) ?: return
-        _state.update { it.copy(items = it.items.filterNot { d -> d.episodeId == episodeId }) }
         scope.launch(Dispatchers.IO) {
             indexMutex.withLock {
+                val removed = _state.value.find(episodeId) ?: return@withLock
                 runCatching { File(dir, removed.videoFile).delete() }
                 removed.subFile?.let { runCatching { File(dir, it).delete() } }
                 var snapshot: List<DownloadedEpisode> = emptyList()
                 _state.update { st ->
-                    snapshot = st.items.filterNot { it.episodeId == episodeId }
+                    snapshot = st.items.filterNot { d -> d.episodeId == episodeId }
                     st.copy(items = snapshot)
                 }
-                writeIndex(snapshot)
+                if (!indexLoadFailed) writeIndex(snapshot)
             }
         }
     }
 
     fun deleteAnime(animeId: String) {
-        val toRemove = _state.value.items.filter { it.animeId == animeId }
-        if (toRemove.isEmpty()) return
-        _state.update { it.copy(items = it.items.filterNot { d -> d.animeId == animeId }) }
         scope.launch(Dispatchers.IO) {
             indexMutex.withLock {
+                val toRemove = _state.value.items.filter { it.animeId == animeId }
+                if (toRemove.isEmpty()) return@withLock
+                val removeIds = toRemove.mapTo(HashSet()) { it.episodeId }
                 toRemove.forEach { d ->
                     runCatching { File(dir, d.videoFile).delete() }
                     d.subFile?.let { runCatching { File(dir, it).delete() } }
                 }
                 var snapshot: List<DownloadedEpisode> = emptyList()
                 _state.update { st ->
-                    snapshot = st.items.filterNot { it.animeId == animeId }
+                    snapshot = st.items.filterNot { d -> d.episodeId in removeIds }
                     st.copy(items = snapshot)
                 }
-                writeIndex(snapshot)
+                if (!indexLoadFailed) writeIndex(snapshot)
             }
         }
     }
 
     fun clearAll() {
-        val all = _state.value.items
-        _state.update { it.copy(items = emptyList()) }
         scope.launch(Dispatchers.IO) {
             indexMutex.withLock {
+                val all = _state.value.items
+                val removeIds = all.mapTo(HashSet()) { it.episodeId }
                 all.forEach { d ->
                     runCatching { File(dir, d.videoFile).delete() }
                     d.subFile?.let { runCatching { File(dir, it).delete() } }
                 }
-                writeIndex(_state.value.items)
+                var snapshot: List<DownloadedEpisode> = emptyList()
+                _state.update { st ->
+                    snapshot = st.items.filterNot { d -> d.episodeId in removeIds }
+                    st.copy(items = snapshot)
+                }
+                if (!indexLoadFailed) writeIndex(snapshot)
             }
         }
     }
@@ -1103,25 +1118,42 @@ class DownloadManager(
 
     private fun readIndexSafe(): Pair<List<DownloadedEpisode>, Boolean> {
         if (!indexFile.exists()) return emptyList<DownloadedEpisode>() to true
-        return runCatching { AppJson.decodeFromString(listSer, indexFile.readText()) to true }
-            .getOrElse { emptyList<DownloadedEpisode>() to false }
+        runCatching { AppJson.decodeFromString(listSer, indexFile.readText()) }
+            .onSuccess { return it to true }
+        val bak = File(dir, "${indexFile.name}.bak")
+        if (bak.exists()) {
+            runCatching { AppJson.decodeFromString(listSer, bak.readText()) }
+                .onSuccess { return it to true }
+        }
+        return emptyList<DownloadedEpisode>() to false
     }
 
     private fun readIndex(): List<DownloadedEpisode> = readIndexSafe().first
 
-    private fun writeIndex(items: List<DownloadedEpisode>): Result<Unit> =
-        atomicWrite(indexFile, AppJson.encodeToString(listSer, items))
+    private fun writeIndex(items: List<DownloadedEpisode>): Result<Unit> {
+        if (indexLoadFailed) return Result.failure(IllegalStateException("Индекс загрузок повреждён"))
+        return atomicWrite(indexFile, AppJson.encodeToString(listSer, items))
+    }
 
     private fun readQueueSafe(): Pair<List<QueuedDownloadDto>, Boolean> {
         if (!queueFile.exists()) return emptyList<QueuedDownloadDto>() to true
-        return runCatching { decodeDownloadQueue(queueFile.readText()) to true }
-            .getOrElse { emptyList<QueuedDownloadDto>() to false }
+        decodeDownloadQueueStrict(queueFile.readText())
+            .onSuccess { return it to true }
+        val bak = File(dir, "${queueFile.name}.bak")
+        if (bak.exists()) {
+            decodeDownloadQueueStrict(bak.readText())
+                .onSuccess { return it to true }
+        }
+        return emptyList<QueuedDownloadDto>() to false
     }
 
     private fun writeQueue(items: List<QueuedDownloadDto>): Result<Unit> =
         atomicWrite(queueFile, encodeDownloadQueue(items))
 
     private fun atomicWrite(target: File, text: String): Result<Unit> = runCatching {
+        if (target.exists() && target.length() > 0L) {
+            runCatching { target.copyTo(File(dir, "${target.name}.bak"), overwrite = true) }
+        }
         val tmp = File(dir, "${target.name}.${System.nanoTime()}.tmp")
         tmp.writeText(text)
         if (!tmp.renameTo(target)) {

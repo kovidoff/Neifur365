@@ -44,7 +44,7 @@ data class Series(
     val playable: List<Episode>
         get() = episodes.orEmpty()
             .filter { it.isActive == 1 && it.episodeType != "preview" }
-            .sortedWith(compareBy({ it.number }, { it.id }))
+            .sortedWith(compareBy({ it.episodeInt ?: Double.MAX_VALUE }, { it.id }))
 }
 
 @Serializable

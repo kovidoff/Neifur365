@@ -300,21 +300,35 @@ class HomeVm(c: Container) : PlaybackVm(c) {
                         c.labsState.value.winterOverride,
                         today = today,
                     )
-                    val ongoing = async { c.a365.catalog(airing = true, limit = 30) }
-                    val popular = async { c.a365.catalog(limit = 24) }
-                    val thisYear = async { c.a365.catalog(year = releasesYear, limit = 24) }
-                    val movies = async { c.a365.catalog(type = "movie", limit = 24) }
-                    val winter = async {
+                    val prevFeed = (feed.value as? Load.Ready)?.value
+                    val ongoingDef = async { runCatchingCancellable { c.a365.catalog(airing = true, limit = 30) } }
+                    val popularDef = async { runCatchingCancellable { c.a365.catalog(limit = 24) } }
+                    val thisYearDef = async { runCatchingCancellable { c.a365.catalog(year = releasesYear, limit = 24) } }
+                    val moviesDef = async { runCatchingCancellable { c.a365.catalog(type = "movie", limit = 24) } }
+                    val winterDef = async {
                         if (winterOn) {
                             runCatchingCancellable { c.a365.byMyAnimeListIds(WINTER_VIBE_MAL_IDS) }.getOrDefault(emptyList())
                         } else emptyList()
                     }
+                    val ongoingRes = ongoingDef.await()
+                    val popularRes = popularDef.await()
+                    val thisYearRes = thisYearDef.await()
+                    val moviesRes = moviesDef.await()
+                    val winterList = winterDef.await()
+                    val anySucceeded = ongoingRes.isSuccess || popularRes.isSuccess || thisYearRes.isSuccess || moviesRes.isSuccess
+                    if (!anySucceeded) {
+                        throw (ongoingRes.exceptionOrNull()
+                            ?: popularRes.exceptionOrNull()
+                            ?: thisYearRes.exceptionOrNull()
+                            ?: moviesRes.exceptionOrNull()
+                            ?: IllegalStateException("Не удалось загрузить главную"))
+                    }
                     HomeFeed(
-                        ongoing = ongoing.await(),
-                        popular = popular.await(),
-                        thisYear = thisYear.await().filterNot { it.airing },
-                        movies = movies.await(),
-                        winter = winter.await(),
+                        ongoing = ongoingRes.getOrNull() ?: prevFeed?.ongoing.orEmpty(),
+                        popular = popularRes.getOrNull() ?: prevFeed?.popular.orEmpty(),
+                        thisYear = thisYearRes.getOrNull()?.filterNot { it.airing } ?: prevFeed?.thisYear.orEmpty(),
+                        movies = moviesRes.getOrNull() ?: prevFeed?.movies.orEmpty(),
+                        winter = if (winterList.isNotEmpty()) winterList else prevFeed?.winter.orEmpty(),
                     )
                 }
             }.fold(

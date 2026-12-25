@@ -283,13 +283,23 @@ fun PlayerScreen(
     val busy by produceState(rawBusy, rawBusy) { if (rawBusy) { delay(350); value = true } else value = false }
     val failure = error ?: if (player.failed) "Не удалось открыть видео. Возможно, ссылка устарела" else null
 
-    // Auto-advance when an episode ends (paused while panel is open, activity is backgrounded, or sleep timer suppressed it).
-    val countdown = remember { Animatable(0f) }
+    // Auto-advance when an episode ends using a monotonic timer independent of system animation scale.
+    var countdownProgress by remember { mutableFloatStateOf(0f) }
     val autoNextActive = shouldAutoAdvance(player.ended, hasNext, failure != null, autoNextCancelled, autoNextBlocked, isForeground, panel != null)
     LaunchedEffect(autoNextActive, session.anime.id, index) {
-        countdown.snapTo(0f)
+        countdownProgress = 0f
         if (autoNextActive) {
-            countdown.animateTo(1f, tween(7000, easing = LinearEasing))
+            val startMs = android.os.SystemClock.elapsedRealtime()
+            val totalMs = 7000L
+            while (true) {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startMs
+                if (elapsed >= totalMs) {
+                    countdownProgress = 1f
+                    break
+                }
+                countdownProgress = (elapsed.toFloat() / totalMs).coerceIn(0f, 1f)
+                delay(50L)
+            }
             onEpisode(index + 1)
         }
     }
@@ -783,7 +793,7 @@ fun PlayerScreen(
             ) {
                 Row(Modifier.clip(RoundedCornerShape(16.dp)).pressable { onEpisode(index + 1) }.padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(progress = { countdown.value }, Modifier.size(40.dp), color = Nf.Violet, trackColor = Color(0x33FFFFFF), strokeWidth = 3.dp)
+                        CircularProgressIndicator(progress = { countdownProgress }, Modifier.size(40.dp), color = Nf.Violet, trackColor = Color(0x33FFFFFF), strokeWidth = 3.dp)
                         Icon(Icons.Rounded.SkipNext, null, tint = Color.White, modifier = Modifier.size(20.dp))
                     }
                     Spacer(Modifier.width(12.dp))

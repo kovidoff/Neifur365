@@ -663,10 +663,7 @@ class Prefs(private val context: Context) {
             if (b.wifiOnlyDownloads) p[KEY_WIFI_ONLY_DL] = "on" else p.remove(KEY_WIFI_ONLY_DL)
             p[KEY_MIRROR_AUTO] = if (b.mirrorAuto) "1" else "0"
             p[KEY_CHANNEL_AUTO] = if (b.channelAuto) "1" else "0"
-            if (b.customMirrors.isNotEmpty()) {
-                val cur = p[KEY_CUSTOM_MIRRORS]?.split('\n')?.filter(String::isNotBlank) ?: emptyList()
-                p[KEY_CUSTOM_MIRRORS] = (cur + b.customMirrors).distinct().joinToString("\n")
-            }
+            // Security (S1): never auto-import arbitrary custom mirrors from a backup file into session cookie trust.
             p[KEY_ALERTS] = if (b.alertsEnabled) "1" else "0"
             p[KEY_ALERTS_MODE] = if (b.alertsMyStudio) "studio" else "any"
             p[KEY_ALERTS_PLANNED] = if (b.alertsPlanned) "1" else "0"

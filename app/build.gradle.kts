@@ -58,7 +58,13 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            val isCi = System.getenv("CI").equals("true", ignoreCase = true)
+            val relSign = signingConfigs.findByName("release")
+            if (relSign != null) {
+                signingConfig = relSign
+            } else if (!isCi) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
     buildFeatures { compose = true; buildConfig = true }

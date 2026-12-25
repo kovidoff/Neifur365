@@ -164,7 +164,9 @@ fun WatchStatsSheet(
     onOpenWrapped: (() -> Unit)? = null,
 ) {
     val statsKey = remember(lists.titles) {
-        lists.titles.entries.map { it.key to it.value.entry }
+        lists.titles.entries.map {
+            Triple(it.key, it.value.entry, (it.value.series?.isMovie to it.value.series?.genres?.size))
+        }
     }
     val stats = remember(statsKey) { computeWatchStats(lists) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

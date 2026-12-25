@@ -835,8 +835,23 @@ internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
     }
 
     if (showWeb) {
-        var progress by remember { mutableStateOf(0) }
+        var progress by remember { mutableIntStateOf(0) }
         var importing by remember { mutableStateOf(false) }
+        var disposed by remember { mutableStateOf(false) }
+        var webViewRef by remember { mutableStateOf<WebView?>(null) }
+        DisposableEffect(Unit) {
+            onDispose {
+                disposed = true
+                webViewRef?.let { wv ->
+                    wv.stopLoading()
+                    wv.webViewClient = WebViewClient()
+                    wv.clearHistory()
+                    wv.clearCache(true)
+                    wv.destroy()
+                }
+                webViewRef = null
+            }
+        }
         Dialog(onDismissRequest = { showWeb = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Column(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -849,6 +864,7 @@ internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     factory = { c ->
                         WebView(c).apply {
+                            webViewRef = this
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.userAgentString = vault.api.userAgent
@@ -857,6 +873,7 @@ internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
                             cm.setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
+                                    if (disposed) return
                                     progress = 100
                                     if (url == null || importing) return
                                     val host = android.net.Uri.parse(url).host
@@ -866,10 +883,14 @@ internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
                                             importing = true
                                             scope.launch {
                                                 val p = runCatchingCancellable { vault.adoptWebCookies(cookie) }.getOrNull()
-                                                cm.removeAllCookies(null)
-                                                cm.flush()
+                                                if (disposed) return@launch
                                                 importing = false
                                                 if (p != null) {
+                                                    // Clear only cookies for the H365 host so main Anime 365 WebView stays untouched.
+                                                    cookie.split(';').map { it.substringBefore('=').trim() }.filter { it.isNotEmpty() }.forEach { name ->
+                                                        cm.setCookie(url, "$name=; Max-Age=0; Path=/")
+                                                    }
+                                                    cm.flush()
                                                     showWeb = false
                                                     onDismiss()
                                                 }
@@ -880,7 +901,7 @@ internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
                             }
                             scope.launch {
                                 val base = runCatching { vault.api.baseUrl() }.getOrDefault("https://hentai365.org")
-                                loadUrl("$base/users/login")
+                                if (!disposed) loadUrl("$base/users/login")
                             }
                         }
                     },

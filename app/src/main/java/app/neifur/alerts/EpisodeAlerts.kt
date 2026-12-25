@@ -124,8 +124,26 @@ object EpisodeAlerts {
      * Looks for new episodes. [demo] (debug builds) pretends the newest episode of every followed title is new,
      * to see the notifications without waiting for a release.
      */
-    suspend fun check(c: Container, demo: Boolean = false): List<EpisodeAlert> = checkMutex.withLock {
+    suspend fun check(c: Container, demo: Boolean = false): List<EpisodeAlert> =
+        checkInternal(c, demo, post = null)
+
+    suspend fun checkAndShow(ctx: Context, c: Container, demo: Boolean = false): List<EpisodeAlert> =
+        checkInternal(c, demo) { alerts, ownerId, ownerGen ->
+            if (c.account.profile?.id != ownerId || c.account.generation != ownerGen) return@checkInternal false
+            if (!permitted(ctx)) return@checkInternal false
+            show(ctx, alerts, expectedOwnerId = ownerId, expectedOwnerGen = ownerGen)
+        }
+
+    private suspend fun checkInternal(
+        c: Container,
+        demo: Boolean,
+        post: (suspend (List<EpisodeAlert>, Long, Long) -> Boolean)?,
+    ): List<EpisodeAlert> = checkMutex.withLock {
         if (!c.a365.hasSession()) return@withLock emptyList()
+        val ownerId = c.account.profile?.id ?: return@withLock emptyList()
+        val ownerGen = c.account.generation
+        fun stillOwner() = c.account.profile?.id == ownerId && c.account.generation == ownerGen
+
         val planned = c.prefs.alertsPlanned.first()
         val myStudio = c.prefs.alertsMyStudio.first()
         val preferred = runCatching { TranslationKind.valueOf(c.prefs.preferredKind.first()) }.getOrDefault(TranslationKind.VoiceRu)
@@ -135,24 +153,28 @@ object EpisodeAlerts {
             addAll(c.a365.allLists(ListStatus.Watching))
             if (planned) addAll(c.a365.allLists(ListStatus.Planned))
         }.distinctBy { it.seriesId }
-        if (entries.isEmpty()) return@withLock emptyList()
+        if (entries.isEmpty() || !stillOwner()) return@withLock emptyList()
         // One request for the cards tells which titles still air (or recently finished before our last seen mark).
         val cards = c.a365.cards(entries.map { it.seriesId }).associateBy { it.id }
-        val seen = ConcurrentHashMap(c.prefs.alertsSeen())
+        if (!stillOwner()) return@withLock emptyList()
+        val initialSeen = c.prefs.alertsSeen()
+        val baselineSeen = ConcurrentHashMap(initialSeen)
+        val alertSeen = ConcurrentHashMap<Long, Int>()
         val gate = Semaphore(3)
         val alerts = coroutineScope {
-            entries.filter { demo || shouldCheckSeries(it, cards[it.seriesId], seen[it.seriesId]) }.map { e ->
+            entries.filter { demo || shouldCheckSeries(it, cards[it.seriesId], initialSeen[it.seriesId]) }.map { e ->
                 async {
                     gate.withPermit {
                         runCatchingCancellable {
+                            if (!stillOwner()) return@runCatchingCancellable null
                             val s = c.a365.series(e.seriesId, force = true)
                             val eps = s.playable.filter { it.number > 0 }
                             val newest = eps.maxByOrNull { it.number } ?: return@runCatchingCancellable null
-                            val known = if (demo) newest.number - 1 else seen[e.seriesId]
-                            if (known == null) { seen[e.seriesId] = newest.number; return@runCatchingCancellable null }
+                            val known = if (demo) newest.number - 1 else initialSeen[e.seriesId]
+                            if (known == null) { baselineSeen[e.seriesId] = newest.number; return@runCatchingCancellable null }
                             val freshEps = eps.filter { it.number > known && it.number > e.watched }.sortedBy { it.number }
                             if (freshEps.isEmpty()) {
-                                seen[e.seriesId] = maxOf(known, newest.number)
+                                baselineSeen[e.seriesId] = maxOf(known, newest.number)
                                 return@runCatchingCancellable null
                             }
 
@@ -166,7 +188,7 @@ object EpisodeAlerts {
                                 } ?: return@runCatchingCancellable null
                                 val (epReady, trs) = latestReady
                                 val mine = pick?.let { k -> Picker.best(trs.filter { it.pickKey == k }, 1080) }
-                                seen[e.seriesId] = maxOf(known, epReady.number)
+                                alertSeen[e.seriesId] = maxOf(known, epReady.number)
                                 val shown = mine ?: Picker.choose(trs, pick, preferred, favourites, 1080)
                                 val waiting = if (pick != null && mine == null) studios[pick] ?: pick.substringAfter('|').replaceFirstChar { it.uppercase() } else null
                                 val nums = freshEps.filter { it.number <= epReady.number }.map { it.number }.distinct().sorted()
@@ -186,7 +208,7 @@ object EpisodeAlerts {
                                 // Not out the way the viewer watches yet: ask again next time, without moving the mark.
                                 if (readyPairs.isEmpty()) return@runCatchingCancellable null
                                 val readyMax = readyPairs.maxOf { it.first.number }
-                                seen[e.seriesId] = maxOf(known, readyMax)
+                                alertSeen[e.seriesId] = maxOf(known, readyMax)
                                 val nums = readyPairs.map { it.first.number }.distinct().sorted()
                                 val shown = readyPairs.maxBy { it.first.number }.second
                                 EpisodeAlert(s, nums, shown, null)
@@ -196,12 +218,16 @@ object EpisodeAlerts {
                 }
             }.awaitAll().filterNotNull()
         }
-        // Titles that left the followed lists stop being remembered; demo checks stay strictly read-only (NT-02).
-        if (!demo) {
+        if (!stillOwner()) return@withLock emptyList()
+        val posted = if (post != null && alerts.isNotEmpty()) post(alerts, ownerId, ownerGen) else true
+        // Titles that left the followed lists stop being remembered; alert marks only advance after posting succeeds (A1/A3).
+        if (!demo && stillOwner()) {
             val followed = entries.map { it.seriesId }.toSet()
-            c.prefs.saveAlertsSeen(seen.filterKeys { it in followed }, System.currentTimeMillis())
+            val merged = HashMap(baselineSeen)
+            if (posted) merged.putAll(alertSeen)
+            c.prefs.saveAlertsSeen(merged.filterKeys { it in followed }, System.currentTimeMillis())
         }
-        app.neifur.core.DebugLog.i("Alerts", "Checked ${entries.size} titles -> ${alerts.size} alerts (demo=$demo)")
+        app.neifur.core.DebugLog.i("Alerts", "Checked ${entries.size} titles -> ${alerts.size} alerts (demo=$demo, posted=$posted)")
         alerts
     }
 
@@ -222,11 +248,21 @@ object EpisodeAlerts {
         }
     }
 
-    suspend fun show(ctx: Context, alerts: List<EpisodeAlert>) {
-        if (alerts.isEmpty() || !permitted(ctx)) return
+    suspend fun show(
+        ctx: Context,
+        alerts: List<EpisodeAlert>,
+        expectedOwnerId: Long? = null,
+        expectedOwnerGen: Long? = null,
+    ): Boolean {
+        if (alerts.isEmpty() || !permitted(ctx)) return false
+        val c = ctx.container
+        fun ownerOk() = expectedOwnerId == null || (c.account.profile?.id == expectedOwnerId && c.account.generation == expectedOwnerGen)
+        if (!ownerOk()) return false
         ensureChannel(ctx)
         val nm = NotificationManagerCompat.from(ctx)
+        var anyPosted = false
         alerts.forEach { a ->
+            if (!ownerOk()) return anyPosted
             val id = a.series.id
             val text = detail(a)
             val n = NotificationCompat.Builder(ctx, CHANNEL)
@@ -241,27 +277,31 @@ object EpisodeAlerts {
                 .setGroup(GROUP)
                 .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
                 .build()
-            post(ctx, nm, notifId(id), n)
+            if (ownerOk() && post(ctx, nm, notifId(id), n)) anyPosted = true
         }
         // Several titles at once fold into one group under a summary.
-        val active = (ctx.getSystemService(NotificationManager::class.java).activeNotifications
-            .count { it.notification.group == GROUP && it.id != SUMMARY_ID })
-        if (active >= 2) {
-            val summary = NotificationCompat.Builder(ctx, CHANNEL)
-                .setSmallIcon(R.drawable.ic_stat_new_episode)
-                .setColor(0xFF5CF2B0.toInt())
-                .setContentTitle("Новые серии")
-                .setStyle(NotificationCompat.InboxStyle().also { s -> alerts.forEach { s.addLine("${it.series.title} — ${headline(it.numbers).lowercase()}") } })
-                .setGroup(GROUP).setGroupSummary(true).setAutoCancel(true)
-                .build()
-            post(ctx, nm, SUMMARY_ID, summary)
+        if (anyPosted && ownerOk()) {
+            val active = (ctx.getSystemService(NotificationManager::class.java).activeNotifications
+                .count { it.notification.group == GROUP && it.id != SUMMARY_ID })
+            if (active >= 2) {
+                val summary = NotificationCompat.Builder(ctx, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_new_episode)
+                    .setColor(0xFF5CF2B0.toInt())
+                    .setContentTitle("Новые серии")
+                    .setStyle(NotificationCompat.InboxStyle().also { s -> alerts.forEach { s.addLine("${it.series.title} — ${headline(it.numbers).lowercase()}") } })
+                    .setGroup(GROUP).setGroupSummary(true).setAutoCancel(true)
+                    .build()
+                post(ctx, nm, SUMMARY_ID, summary)
+            }
         }
+        return anyPosted
     }
 
     /** Posts only while Android allows it (the viewer can revoke the permission at any time). */
     @android.annotation.SuppressLint("MissingPermission") // checked right here, through permitted()
-    private fun post(ctx: Context, nm: NotificationManagerCompat, id: Int, n: android.app.Notification) {
-        if (permitted(ctx)) runCatching { nm.notify(id, n) }
+    private fun post(ctx: Context, nm: NotificationManagerCompat, id: Int, n: android.app.Notification): Boolean {
+        if (!permitted(ctx)) return false
+        return runCatching { nm.notify(id, n) }.isSuccess
     }
 
     private fun openTitle(ctx: Context, seriesId: Long): PendingIntent {
@@ -289,7 +329,7 @@ class NewEpisodesWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val c = applicationContext.container
         val demo = inputData.getBoolean("demo", false)
         if (!c.prefs.alerts.first() && !demo) return Result.success()
-        return runCatchingCancellable { EpisodeAlerts.show(applicationContext, EpisodeAlerts.check(c, demo)) }
+        return runCatchingCancellable { EpisodeAlerts.checkAndShow(applicationContext, c, demo) }
             .fold({ Result.success() }, { if (runAttemptCount < 2) Result.retry() else Result.success() })
     }
 }

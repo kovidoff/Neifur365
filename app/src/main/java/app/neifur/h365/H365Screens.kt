@@ -89,7 +89,14 @@ fun H365RootScreen(onExit: () -> Unit) {
     DisposableEffect(lifecycle, autoLock) {
         val obs = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> vault.launchingPlayer = false
+                Lifecycle.Event.ON_RESUME -> {
+                    vault.launchingPlayer = false
+                    if (vault.autoLockedFromPlayer) {
+                        vault.autoLockedFromPlayer = false
+                        vault.clearImageMemoryCache()
+                        onExit()
+                    }
+                }
                 Lifecycle.Event.ON_STOP -> {
                     if (autoLock && !vault.launchingPlayer) {
                         vault.clearImageMemoryCache()

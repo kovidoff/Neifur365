@@ -78,7 +78,13 @@ jobs:
           APK_NAME="Neifur365-${VERSION}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
 
-          CERT_INFO=$(keytool -printcert -jarfile "$APK_NAME")
+          APKSIGNER=$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in Android SDK build-tools!"
+            exit 1
+          fi
+          CERT_INFO=$("$APKSIGNER" verify --print-certs "$APK_NAME")
+          echo "$CERT_INFO"
           if echo "$CERT_INFO" | grep -qi "Android Debug"; then
             echo "::error::APK was signed with the Android Debug key instead of the release keystore!"
             exit 1
@@ -115,6 +121,7 @@ jobs:
             --arg body "$NOTES" \
             '{tag_name: $tag, target_commitish: $commit, name: $name, body: $body, draft: true, prerelease: false}')
 
+          OLD_ASSET_ID=""
           if [ -n "$EXISTING_ID" ]; then
             REL_JSON=$(curl -fsSL -X PATCH \
               -H "Authorization: Bearer ${GH_TOKEN}" \
@@ -124,13 +131,6 @@ jobs:
               -d "$PAYLOAD")
 
             OLD_ASSET_ID=$(echo "$REL_JSON" | jq -r --arg apk "$APK_NAME" '.assets[]? | select(.name == $apk) | .id' | head -n1)
-            if [ -n "$OLD_ASSET_ID" ]; then
-              curl -fsSL -X DELETE \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                -H "Accept: application/vnd.github+json" \
-                -H "X-GitHub-Api-Version: 2022-11-28" \
-                "${API}/releases/assets/${OLD_ASSET_ID}"
-            fi
           else
             REL_JSON=$(curl -fsSL -X POST \
               -H "Authorization: Bearer ${GH_TOKEN}" \
@@ -142,13 +142,34 @@ jobs:
 
           UPLOAD_URL=$(echo "$REL_JSON" | jq -r '.upload_url' | sed 's/{?name,label}$//')
           HTML_URL=$(echo "$REL_JSON" | jq -r '.html_url')
+          TEMP_NAME="Neifur365-${VERSION}-${GITHUB_SHA:0:7}.apk"
 
-          curl -fsSL -X POST \
+          # Upload new asset first so a failed upload never leaves an empty draft release (R3).
+          UPLOAD_NAME="$APK_NAME"
+          if [ -n "$OLD_ASSET_ID" ]; then
+            UPLOAD_NAME="$TEMP_NAME"
+          fi
+          NEW_ASSET_JSON=$(curl -fsSL -X POST \
             -H "Authorization: Bearer ${GH_TOKEN}" \
             -H "Accept: application/vnd.github+json" \
             -H "Content-Type: application/vnd.android.package-archive" \
             --data-binary "@${APK_NAME}" \
-            "${UPLOAD_URL}?name=${APK_NAME}" > /dev/null
+            "${UPLOAD_URL}?name=${UPLOAD_NAME}")
+          NEW_ASSET_ID=$(echo "$NEW_ASSET_JSON" | jq -r '.id')
+
+          if [ -n "$OLD_ASSET_ID" ]; then
+            curl -fsSL -X DELETE \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${API}/releases/assets/${OLD_ASSET_ID}"
+            curl -fsSL -X PATCH \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${API}/releases/assets/${NEW_ASSET_ID}" \
+              -d "$(jq -n --arg name "$APK_NAME" '{name: $name}')" > /dev/null
+          fi
 
           {
             echo "### Draft Release Ready"

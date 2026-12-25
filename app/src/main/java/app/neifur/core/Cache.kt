@@ -35,6 +35,7 @@ class CoalescedCache<K : Any, V>(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, Entry<V>>?): Boolean = size > maxSize
     }
     private val locks = ConcurrentHashMap<K, Mutex>()
+    private val clearGen = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun peekEntry(key: K): Hit<V>? {
         val now = clock()
@@ -62,6 +63,7 @@ class CoalescedCache<K : Any, V>(
     }
 
     fun clear() {
+        clearGen.incrementAndGet()
         synchronized(map) { map.clear() }
     }
 
@@ -73,8 +75,11 @@ class CoalescedCache<K : Any, V>(
         val lock = locks.getOrPut(key) { Mutex() }
         return lock.withLock {
             if (!force) peekEntry(key)?.let { return@withLock it.value }
+            val gen = clearGen.get()
             val value = fetch()
-            put(key, value)
+            if (clearGen.get() == gen) {
+                put(key, value)
+            }
             value
         }
     }

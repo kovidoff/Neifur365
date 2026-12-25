@@ -342,7 +342,7 @@ class CatalogVm(private val c: Container) : ViewModel() {
         job = viewModelScope.launch {
             if (debounce > 0) delay(debounce)
             runCatching { fetch(0) }
-                .onSuccess { error = null; items = it; nextOffset = it.size; end = it.size < PAGE }
+                .onSuccess { error = null; val deduped = it.distinctBy { s -> s.id }; items = deduped; nextOffset = it.size; end = it.size < PAGE }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     if (!isPull) {
@@ -366,9 +366,10 @@ class CatalogVm(private val c: Container) : ViewModel() {
             runCatching { fetch(nextOffset) }
                 .onSuccess { more ->
                     val known = items.mapTo(HashSet()) { it.id }
-                    items = items + more.filter { it.id !in known }
+                    val fresh = more.distinctBy { it.id }.filter { it.id !in known }
+                    items = items + fresh
                     nextOffset += more.size
-                    end = more.size < PAGE
+                    end = more.size < PAGE || fresh.isEmpty()
                 }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
@@ -499,11 +500,11 @@ fun CatalogScreen(
 
     LaunchedEffect(focusSearch) {
         if (focusSearch) {
-            onFocusSearchConsumed()
             withFrameNanos { }
             delay(160)
             runCatching { searchFocusRequester.requestFocus() }
             keyboard?.show()
+            onFocusSearchConsumed()
         }
     }
 

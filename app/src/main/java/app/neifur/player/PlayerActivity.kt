@@ -77,6 +77,7 @@ class PlayerActivity : ComponentActivity() {
     private var error by mutableStateOf<String?>(null)
     private var inPip by mutableStateOf(false)
     private var backgrounded by mutableStateOf(false)
+    private var pendingResumeReload = false
     private var loadJob: Job? = null
     private var recoverJob: Job? = null
     private var pipUpdateJob: Job? = null
@@ -174,7 +175,6 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         sessionState = s
-        if (s.isPrivate) container.h365.launchingPlayer = false
         lifecycleScope.launch {
             container.account.state.collect { state ->
                 if (state == AccountState.Unknown) return@collect
@@ -353,33 +353,36 @@ class PlayerActivity : ComponentActivity() {
                 if (animeId == null || eps == null) { watchedIds = emptySet(); return@collectLatest }
                 val seriesId = animeId.toLongOrNull()
                 val numberCounts = eps.groupingBy { it.number }.eachCount()
+                fun buildWatchedSet(h: List<WatchEntry>, watchedOnSite: Int): Set<Long> {
+                    val own = h.filter { it.animeId == animeId }
+                    val byEpId = HashMap<Long, WatchEntry>(own.size)
+                    val byEpNum = HashMap<Int, WatchEntry>(own.size)
+                    for (entry in own) {
+                        if (entry.episodeId != null && entry.episodeId !in byEpId) {
+                            byEpId[entry.episodeId] = entry
+                        }
+                        if (entry.episode > 0 && entry.episode !in byEpNum) {
+                            byEpNum[entry.episode] = entry
+                        }
+                    }
+                    val done = HashSet<Long>()
+                    for (e in eps) {
+                        val ambiguous = (numberCounts[e.number] ?: 0) > 1
+                        val local = byEpId[e.id] ?: if (!ambiguous) byEpNum[e.number] else null
+                        val isWhole = e.episodeInt != null && e.episodeInt > 0.0 && e.episodeInt % 1.0 == 0.0
+                        if (local?.finished == true || (watchedOnSite > 0 && isWhole && !ambiguous && e.number in 1..watchedOnSite)) {
+                            done += e.id
+                        }
+                    }
+                    return done
+                }
                 if (isPriv) {
                     combine(container.h365.history, container.h365.lists) { h, lists ->
-                        val watchedOnSite = if (seriesId != null) lists[seriesId]?.watched ?: 0 else 0
-                        val done = HashSet<Long>()
-                        for (e in eps) {
-                            val ambiguous = (numberCounts[e.number] ?: 0) > 1
-                            val local = h.findForEpisode(animeId, e.id, e.number, ambiguous)
-                            val isWhole = e.episodeInt != null && e.episodeInt > 0.0 && e.episodeInt % 1.0 == 0.0
-                            if (local?.finished == true || (watchedOnSite > 0 && isWhole && !ambiguous && e.number in 1..watchedOnSite)) {
-                                done += e.id
-                            }
-                        }
-                        done
+                        buildWatchedSet(h, if (seriesId != null) lists[seriesId]?.watched ?: 0 else 0)
                     }.collect { watchedIds = it }
                 } else {
                     combine(container.prefs.history, container.lists.state) { h, lists ->
-                        val watchedOnSite = if (seriesId != null) lists.titles[seriesId]?.entry?.watched ?: 0 else 0
-                        val done = HashSet<Long>()
-                        for (e in eps) {
-                            val ambiguous = (numberCounts[e.number] ?: 0) > 1
-                            val local = h.findForEpisode(animeId, e.id, e.number, ambiguous)
-                            val isWhole = e.episodeInt != null && e.episodeInt > 0.0 && e.episodeInt % 1.0 == 0.0
-                            if (local?.finished == true || (watchedOnSite > 0 && isWhole && !ambiguous && e.number in 1..watchedOnSite)) {
-                                done += e.id
-                            }
-                        }
-                        done
+                        buildWatchedSet(h, if (seriesId != null) lists.titles[seriesId]?.entry?.watched ?: 0 else 0)
                     }.collect { watchedIds = it }
                 }
             }
@@ -432,7 +435,10 @@ class PlayerActivity : ComponentActivity() {
         val next = container.session ?: return
         val cur = sessionState
         val sameEpId = cur?.episodes?.getOrNull(index)?.id == next.episodes.getOrNull(next.index)?.id
-        if (cur != null && cur.matches(next.ownerId, next.ownerGen) && cur.anime.id == next.anime.id && index == next.index && sameEpId && pick == next.pick && cur.episodes.size == next.episodes.size) return
+        if (cur != null && cur.isPrivate == next.isPrivate && cur.matches(next.ownerId, next.ownerGen) &&
+            cur.anime.id == next.anime.id && index == next.index && sameEpId && pick == next.pick &&
+            cur.episodes.map { it.id } == next.episodes.map { it.id }
+        ) return
         if (::player.isInitialized && player.loaded) saveProgress()
         // Stop old playback and clear active ownership BEFORE swapping sessionState so PL-01 cross-writes never happen.
         if (::player.isInitialized) player.stop()
@@ -471,6 +477,22 @@ class PlayerActivity : ComponentActivity() {
      * [keep] reuses the current translation (quality change, reconnect) instead of picking again.
      */
     private var streamPaused = false
+
+    private suspend fun fetchSubtitlesWithFallback(embed: app.neifur.data.a365.Embed, trId: Long, priv: Boolean): String? {
+        val candidates = buildList {
+            embed.subtitlesUrl?.takeIf { it.isNotBlank() }?.let { add(it to "ass") }
+            embed.subtitlesVttUrl?.takeIf { it.isNotBlank() }?.let { add(it to "vtt") }
+        }
+        for ((url, ext) in candidates) {
+            val path = app.neifur.core.runCatchingCancellable {
+                val text = if (priv) container.h365.api.subtitles(url) else container.a365.subtitles(url)
+                if (text.isBlank()) return@runCatchingCancellable null
+                writeSubAtomically(trId, ext, text)
+            }.getOrNull()
+            if (path != null) return path
+        }
+        return null
+    }
 
     private fun writeSubAtomically(trId: Long, ext: String, text: String): String {
         val dirName = if (sessionState?.isPrivate == true) "h365_subs" else "subs"
@@ -594,14 +616,7 @@ class PlayerActivity : ComponentActivity() {
                     val embed = if (priv) c.h365.api.embed(tr.id) else c.a365.embed(tr.id)
                     streams = embed.stream.filter { it.urls.isNotEmpty() }.sortedByDescending { it.height }
                     if (streams.isEmpty()) throw ApiError("Видео для этого перевода не найдено")
-                    val subCandidate = embed.subtitlesUrl?.takeIf { it.isNotBlank() }?.let { it to "ass" }
-                        ?: embed.subtitlesVttUrl?.takeIf { it.isNotBlank() }?.let { it to "vtt" }
-                    subs = subCandidate?.let { (url, ext) ->
-                        runCatching {
-                            val text = if (priv) c.h365.api.subtitles(url) else c.a365.subtitles(url)
-                            writeSubAtomically(tr.id, ext, text)
-                        }.getOrNull()
-                    }
+                    subs = fetchSubtitlesWithFallback(embed, tr.id, priv)
                 }
                 val want = height ?: quality
                 val s = streams.firstOrNull { it.height <= want } ?: streams.last()
@@ -677,7 +692,8 @@ class PlayerActivity : ComponentActivity() {
             if (!container.h365.api.hasSession()) return
             marked += tr.id
             container.scope.launch {
-                container.h365.markWatched(tr.id)
+                val ok = container.h365.markWatched(tr.id)
+                if (!ok) marked.remove(tr.id)
             }
             return
         }
@@ -714,6 +730,7 @@ class PlayerActivity : ComponentActivity() {
 
     /** Quietly resolves the next episode's embed & subtitles once the viewer passes 88% so auto-advance is instant. */
     private fun maybePrefetchNext() {
+        if (!autoNextEnabled || sleep == SleepTimer.EndOfEpisode || sleepStoppedEpisode) return
         if (!player.loaded || player.duration <= 60.0 || player.position / player.duration < 0.88) return
         if (playingIndex < 0 || !container.online.value) return
         val nextEp = session.episodes.getOrNull(playingIndex + 1) ?: return
@@ -738,14 +755,7 @@ class PlayerActivity : ComponentActivity() {
                 val embed = if (priv) c.h365.api.embed(chosen.id) else c.a365.embed(chosen.id)
                 val streams = embed.stream.filter { it.urls.isNotEmpty() }.sortedByDescending { it.height }
                 if (streams.isEmpty()) return@runCatching
-                val subCandidate = embed.subtitlesUrl?.takeIf { it.isNotBlank() }?.let { it to "ass" }
-                    ?: embed.subtitlesVttUrl?.takeIf { it.isNotBlank() }?.let { it to "vtt" }
-                val subPath = subCandidate?.let { (url, ext) ->
-                    runCatching {
-                        val text = if (priv) c.h365.api.subtitles(url) else c.a365.subtitles(url)
-                        writeSubAtomically(chosen.id, ext, text)
-                    }.getOrNull()
-                }
+                val subPath = fetchSubtitlesWithFallback(embed, chosen.id, priv)
                 if (pick == targetPick) {
                     prefetched = PrefetchedEpisode(
                         episodeId = nextEp.id,
@@ -816,7 +826,7 @@ class PlayerActivity : ComponentActivity() {
                     val (old, new) = fix
                     notice = (old?.let { "Канал «${it.label}» не работает, " } ?: "") + "включили «${new.label}»"
                     freshEmbedRetried = true
-                    loadEpisode(index, resumeAt = streamStart, height = stream.height.takeIf { it > 0 }, keep = true, fromRecover = true)
+                    loadEpisode(index, resumeAt = streamStart, height = stream.height.takeIf { it > 0 }, keep = true, preservePaused = player.paused || streamPaused, fromRecover = true)
                     return@launch
                 }
                 notice = null
@@ -825,7 +835,7 @@ class PlayerActivity : ComponentActivity() {
                 freshEmbedRetried = true
                 delay(400)
                 if (sessionState?.episodes?.getOrNull(index)?.id != targetEpId) return@launch
-                loadEpisode(index, resumeAt = streamStart, height = stream.height.takeIf { it > 0 }, keep = true, fromRecover = true)
+                loadEpisode(index, resumeAt = streamStart, height = stream.height.takeIf { it > 0 }, keep = true, preservePaused = player.paused || streamPaused, fromRecover = true)
                 return@launch
             }
             reconnecting = false
@@ -852,7 +862,7 @@ class PlayerActivity : ComponentActivity() {
             if (fix != null) {
                 val (old, new) = fix
                 notice = (old?.let { "Канал «${it.label}» не работает, " } ?: "") + "включили «${new.label}»"
-                loadEpisode(index, resumeAt = start, height = stream.height.takeIf { it > 0 }, keep = true, fromRecover = true)
+                loadEpisode(index, resumeAt = start, height = stream.height.takeIf { it > 0 }, keep = true, preservePaused = player.paused || streamPaused, fromRecover = true)
             } else notice = null
         }
     }
@@ -865,9 +875,10 @@ class PlayerActivity : ComponentActivity() {
         reconnecting = true
         val at = player.position
         recoverJob?.cancel()
+        val keepPaused = player.paused || streamPaused
         recoverJob = lifecycleScope.launch {
             delay(600L * reconnects)
-            loadEpisode(index, resumeAt = at, height = stream.height.takeIf { it > 0 && !stream.offline }, keep = true, fromRecover = true)
+            loadEpisode(index, resumeAt = at, height = stream.height.takeIf { it > 0 && !stream.offline }, keep = true, preservePaused = keepPaused, fromRecover = true)
         }
     }
 
@@ -1062,9 +1073,19 @@ class PlayerActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         backgrounded = false
-        if (sessionState?.isPrivate == true) container.h365.launchingPlayer = false
         if (!inPip) hideSystemBars()
         if (::media.isInitialized) { media.activate(); syncMedia() }
+        if (pendingResumeReload && sessionState != null) {
+            pendingResumeReload = false
+            loadEpisode(
+                index,
+                resumeAt = streamStart.takeIf { it > 0.0 },
+                height = stream.height.takeIf { it > 0 && !stream.offline },
+                keep = true,
+                preservePaused = streamPaused,
+                fromRecover = true,
+            )
+        }
     }
 
     override fun onPause() {
@@ -1081,7 +1102,17 @@ class PlayerActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         backgrounded = true
+        if (!inPip && !isFinishing && sessionState?.isPrivate == true && container.h365.autoLockOnBackground.value) {
+            container.h365.autoLockedFromPlayer = true
+            container.h365.clearImageMemoryCache()
+            if (container.session?.isPrivate == true) container.session = null
+            finish()
+            return
+        }
         if (!inPip) {
+            if (!isFinishing && (openFallbackJob?.isActive == true || recoverJob?.isActive == true || (reconnecting && !player.loaded))) {
+                pendingResumeReload = true
+            }
             openJob?.cancel()
             openFallbackJob?.cancel()
         }

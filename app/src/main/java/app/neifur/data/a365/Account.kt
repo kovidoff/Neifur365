@@ -60,10 +60,12 @@ class Account(
         // A request found the session gone: confirm once (a single page can lie) and show the app as signed out.
         api.onSessionLost = {
             if (state.value is AccountState.SignedIn && checking.compareAndSet(false, true)) {
+                val startGen = gen.get()
+                val startId = profile?.id
                 scope.launch {
                     try {
                         val p = runCatching { api.profile() }
-                        if (p.isSuccess && p.getOrNull() == null) {
+                        if (p.isSuccess && p.getOrNull() == null && gen.get() == startGen && profile?.id == startId) {
                             api.logout()
                             gen.incrementAndGet()
                             _expired.value = true; unconfirmed = false; _state.value = AccountState.SignedOut

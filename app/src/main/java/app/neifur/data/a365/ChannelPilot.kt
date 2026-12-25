@@ -125,7 +125,9 @@ class ChannelPilot(
             if (!prefs.channelAuto.first()) return@withLock null
             val best = _state.value.fastest ?: return@withLock null
             if (best.id == setup.current) return@withLock null
-            switchTo(best, byApp = true, why = current?.let { "«${it.label}» не работает в вашей сети" })
+            if (!switchTo(best, byApp = true, why = current?.let { "«${it.label}» не работает в вашей сети" })) {
+                return@withLock null
+            }
             prefs.setChannelCheckedAt(System.currentTimeMillis())
             return@withLock current to best
         }
@@ -135,11 +137,12 @@ class ChannelPilot(
         val best = st.fastest
         val bestSpeed = best?.let { st.speeds[it.id] }
         val target = pickBetterChannel(setup.current, curSpeed, best, bestSpeed, preferSwitch = true) ?: return@withLock null
-        switchTo(
-            target,
-            byApp = true,
-            why = if (curSpeed?.works != true) current?.let { "«${it.label}» не работает в вашей сети" } else null,
-        )
+        if (!switchTo(
+                target,
+                byApp = true,
+                why = if (curSpeed?.works != true) current?.let { "«${it.label}» не работает в вашей сети" } else null,
+            )
+        ) return@withLock null
         prefs.setChannelCheckedAt(System.currentTimeMillis())
         current to target
     }
@@ -182,18 +185,28 @@ class ChannelPilot(
         if (on) testAll()
     }
 
-    private suspend fun switchTo(ch: VideoChannel, byApp: Boolean, why: String?) {
+    private suspend fun switchTo(ch: VideoChannel, byApp: Boolean, why: String?): Boolean {
         _state.update { it.copy(switching = ch.id) }
-        app.neifur.core.runCatchingCancellable { api.setChannel(ch.id) }
-            .onSuccess {
-                _state.update { s ->
-                    s.copy(
-                        setup = s.setup?.copy(current = ch.id), switching = null, pickedByApp = byApp,
-                        note = listOfNotNull(why, if (byApp) "Включён самый быстрый — «${ch.label}»" else "Видео идёт через «${ch.label}»").joinToString(". "),
-                    )
-                }
-            }
-            .onFailure { e -> _state.update { it.copy(switching = null, note = e.userMessage()) } }
+        return try {
+            app.neifur.core.runCatchingCancellable { api.setChannel(ch.id) }
+                .fold(
+                    onSuccess = {
+                        _state.update { s ->
+                            s.copy(
+                                setup = s.setup?.copy(current = ch.id), switching = null, pickedByApp = byApp,
+                                note = listOfNotNull(why, if (byApp) "Включён самый быстрый — «${ch.label}»" else "Видео идёт через «${ch.label}»").joinToString(". "),
+                            )
+                        }
+                        true
+                    },
+                    onFailure = { e ->
+                        _state.update { it.copy(switching = null, note = e.userMessage()) }
+                        false
+                    },
+                )
+        } finally {
+            _state.update { if (it.switching == ch.id) it.copy(switching = null) else it }
+        }
     }
 
     private suspend fun sample(ch: VideoChannel, quick: Boolean): ChannelSpeed {

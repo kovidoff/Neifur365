@@ -105,6 +105,9 @@ private fun extractPostText(el: Element?): String {
         .trim()
 }
 
+internal fun isRecognizedTelegramChannelHtml(html: String): Boolean =
+    html.contains("tgme_widget_message") || html.contains("tgme_channel_info")
+
 internal fun parseTelegramChannelUpdates(html: String): UpdateInfo? {
     if (html.isBlank()) return null
     val doc: Document = Jsoup.parse(html, "https://t.me/")
@@ -232,60 +235,75 @@ class AppUpdater(
     }
 
     suspend fun checkNow(manual: Boolean = false) = checkMutex.withLock {
+        val prevState = _state.value
         if (manual) _state.value = UpdateCheckState.Checking
-        val fetched: Result<UpdateInfo?> = withContext(Dispatchers.IO) {
-            val tgResult = runCatchingCancellable {
-                val req = Request.Builder()
-                    .url(TELEGRAM_WEB_PREVIEW_URL)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Mobile Safari/537.36")
-                    .header("Cache-Control", "no-cache")
-                    .build()
-                checkHttp.newCall(req).await().use { r ->
-                    if (!r.isSuccessful) error("HTTP ${r.code}")
-                    parseTelegramChannelUpdates(r.body?.string().orEmpty())
-                }
-            }
-            val tgInfo = tgResult.getOrNull()
-            if (tgInfo != null) {
-                Result.success(tgInfo)
-            } else {
-                val ghResult = runCatchingCancellable {
+        val fetched: Result<UpdateInfo?> = try {
+            withContext(Dispatchers.IO) {
+                var tgRecognized = false
+                val tgResult = runCatchingCancellable {
                     val req = Request.Builder()
-                        .url(GITHUB_LATEST_API_URL)
-                        .header("Accept", "application/vnd.github+json")
-                        .header("User-Agent", "Neifur365/${BuildConfig.VERSION_NAME}")
+                        .url(TELEGRAM_WEB_PREVIEW_URL)
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Mobile Safari/537.36")
                         .header("Cache-Control", "no-cache")
                         .build()
                     checkHttp.newCall(req).await().use { r ->
                         if (!r.isSuccessful) error("HTTP ${r.code}")
-                        parseGitHubReleaseUpdate(r.body?.string().orEmpty())
+                        val body = r.body?.string().orEmpty()
+                        tgRecognized = isRecognizedTelegramChannelHtml(body)
+                        parseTelegramChannelUpdates(body)
                     }
                 }
-                when {
-                    ghResult.isSuccess -> ghResult
-                    tgResult.isSuccess -> Result.success(null)
-                    else -> ghResult
+                val tgInfo = tgResult.getOrNull()
+                if (tgInfo != null) {
+                    Result.success(tgInfo)
+                } else {
+                    val ghResult = runCatchingCancellable {
+                        val req = Request.Builder()
+                            .url(GITHUB_LATEST_API_URL)
+                            .header("Accept", "application/vnd.github+json")
+                            .header("User-Agent", "Neifur365/${BuildConfig.VERSION_NAME}")
+                            .header("Cache-Control", "no-cache")
+                            .build()
+                        checkHttp.newCall(req).await().use { r ->
+                            if (!r.isSuccessful) error("HTTP ${r.code}")
+                            parseGitHubReleaseUpdate(r.body?.string().orEmpty())
+                        }
+                    }
+                    when {
+                        ghResult.isSuccess -> ghResult
+                        tgResult.isSuccess && tgRecognized -> Result.success(null)
+                        else -> if (ghResult.isFailure) ghResult else Result.failure(IllegalStateException("Не удалось распознать страницу обновлений"))
+                    }
                 }
             }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            if (_state.value is UpdateCheckState.Checking) _state.value = prevState
+            throw c
         }
 
-        fetched.fold(
-            onSuccess = { info ->
-                val now = System.currentTimeMillis()
-                prefs.setLastUpdateCheckAt(now)
-                if (info != null && isNewerVersion(info.version, BuildConfig.VERSION_NAME)) {
-                    prefs.setCachedUpdate(info)
-                    _state.value = UpdateCheckState.Available(info, now)
-                } else {
-                    prefs.setCachedUpdate(null)
-                    _state.value = UpdateCheckState.UpToDate(now)
-                }
-            },
-            onFailure = {
-                if (manual) {
-                    _state.value = UpdateCheckState.Error("Не удалось проверить обновления. Проверьте интернет")
-                }
-            },
-        )
+        try {
+            fetched.fold(
+                onSuccess = { info ->
+                    val now = System.currentTimeMillis()
+                    prefs.setLastUpdateCheckAt(now)
+                    if (info != null && isNewerVersion(info.version, BuildConfig.VERSION_NAME)) {
+                        prefs.setCachedUpdate(info)
+                        _state.value = UpdateCheckState.Available(info, now)
+                    } else {
+                        prefs.setCachedUpdate(null)
+                        _state.value = UpdateCheckState.UpToDate(now)
+                    }
+                },
+                onFailure = {
+                    if (manual) {
+                        _state.value = UpdateCheckState.Error("Не удалось проверить обновления. Проверьте интернет")
+                    } else if (_state.value is UpdateCheckState.Checking) {
+                        _state.value = prevState
+                    }
+                },
+            )
+        } finally {
+            if (_state.value is UpdateCheckState.Checking) _state.value = prevState
+        }
     }
 }

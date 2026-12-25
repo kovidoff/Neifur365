@@ -159,6 +159,7 @@ import app.neifur.ui.screens.quickWatchedFor
 import app.neifur.ui.screens.statusColor
 import app.neifur.ui.screens.statusIcon
 import app.neifur.ui.shimmer
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -225,25 +226,41 @@ internal fun H365HomeTab(
         if (pull && feed != null) refreshing = true else if (feed == null) loading = true
         error = null
         refreshError = null
+        val prev = feed
         scope.launch {
             runCatchingCancellable {
                 coroutineScope {
                     val year = LocalDate.now().year
-                    val ongoing = async { vault.api.catalog(airing = true, limit = 30) }
-                    val thisYear = async { vault.api.catalog(year = year, limit = 24) }
-                    val popular = async { vault.api.catalog(limit = 24) }
-                    val harem = async { vault.api.catalog(genre = 35, limit = 24) }
-                    val fantasy = async { vault.api.catalog(genre = 10, limit = 24) }
-                    val school = async { vault.api.catalog(genre = 23, limit = 24) }
-                    val rel = async { runCatchingCancellable { vault.api.recentTranslations(limit = 30) }.getOrDefault(emptyList()) }
+                    val ongoingDef = async { runCatchingCancellable { vault.api.catalog(airing = true, limit = 30) } }
+                    val thisYearDef = async { runCatchingCancellable { vault.api.catalog(year = year, limit = 24) } }
+                    val popularDef = async { runCatchingCancellable { vault.api.catalog(limit = 24) } }
+                    val haremDef = async { runCatchingCancellable { vault.api.catalog(genre = 35, limit = 24) } }
+                    val fantasyDef = async { runCatchingCancellable { vault.api.catalog(genre = 10, limit = 24) } }
+                    val schoolDef = async { runCatchingCancellable { vault.api.catalog(genre = 23, limit = 24) } }
+                    val relDef = async { runCatchingCancellable { vault.api.recentTranslations(limit = 30) }.getOrDefault(emptyList()) }
+                    val ongoingRes = ongoingDef.await()
+                    val thisYearRes = thisYearDef.await()
+                    val popularRes = popularDef.await()
+                    val haremRes = haremDef.await()
+                    val fantasyRes = fantasyDef.await()
+                    val schoolRes = schoolDef.await()
+                    val rel = relDef.await()
+                    val anyOk = ongoingRes.isSuccess || thisYearRes.isSuccess || popularRes.isSuccess ||
+                        haremRes.isSuccess || fantasyRes.isSuccess || schoolRes.isSuccess
+                    if (!anyOk) {
+                        throw (ongoingRes.exceptionOrNull()
+                            ?: popularRes.exceptionOrNull()
+                            ?: thisYearRes.exceptionOrNull()
+                            ?: IllegalStateException("Не удалось загрузить H365"))
+                    }
                     H365HomeFeed(
-                        ongoing = ongoing.await(),
-                        thisYear = thisYear.await().filterNot { it.airing },
-                        popular = popular.await(),
-                        harem = harem.await(),
-                        fantasy = fantasy.await(),
-                        school = school.await(),
-                    ) to rel.await()
+                        ongoing = ongoingRes.getOrNull() ?: prev?.ongoing.orEmpty(),
+                        thisYear = thisYearRes.getOrNull()?.filterNot { it.airing } ?: prev?.thisYear.orEmpty(),
+                        popular = popularRes.getOrNull() ?: prev?.popular.orEmpty(),
+                        harem = haremRes.getOrNull() ?: prev?.harem.orEmpty(),
+                        fantasy = fantasyRes.getOrNull() ?: prev?.fantasy.orEmpty(),
+                        school = schoolRes.getOrNull() ?: prev?.school.orEmpty(),
+                    ) to rel
                 }
             }.onSuccess { (f, rel) ->
                 feed = f
@@ -938,8 +955,12 @@ internal fun H365CatalogTab(
     var reloading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var end by remember { mutableStateOf(false) }
+    var serverOffset by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
+    var refreshError by remember { mutableStateOf<String?>(null) }
     var moreError by remember { mutableStateOf<String?>(null) }
+    var catalogJob by remember { mutableStateOf<Job?>(null) }
+    var catalogGen by remember { mutableIntStateOf(0) }
 
     // Random roulette
     var randomOpen by remember { mutableStateOf(false) }
@@ -959,46 +980,80 @@ internal fun H365CatalogTab(
     }
     LaunchedEffect(focusSearch) {
         if (focusSearch) {
-            onFocusSearchConsumed()
             withFrameNanos { }
             delay(160)
             runCatching { searchRequester.requestFocus() }
             keyboard?.show()
+            onFocusSearchConsumed()
         }
     }
 
     fun load(reset: Boolean, pull: Boolean = false) {
-        val offset = if (reset) 0 else items.size
+        if (!reset && (loading || reloading || catalogJob?.isActive == true)) return
+        val reqQuery = search
+        val reqKind = kind
+        val reqAiring = airing
+        val reqYear = year
+        val reqGenres = genreIds
+        val offset = if (reset) 0 else serverOffset
+        val gen = if (reset) {
+            catalogJob?.cancel()
+            catalogGen + 1
+        } else catalogGen
+        if (reset) catalogGen = gen
+
         if (pull && items.isNotEmpty()) refreshing = true
         else if (reset && items.isNotEmpty()) reloading = true
         else loading = true
-        if (reset) { error = null; moreError = null }
-        scope.launch {
+        if (reset) {
+            error = null
+            refreshError = null
+            moreError = null
+            if (!pull) {
+                end = false
+                serverOffset = 0
+            }
+        } else {
+            moreError = null
+        }
+        catalogJob = scope.launch {
             runCatchingCancellable {
                 vault.api.catalog(
-                    query = search,
+                    query = reqQuery,
                     offset = offset,
                     limit = 30,
-                    type = kind,
-                    airing = airing,
-                    year = year,
-                    genreIds = genreIds,
+                    type = reqKind,
+                    airing = reqAiring,
+                    year = reqYear,
+                    genreIds = reqGenres,
                 )
             }.onSuccess { page ->
+                if (gen != catalogGen) return@launch
                 if (reset) {
-                    items = page
+                    val deduped = page.distinctBy { it.id }
+                    items = deduped
+                    serverOffset = page.size
                     end = page.size < 30
                 } else {
-                    val merged = (items + page).distinctBy { it.id }
-                    end = page.size < 30 || merged.size == items.size
-                    items = merged
+                    val known = items.mapTo(HashSet()) { it.id }
+                    val fresh = page.distinctBy { it.id }.filter { it.id !in known }
+                    items = items + fresh
+                    serverOffset += page.size
+                    end = page.size < 30 || fresh.isEmpty()
                 }
             }.onFailure {
-                if (reset && !pull) error = it.userMessage() else moreError = it.userMessage()
+                if (gen != catalogGen) return@launch
+                when {
+                    reset && pull -> refreshError = it.userMessage()
+                    reset -> error = it.userMessage()
+                    else -> moreError = it.userMessage()
+                }
             }
-            loading = false
-            reloading = false
-            refreshing = false
+            if (gen == catalogGen) {
+                loading = false
+                reloading = false
+                refreshing = false
+            }
         }
     }
 
@@ -1161,6 +1216,7 @@ internal fun H365CatalogTab(
         Box(Modifier.weight(1f).imePadding()) {
             app.neifur.ui.NfPullToRefreshBox(
                 isRefreshing = refreshing,
+                refreshError = refreshError,
                 onRefresh = { load(reset = true, pull = true) },
                 indicatorTopPadding = 8.dp,
                 modifier = Modifier.fillMaxSize(),
@@ -1395,7 +1451,12 @@ internal fun H365ReleasesTab(
     var refreshing by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var end by remember { mutableStateOf(false) }
+    var serverOffset by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
+    var refreshError by remember { mutableStateOf<String?>(null) }
+    var moreError by remember { mutableStateOf<String?>(null) }
+    var releasesJob by remember { mutableStateOf<Job?>(null) }
+    var releasesGen by remember { mutableIntStateOf(0) }
 
     val entries = remember(raw, listsState.titles, onlyMine, onlyUncensored) {
         buildH365ReleaseEntries(raw, listsState.titles, onlyMine, onlyUncensored, zone)
@@ -1405,29 +1466,59 @@ internal fun H365ReleasesTab(
     val listState = rememberLazyListState()
 
     fun load(reset: Boolean, pull: Boolean = false) {
-        val offset = if (reset) 0 else raw.size
+        if (!reset && (loading || loadingMore || releasesJob?.isActive == true)) return
+        val reqType = filter.apiType
+        val offset = if (reset) 0 else serverOffset
+        val gen = if (reset) {
+            releasesJob?.cancel()
+            releasesGen + 1
+        } else releasesGen
+        if (reset) releasesGen = gen
+
         if (pull && raw.isNotEmpty()) refreshing = true
         else if (reset) loading = true
         else loadingMore = true
-        if (reset && !pull) error = null
-        scope.launch {
+        if (reset) {
+            refreshError = null
+            moreError = null
+            if (!pull) {
+                error = null
+                end = false
+                serverOffset = 0
+            }
+        } else {
+            moreError = null
+        }
+        releasesJob = scope.launch {
             runCatchingCancellable {
-                vault.api.recentTranslations(type = filter.apiType, limit = H365_RELEASES_PAGE, offset = offset)
+                vault.api.recentTranslations(type = reqType, limit = H365_RELEASES_PAGE, offset = offset)
             }.onSuccess { list ->
+                if (gen != releasesGen) return@launch
                 if (reset) {
-                    raw = list
+                    val deduped = list.distinctBy { it.id }
+                    raw = deduped
+                    serverOffset = list.size
                     end = list.size < H365_RELEASES_PAGE
                 } else {
                     val known = raw.mapTo(HashSet()) { it.id }
-                    raw = raw + list.filter { it.id !in known }
-                    end = list.size < H365_RELEASES_PAGE
+                    val fresh = list.distinctBy { it.id }.filter { it.id !in known }
+                    raw = raw + fresh
+                    serverOffset += list.size
+                    end = list.size < H365_RELEASES_PAGE || fresh.isEmpty()
                 }
             }.onFailure {
-                if (reset && !pull) error = it.userMessage()
+                if (gen != releasesGen) return@launch
+                when {
+                    reset && pull -> refreshError = it.userMessage()
+                    reset -> error = it.userMessage()
+                    else -> moreError = it.userMessage()
+                }
             }
-            loading = false
-            refreshing = false
-            loadingMore = false
+            if (gen == releasesGen) {
+                loading = false
+                refreshing = false
+                loadingMore = false
+            }
         }
     }
 
@@ -1439,8 +1530,8 @@ internal fun H365ReleasesTab(
             info.totalItemsCount > 0 && (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 6
         }
     }
-    LaunchedEffect(nearEnd, end, loading, loadingMore) {
-        if (nearEnd && !end && !loading && !loadingMore && raw.isNotEmpty()) load(reset = false)
+    LaunchedEffect(nearEnd, end, loading, loadingMore, moreError) {
+        if (nearEnd && !end && !loading && !loadingMore && moreError == null && raw.isNotEmpty()) load(reset = false)
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -1472,6 +1563,7 @@ internal fun H365ReleasesTab(
         Box(Modifier.weight(1f)) {
             app.neifur.ui.NfPullToRefreshBox(
                 isRefreshing = refreshing,
+                refreshError = refreshError,
                 onRefresh = { load(reset = true, pull = true) },
                 indicatorTopPadding = 8.dp,
                 modifier = Modifier.fillMaxSize(),
@@ -1508,6 +1600,10 @@ internal fun H365ReleasesTab(
                         if (loadingMore) item(key = "more") {
                             Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(Modifier.size(22.dp), color = H365Rose, strokeWidth = 2.5.dp)
+                            }
+                        } else if (moreError != null) item(key = "more-err") {
+                            Box(Modifier.fillMaxWidth().padding(10.dp), contentAlignment = Alignment.Center) {
+                                H365Chip("Повторить загрузку", true) { load(reset = false) }
                             }
                         }
                     }

@@ -214,7 +214,11 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
         .cookieJar(cookies)
         .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent).build()) }
         .build()
-    private val probeHttp = http.newBuilder().callTimeout(9, TimeUnit.SECONDS).build()
+    // Probe client intentionally omits cookieJar so mirror health checks never leak session cookies (S1).
+    private val probeHttp = base.newBuilder()
+        .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent).build()) }
+        .callTimeout(9, TimeUnit.SECONDS)
+        .build()
 
     // --- mirrors ---------------------------------------------------------------------------------------
     private val resolveLock = Mutex()
@@ -337,6 +341,9 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
                     return block("https://$first")
                 } catch (c: kotlinx.coroutines.CancellationException) {
                     throw c
+                } catch (err: ApiError) {
+                    if (err is ApiHttpError && err.code in 400..499) throw err
+                    if (err !is ApiHttpError) throw err
                 } catch (_: Exception) {
                 }
             }
@@ -359,12 +366,10 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
                         "${req.method} ${req.url.host}${req.url.encodedPath} failed: ${app.neifur.core.describeDebugError(it)}",
                     )
                 }
-                if (dumpDir != null) android.util.Log.w("A365", "${req.method} ${req.url.encodedPath} failed: $it")
             }
             .getOrThrow()
         call.use { r ->
             val body = r.body?.string().orEmpty()
-            if (dumpDir != null) android.util.Log.d("A365", "${req.method} ${req.url.encodedPath} → ${r.code} in ${System.currentTimeMillis() - t0} ms")
             if (isHtmlResponse(body) && isMirrorBlockedBody(body)) {
                 app.neifur.core.DebugLog.w("A365", "Cloudflare challenge on ${req.url.host}")
                 throw MirrorBlockedException("Cloudflare challenge on ${req.url.host}")
@@ -373,17 +378,9 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
                 app.neifur.core.DebugLog.w("A365", "${req.method} ${req.url.host}${req.url.encodedPath} -> HTTP ${r.code} (${System.currentTimeMillis() - t0} ms)")
                 throw HttpError(r.code, body.take(300))
             }
-            // Debug builds keep the last copy of each site page, to check the parsers against real markup.
-            if (dumpDir != null && !req.url.encodedPath.startsWith("/api")) runCatching {
-                val name = (req.url.encodedPath.trim('/').ifEmpty { "index" } + "_" + req.url.query.orEmpty()).replace(Regex("[^\\w.-]"), "_").take(80)
-                java.io.File(dumpDir, "$name.html").writeText(body)
-            }
             body
         }
     }
-
-    private val dumpDir: java.io.File? =
-        if (app.neifur.BuildConfig.DEBUG) java.io.File(context.filesDir, "pages").apply { mkdirs() } else null
 
     private suspend fun <T> api(path: String, ser: KSerializer<T>): T = apiRequest(path, ser)
 
@@ -421,31 +418,33 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
                     }
                     val raw = text(reqBuilder.build(), allow4xx = true)
                     if (isHtmlResponse(raw)) throw MirrorBlockedException("HTML response instead of JSON on $base")
-                    val root = runCatching { AppJson.parseToJsonElement(raw).jsonObject }.getOrNull()
-                        ?: throw ApiError("Anime 365 ответил что-то непонятное")
-                    root["error"]?.jsonObject?.let { err ->
-                        val code = err["code"]?.jsonPrimitive?.intOrNull ?: 0
-                        val msg = runCatching { err["message"]!!.jsonPrimitive.content }.getOrNull().orEmpty()
-                        when {
-                            msg.contains("subscription", true) ||
-                                msg.contains("premium", true) ||
-                                msg.contains("подписк", true) -> throw SubscriptionRequired()
-                            path != "/login" && code == 403 && (requireToken || msg.contains("login", true) || msg.contains("authorization", true)) ->
-                                throw TokenRejectedException(msg)
-                            code == 404 -> throw ApiHttpError(404, "Не найдено на Anime 365")
-                            else -> throw ApiHttpError(code, msg.ifBlank { "Ошибка Anime 365 ($code)" })
+                    withContext(Dispatchers.Default) {
+                        val root = runCatching { AppJson.parseToJsonElement(raw).jsonObject }.getOrNull()
+                            ?: throw ApiError("Anime 365 ответил что-то непонятное")
+                        root["error"]?.jsonObject?.let { err ->
+                            val code = err["code"]?.jsonPrimitive?.intOrNull ?: 0
+                            val msg = runCatching { err["message"]!!.jsonPrimitive.content }.getOrNull().orEmpty()
+                            when {
+                                msg.contains("subscription", true) ||
+                                    msg.contains("premium", true) ||
+                                    msg.contains("подписк", true) -> throw SubscriptionRequired()
+                                path != "/login" && code == 403 && (requireToken || msg.contains("login", true) || msg.contains("authorization", true)) ->
+                                    throw TokenRejectedException(msg)
+                                code == 404 -> throw ApiHttpError(404, "Не найдено на Anime 365")
+                                else -> throw ApiHttpError(code, msg.ifBlank { "Ошибка Anime 365 ($code)" })
+                            }
                         }
+                        AppJson.decodeFromJsonElement(ser, root["data"] ?: throw ApiError("Пустой ответ Anime 365"))
                     }
-                    AppJson.decodeFromJsonElement(ser, root["data"] ?: throw ApiError("Пустой ответ Anime 365"))
                 }
             } catch (e: TokenRejectedException) {
                 if ((requireToken || optionalToken) && !retriedToken && cookies.header().isNotEmpty()) {
                     retriedToken = true
-                    saveToken(null)
+                    if (accessToken == token) saveToken(null)
                     continue
                 }
                 val hadSession = hasSession()
-                if (requireToken || optionalToken) saveToken(null)
+                if ((requireToken || optionalToken) && accessToken == token) saveToken(null)
                 throw sessionLost(hadSession)
             }
         }
@@ -566,15 +565,20 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
     suspend fun translationsBySeries(seriesId: Long, force: Boolean = false): List<Translation> =
         translationsCache.getOrFetch(seriesId, force) {
             val out = ArrayList<Translation>()
+            val seen = HashSet<Long>()
             var afterId = 0L
-            while (true) {
+            var pages = 0
+            while (pages < 25) {
+                pages++
                 val afterParam = if (afterId > 0L) "&afterId=$afterId" else ""
                 val page = api(
                     "/translations?seriesId=$seriesId&isActive=1&limit=1000&fields=$translationFields$afterParam",
                     translationList,
                 )
-                out += page
-                val lastId = page.maxOfOrNull { it.id } ?: break
+                val fresh = page.filter { it.id > afterId && seen.add(it.id) }
+                if (fresh.isEmpty()) break
+                out += fresh
+                val lastId = fresh.maxOf { it.id }
                 if (page.size < 1000 || lastId <= afterId) break
                 afterId = lastId
             }
@@ -608,10 +612,15 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
                 translationGate.withPermit {
                     val ids = chunk.joinToString("&") { "episodeId[]=$it" }
                     val out = ArrayList<Translation>()
+                    val seen = HashSet<Long>()
                     var offset = 0
-                    while (true) {
+                    var pages = 0
+                    while (pages < 25) {
+                        pages++
                         val page = api("/translations?isActive=1&limit=1000&offset=$offset&fields=$translationFields&$ids", translationList)
-                        out += page
+                        val fresh = page.filter { seen.add(it.id) }
+                        if (fresh.isEmpty()) break
+                        out += fresh
                         if (page.size < 1000) break
                         offset += page.size
                     }
@@ -623,9 +632,7 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
 
     // --- playback --------------------------------------------------------------------------------------
     suspend fun embed(translationId: Long): Embed =
-        apiRequest("/translations/embed/$translationId", Embed.serializer(), requireToken = true).also { e ->
-            if (dumpDir != null) android.util.Log.d("A365", "embed $translationId: " + e.stream.joinToString { "${it.height}p×${it.urls.size}" })
-        }
+        apiRequest("/translations/embed/$translationId", Embed.serializer(), requireToken = true)
 
     /** Subtitle files are served to the signed-in session only, so they're fetched here rather than by the player. */
     suspend fun subtitles(url: String): String = mirrored { base ->
@@ -928,10 +935,6 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
             val end = System.nanoTime()
             val sec = if (first > 0) (end - first) / 1e9 else (end - t0) / 1e9
             val speed = if (sec > 0.05) got / sec else if (got > 0) got / 0.05 else 0.0
-            if (dumpDir != null) android.util.Log.d(
-                "A365", "channel ${channel.id} ${java.net.URI(url).host}: $code, ${got / 1024} KB, ttfb ${if (first > 0) (first - t0) / 1_000_000 else -1} ms, " +
-                    "${(speed / 1024).toInt()} KB/s" + (err?.let { " ($it)" } ?: ""),
-            )
             return speed
         }
         val main = one(channel.testUrl)

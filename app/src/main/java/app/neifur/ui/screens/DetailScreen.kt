@@ -1201,7 +1201,7 @@ private fun TabletHero(
 ) {
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val backdropH = 290.dp + top
-    val heroVisible = listState.firstVisibleItemIndex == 0
+    val heroVisible by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     Box(Modifier.fillMaxWidth()) {
         DetailBackdrop(stub, anime, accent, backdropH, listState, strongerScrim = true)
         Row(
@@ -1367,7 +1367,7 @@ private fun DetailTitleBlock(stub: AnimeStub?, anime: Anime?, titleSize: android
 private fun Hero(stub: AnimeStub?, anime: Anime?, origin: String, sharedId: String, accent: Color, listState: LazyListState) {
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val backdropH = 250.dp + top
-    val heroVisible = listState.firstVisibleItemIndex == 0
+    val heroVisible by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     Box(Modifier.fillMaxWidth()) {
         DetailBackdrop(stub, anime, accent, backdropH, listState)
 
