@@ -210,6 +210,28 @@ internal data class QueuedDownloadDto(
 internal fun encodeDownloadQueue(items: List<QueuedDownloadDto>): String =
     AppJson.encodeToString(ListSerializer(QueuedDownloadDto.serializer()), items)
 
+internal enum class SnapshotReadStatus { PrimaryOk, BackupRecovered, Failed }
+
+internal data class SnapshotRead<T>(val items: List<T>, val status: SnapshotReadStatus)
+
+internal fun shouldCleanupOrphanParts(
+    indexStatus: SnapshotReadStatus,
+    queueStatus: SnapshotReadStatus,
+): Boolean = indexStatus == SnapshotReadStatus.PrimaryOk && queueStatus == SnapshotReadStatus.PrimaryOk
+
+internal fun readQueueSnapshot(queueFile: File, backupFile: File): SnapshotRead<QueuedDownloadDto> {
+    if (!queueFile.exists()) return SnapshotRead(emptyList(), SnapshotReadStatus.PrimaryOk)
+    runCatching { queueFile.readText() }
+        .mapCatching { decodeDownloadQueueStrict(it).getOrThrow() }
+        .onSuccess { return SnapshotRead(it, SnapshotReadStatus.PrimaryOk) }
+    if (backupFile.exists()) {
+        runCatching { backupFile.readText() }
+            .mapCatching { decodeDownloadQueueStrict(it).getOrThrow() }
+            .onSuccess { return SnapshotRead(it, SnapshotReadStatus.BackupRecovered) }
+    }
+    return SnapshotRead(emptyList(), SnapshotReadStatus.Failed)
+}
+
 internal fun decodeDownloadQueueStrict(raw: String): Result<List<QueuedDownloadDto>> =
     runCatching { AppJson.decodeFromString(ListSerializer(QueuedDownloadDto.serializer()), raw) }
 
@@ -406,7 +428,9 @@ class DownloadManager(
     init {
         scope.launch(Dispatchers.IO) {
             indexMutex.withLock {
-                val (raw, indexOk) = readIndexSafe()
+                val indexRead = readIndexSafe()
+                val raw = indexRead.items
+                val indexOk = indexRead.status != SnapshotReadStatus.Failed
                 if (!indexOk) {
                     indexLoadFailed = true
                     runCatching {
@@ -418,7 +442,15 @@ class DownloadManager(
                 val loaded = raw.filter { File(dir, it.videoFile).exists() }
                 val loadedIds = loaded.mapTo(HashSet()) { it.episodeId }
 
-                val (rawQueue, queueOk) = readQueueSafe()
+                val queueRead = readQueueSafe()
+                val rawQueue = queueRead.items
+                if (queueRead.status != SnapshotReadStatus.PrimaryOk && queueFile.exists()) {
+                    runCatching {
+                        val corrupt = File(dir, "queue.json.corrupt")
+                        if (!corrupt.exists()) queueFile.copyTo(corrupt)
+                    }
+                    DebugLog.e("Downloads", "queue.json read status=${queueRead.status}; keeping .part files untouched")
+                }
                 val restoredDtos = rawQueue.filter { it.episodeId !in loadedIds }
                 val restoredIds = restoredDtos.mapTo(HashSet()) { it.episodeId }
                 val restoredActive = LinkedHashMap<Long, DownloadStatus>()
@@ -438,19 +470,18 @@ class DownloadManager(
                         restoredActive[dto.episodeId] = pausedStatus(req, dto.bytes, dto.totalBytes)
                     }
                 }
-                if (indexOk && queueOk) {
+                if (shouldCleanupOrphanParts(indexRead.status, queueRead.status)) {
                     val keepCurrent = currentId
-                    // Only clean up orphaned .part files when both index and queue snapshots parsed intact (DL-04).
+                    // Only clean up orphaned .part files when both primary index and queue snapshots parsed intact (DL-04/D1).
                     dir.listFiles()?.filter { f ->
                         if (!f.name.endsWith(".part")) return@filter false
                         val epId = f.name.removePrefix("ep_").substringBefore('_').substringBefore('.').toLongOrNull()
                         epId == null || (epId != keepCurrent && epId !in restoredIds)
                     }?.forEach { runCatching { it.delete() } }
-
-                    if (loaded.size != raw.size) writeIndex(loaded)
-                    if (restoredDtos.size != rawQueue.size) {
-                        queueWriteMutex.withLock { writeQueue(restoredDtos) }
-                    }
+                }
+                if (indexRead.status == SnapshotReadStatus.PrimaryOk && loaded.size != raw.size) writeIndex(loaded)
+                if (queueRead.status == SnapshotReadStatus.PrimaryOk && restoredDtos.size != rawQueue.size) {
+                    queueWriteMutex.withLock { writeQueue(restoredDtos) }
                 }
                 val existing = _state.value.items
                 val merged = if (existing.isEmpty()) loaded else (existing + loaded).distinctBy { it.episodeId }
@@ -1116,36 +1147,29 @@ class DownloadManager(
         }
     }
 
-    private fun readIndexSafe(): Pair<List<DownloadedEpisode>, Boolean> {
-        if (!indexFile.exists()) return emptyList<DownloadedEpisode>() to true
-        runCatching { AppJson.decodeFromString(listSer, indexFile.readText()) }
-            .onSuccess { return it to true }
+    private fun readIndexSafe(): SnapshotRead<DownloadedEpisode> {
+        if (!indexFile.exists()) return SnapshotRead(emptyList(), SnapshotReadStatus.PrimaryOk)
+        runCatching { indexFile.readText() }
+            .mapCatching { AppJson.decodeFromString(listSer, it) }
+            .onSuccess { return SnapshotRead(it, SnapshotReadStatus.PrimaryOk) }
         val bak = File(dir, "${indexFile.name}.bak")
         if (bak.exists()) {
-            runCatching { AppJson.decodeFromString(listSer, bak.readText()) }
-                .onSuccess { return it to true }
+            runCatching { bak.readText() }
+                .mapCatching { AppJson.decodeFromString(listSer, it) }
+                .onSuccess { return SnapshotRead(it, SnapshotReadStatus.BackupRecovered) }
         }
-        return emptyList<DownloadedEpisode>() to false
+        return SnapshotRead(emptyList(), SnapshotReadStatus.Failed)
     }
 
-    private fun readIndex(): List<DownloadedEpisode> = readIndexSafe().first
+    private fun readIndex(): List<DownloadedEpisode> = readIndexSafe().items
 
     private fun writeIndex(items: List<DownloadedEpisode>): Result<Unit> {
         if (indexLoadFailed) return Result.failure(IllegalStateException("Индекс загрузок повреждён"))
         return atomicWrite(indexFile, AppJson.encodeToString(listSer, items))
     }
 
-    private fun readQueueSafe(): Pair<List<QueuedDownloadDto>, Boolean> {
-        if (!queueFile.exists()) return emptyList<QueuedDownloadDto>() to true
-        decodeDownloadQueueStrict(queueFile.readText())
-            .onSuccess { return it to true }
-        val bak = File(dir, "${queueFile.name}.bak")
-        if (bak.exists()) {
-            decodeDownloadQueueStrict(bak.readText())
-                .onSuccess { return it to true }
-        }
-        return emptyList<QueuedDownloadDto>() to false
-    }
+    private fun readQueueSafe(): SnapshotRead<QueuedDownloadDto> =
+        readQueueSnapshot(queueFile, File(dir, "${queueFile.name}.bak"))
 
     private fun writeQueue(items: List<QueuedDownloadDto>): Result<Unit> =
         atomicWrite(queueFile, encodeDownloadQueue(items))

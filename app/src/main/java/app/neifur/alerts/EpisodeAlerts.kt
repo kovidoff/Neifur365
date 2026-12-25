@@ -49,6 +49,23 @@ import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+internal fun mergeSeenMarks(
+    baselineSeen: Map<Long, Int>,
+    alertSeen: Map<Long, Int>,
+    postedSeriesIds: Set<Long>,
+    followedIds: Set<Long>,
+): Map<Long, Int> {
+    val merged = HashMap<Long, Int>(baselineSeen.size + alertSeen.size)
+    baselineSeen.forEach { (id, ep) -> if (id in followedIds) merged[id] = ep }
+    alertSeen.forEach { (id, ep) ->
+        if (id in followedIds && id in postedSeriesIds) {
+            val prev = merged[id]
+            merged[id] = if (prev != null) maxOf(prev, ep) else ep
+        }
+    }
+    return merged
+}
+
 internal fun shouldCheckSeries(entry: ListEntry, card: Series?, knownSeen: Int?): Boolean {
     if (card?.airing == true) return true
     val total = card?.numberOfEpisodes?.takeIf { it > 0 } ?: entry.total?.takeIf { it > 0 }
@@ -129,15 +146,15 @@ object EpisodeAlerts {
 
     suspend fun checkAndShow(ctx: Context, c: Container, demo: Boolean = false): List<EpisodeAlert> =
         checkInternal(c, demo) { alerts, ownerId, ownerGen ->
-            if (c.account.profile?.id != ownerId || c.account.generation != ownerGen) return@checkInternal false
-            if (!permitted(ctx)) return@checkInternal false
+            if (c.account.profile?.id != ownerId || c.account.generation != ownerGen) return@checkInternal emptySet()
+            if (!permitted(ctx)) return@checkInternal emptySet()
             show(ctx, alerts, expectedOwnerId = ownerId, expectedOwnerGen = ownerGen)
         }
 
     private suspend fun checkInternal(
         c: Container,
         demo: Boolean,
-        post: (suspend (List<EpisodeAlert>, Long, Long) -> Boolean)?,
+        post: (suspend (List<EpisodeAlert>, Long, Long) -> Set<Long>)?,
     ): List<EpisodeAlert> = checkMutex.withLock {
         if (!c.a365.hasSession()) return@withLock emptyList()
         val ownerId = c.account.profile?.id ?: return@withLock emptyList()
@@ -219,15 +236,18 @@ object EpisodeAlerts {
             }.awaitAll().filterNotNull()
         }
         if (!stillOwner()) return@withLock emptyList()
-        val posted = if (post != null && alerts.isNotEmpty()) post(alerts, ownerId, ownerGen) else true
-        // Titles that left the followed lists stop being remembered; alert marks only advance after posting succeeds (A1/A3).
-        if (!demo && stillOwner()) {
-            val followed = entries.map { it.seriesId }.toSet()
-            val merged = HashMap(baselineSeen)
-            if (posted) merged.putAll(alertSeen)
-            c.prefs.saveAlertsSeen(merged.filterKeys { it in followed }, System.currentTimeMillis())
+        val postedIds: Set<Long> = if (post != null && alerts.isNotEmpty()) {
+            post(alerts, ownerId, ownerGen)
+        } else {
+            alerts.mapTo(HashSet()) { it.series.id }
         }
-        app.neifur.core.DebugLog.i("Alerts", "Checked ${entries.size} titles -> ${alerts.size} alerts (demo=$demo, posted=$posted)")
+        // Titles that left the followed lists stop being remembered; alert marks advance only for series actually posted (A1/A3).
+        if (!demo && stillOwner()) {
+            val followed = entries.mapTo(HashSet()) { it.seriesId }
+            val merged = mergeSeenMarks(baselineSeen, alertSeen, postedIds, followed)
+            c.prefs.saveAlertsSeen(merged, System.currentTimeMillis())
+        }
+        app.neifur.core.DebugLog.i("Alerts", "Checked ${entries.size} titles -> ${alerts.size} alerts (demo=$demo, posted=${postedIds.size})")
         alerts
     }
 
@@ -253,16 +273,16 @@ object EpisodeAlerts {
         alerts: List<EpisodeAlert>,
         expectedOwnerId: Long? = null,
         expectedOwnerGen: Long? = null,
-    ): Boolean {
-        if (alerts.isEmpty() || !permitted(ctx)) return false
+    ): Set<Long> {
+        if (alerts.isEmpty() || !permitted(ctx)) return emptySet()
         val c = ctx.container
         fun ownerOk() = expectedOwnerId == null || (c.account.profile?.id == expectedOwnerId && c.account.generation == expectedOwnerGen)
-        if (!ownerOk()) return false
+        if (!ownerOk()) return emptySet()
         ensureChannel(ctx)
         val nm = NotificationManagerCompat.from(ctx)
-        var anyPosted = false
+        val postedIds = LinkedHashSet<Long>()
         alerts.forEach { a ->
-            if (!ownerOk()) return anyPosted
+            if (!ownerOk()) return postedIds
             val id = a.series.id
             val text = detail(a)
             val n = NotificationCompat.Builder(ctx, CHANNEL)
@@ -277,24 +297,25 @@ object EpisodeAlerts {
                 .setGroup(GROUP)
                 .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
                 .build()
-            if (ownerOk() && post(ctx, nm, notifId(id), n)) anyPosted = true
+            if (ownerOk() && post(ctx, nm, notifId(id), n)) postedIds.add(id)
         }
         // Several titles at once fold into one group under a summary.
-        if (anyPosted && ownerOk()) {
+        if (postedIds.isNotEmpty() && ownerOk()) {
             val active = (ctx.getSystemService(NotificationManager::class.java).activeNotifications
                 .count { it.notification.group == GROUP && it.id != SUMMARY_ID })
             if (active >= 2) {
+                val postedAlerts = alerts.filter { it.series.id in postedIds }
                 val summary = NotificationCompat.Builder(ctx, CHANNEL)
                     .setSmallIcon(R.drawable.ic_stat_new_episode)
                     .setColor(0xFF5CF2B0.toInt())
                     .setContentTitle("Новые серии")
-                    .setStyle(NotificationCompat.InboxStyle().also { s -> alerts.forEach { s.addLine("${it.series.title} — ${headline(it.numbers).lowercase()}") } })
+                    .setStyle(NotificationCompat.InboxStyle().also { s -> postedAlerts.forEach { s.addLine("${it.series.title} — ${headline(it.numbers).lowercase()}") } })
                     .setGroup(GROUP).setGroupSummary(true).setAutoCancel(true)
                     .build()
                 post(ctx, nm, SUMMARY_ID, summary)
             }
         }
-        return anyPosted
+        return postedIds
     }
 
     /** Posts only while Android allows it (the viewer can revoke the permission at any time). */

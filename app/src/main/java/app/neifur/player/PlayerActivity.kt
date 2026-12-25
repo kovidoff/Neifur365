@@ -51,21 +51,72 @@ import app.neifur.data.WatchEntry
 import app.neifur.data.findForEpisode
 import app.neifur.ui.NeifurTheme
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun canAutoEnterPip(loaded: Boolean, paused: Boolean, ended: Boolean, isPrivate: Boolean = false): Boolean =
     !isPrivate && loaded && !paused && !ended
 
 internal fun shouldFinishOnStop(inPip: Boolean, isScreenInteractive: Boolean): Boolean =
     inPip && isScreenInteractive
+
+internal fun resolveResumePosition(
+    loaded: Boolean,
+    currentPos: Double,
+    pendingPos: Double?,
+    streamStart: Double,
+): Double = when {
+    loaded && currentPos > 0.0 -> currentPos
+    pendingPos != null && pendingPos > 0.0 -> pendingPos
+    streamStart > 0.0 -> streamStart
+    else -> 0.0
+}
+
+internal fun resolvePreservePaused(
+    loaded: Boolean,
+    playerPaused: Boolean,
+    streamPaused: Boolean,
+): Boolean = if (loaded) playerPaused else streamPaused
+
+internal fun buildWatchedEpisodeIds(
+    animeId: String,
+    episodes: List<Episode>,
+    history: List<WatchEntry>,
+    watchedOnSite: Int,
+): Set<Long> {
+    val numberCounts = episodes.groupingBy { it.number }.eachCount()
+    val own = history.filter { it.animeId == animeId }
+    val byEpId = HashMap<Long, WatchEntry>(own.size)
+    val byLegacyNum = HashMap<Int, WatchEntry>(own.size)
+    for (entry in own) {
+        if (entry.episodeId != null) {
+            if (entry.episodeId !in byEpId) byEpId[entry.episodeId] = entry
+        } else if (entry.episode > 0 && entry.episode !in byLegacyNum) {
+            byLegacyNum[entry.episode] = entry
+        }
+    }
+    val done = HashSet<Long>()
+    for (e in episodes) {
+        val ambiguous = (numberCounts[e.number] ?: 0) > 1
+        val local = byEpId[e.id] ?: if (!ambiguous) byLegacyNum[e.number] else null
+        val isWhole = e.episodeInt != null && e.episodeInt > 0.0 && e.episodeInt % 1.0 == 0.0
+        if (local?.finished == true || (watchedOnSite > 0 && isWhole && !ambiguous && e.number in 1..watchedOnSite)) {
+            done += e.id
+        }
+    }
+    return done
+}
 
 class PlayerActivity : ComponentActivity() {
     private lateinit var player: MpvPlayer
@@ -78,6 +129,8 @@ class PlayerActivity : ComponentActivity() {
     private var inPip by mutableStateOf(false)
     private var backgrounded by mutableStateOf(false)
     private var pendingResumeReload = false
+    private var resumeReloadAt: Double? = null
+    private var resumeReloadPaused = false
     private var loadJob: Job? = null
     private var recoverJob: Job? = null
     private var pipUpdateJob: Job? = null
@@ -315,7 +368,12 @@ class PlayerActivity : ComponentActivity() {
             snapshotFlow { listOf(player.paused, player.loaded, player.ended, player.speed, index, player.duration.toInt(), stream.current?.id, sessionState?.anime?.id) }.collect { syncMedia() }
         }
         lifecycleScope.launch {
-            snapshotFlow { player.paused }.drop(1).collect { paused -> if (paused && player.loaded) saveProgress() }
+            snapshotFlow { player.paused }.drop(1).collect { paused ->
+                if (player.loaded) {
+                    streamPaused = paused
+                    if (paused) saveProgress()
+                }
+            }
         }
 
         // Progress is persisted every 20 s during playback (plus immediately on pause, EOF, stop, and episode switch).
@@ -352,38 +410,16 @@ class PlayerActivity : ComponentActivity() {
             snapshotFlow { Triple(sessionState?.anime?.id, sessionState?.episodes, sessionState?.isPrivate == true) }.collectLatest { (animeId, eps, isPriv) ->
                 if (animeId == null || eps == null) { watchedIds = emptySet(); return@collectLatest }
                 val seriesId = animeId.toLongOrNull()
-                val numberCounts = eps.groupingBy { it.number }.eachCount()
-                fun buildWatchedSet(h: List<WatchEntry>, watchedOnSite: Int): Set<Long> {
-                    val own = h.filter { it.animeId == animeId }
-                    val byEpId = HashMap<Long, WatchEntry>(own.size)
-                    val byEpNum = HashMap<Int, WatchEntry>(own.size)
-                    for (entry in own) {
-                        if (entry.episodeId != null && entry.episodeId !in byEpId) {
-                            byEpId[entry.episodeId] = entry
-                        }
-                        if (entry.episode > 0 && entry.episode !in byEpNum) {
-                            byEpNum[entry.episode] = entry
-                        }
-                    }
-                    val done = HashSet<Long>()
-                    for (e in eps) {
-                        val ambiguous = (numberCounts[e.number] ?: 0) > 1
-                        val local = byEpId[e.id] ?: if (!ambiguous) byEpNum[e.number] else null
-                        val isWhole = e.episodeInt != null && e.episodeInt > 0.0 && e.episodeInt % 1.0 == 0.0
-                        if (local?.finished == true || (watchedOnSite > 0 && isWhole && !ambiguous && e.number in 1..watchedOnSite)) {
-                            done += e.id
-                        }
-                    }
-                    return done
-                }
                 if (isPriv) {
-                    combine(container.h365.history, container.h365.lists) { h, lists ->
-                        buildWatchedSet(h, if (seriesId != null) lists[seriesId]?.watched ?: 0 else 0)
-                    }.collect { watchedIds = it }
+                    val ownHistory = container.h365.history.map { list -> list.filter { it.animeId == animeId } }.distinctUntilChanged()
+                    val ownWatched = container.h365.lists.map { lists -> if (seriesId != null) lists[seriesId]?.watched ?: 0 else 0 }.distinctUntilChanged()
+                    combine(ownHistory, ownWatched) { h, w -> buildWatchedEpisodeIds(animeId, eps, h, w) }
+                        .collect { watchedIds = it }
                 } else {
-                    combine(container.prefs.history, container.lists.state) { h, lists ->
-                        buildWatchedSet(h, if (seriesId != null) lists.titles[seriesId]?.entry?.watched ?: 0 else 0)
-                    }.collect { watchedIds = it }
+                    val ownHistory = container.prefs.history.map { list -> list.filter { it.animeId == animeId } }.distinctUntilChanged()
+                    val ownWatched = container.lists.state.map { lists -> if (seriesId != null) lists.titles[seriesId]?.entry?.watched ?: 0 else 0 }.distinctUntilChanged()
+                    combine(ownHistory, ownWatched) { h, w -> buildWatchedEpisodeIds(animeId, eps, h, w) }
+                        .collect { watchedIds = it }
                 }
             }
         }
@@ -494,7 +530,7 @@ class PlayerActivity : ComponentActivity() {
         return null
     }
 
-    private fun writeSubAtomically(trId: Long, ext: String, text: String): String {
+    private suspend fun writeSubAtomically(trId: Long, ext: String, text: String): String = withContext(Dispatchers.IO) {
         val dirName = if (sessionState?.isPrivate == true) "h365_subs" else "subs"
         val subsDir = java.io.File(cacheDir, dirName).apply { mkdirs() }
         val target = subsDir.resolve("$trId.$ext")
@@ -504,7 +540,7 @@ class PlayerActivity : ComponentActivity() {
             target.writeText(text)
             tmp.delete()
         }
-        return target.absolutePath
+        target.absolutePath
     }
 
     private fun loadEpisode(
@@ -535,6 +571,9 @@ class PlayerActivity : ComponentActivity() {
         // Another episode (or a fresh start): close the old file now. Left playing while the new links load, it
         // would be saved and marked on the site under the new episode's number.
         if (resumeAt == null) {
+            pendingResumeReload = false
+            resumeReloadAt = null
+            resumeReloadPaused = false
             aniSkipJob?.cancel()
             sleepStoppedEpisode = false; player.stop(); playingIndex = -1; playingTr = null
             flushWatchedDeletes(keepEpisodeId = ep.id)
@@ -750,7 +789,7 @@ class PlayerActivity : ComponentActivity() {
                 val kind = runCatching {
                     TranslationKind.valueOf(if (priv) c.h365.prefs.preferredKind.first() else c.prefs.preferredKind.first())
                 }.getOrDefault(TranslationKind.VoiceRu)
-                val favs: List<String> = if (priv) emptyList() else c.prefs.favouriteAuthors()
+                val favs: List<String> = if (priv) c.h365.prefs.favouriteStudios.first().toList() else c.prefs.favouriteAuthors()
                 val chosen = Picker.choose(list, targetPick, kind, favs, quality) ?: return@runCatching
                 val embed = if (priv) c.h365.api.embed(chosen.id) else c.a365.embed(chosen.id)
                 val streams = embed.stream.filter { it.urls.isNotEmpty() }.sortedByDescending { it.height }
@@ -816,6 +855,8 @@ class PlayerActivity : ComponentActivity() {
             player.markOpenFailed()
             return
         }
+        val at = resolveResumePosition(player.loaded, player.position, resumeReloadAt, streamStart)
+        val keepPaused = resolvePreservePaused(player.loaded, player.paused, streamPaused)
         openFallbackJob = lifecycleScope.launch {
             reconnecting = true
             if (sessionState?.isPrivate != true && (!channelChecked || channelProbeJob?.isActive == true)) {
@@ -826,7 +867,7 @@ class PlayerActivity : ComponentActivity() {
                     val (old, new) = fix
                     notice = (old?.let { "Канал «${it.label}» не работает, " } ?: "") + "включили «${new.label}»"
                     freshEmbedRetried = true
-                    loadEpisode(index, resumeAt = streamStart, height = stream.height.takeIf { it > 0 }, keep = true, preservePaused = player.paused || streamPaused, fromRecover = true)
+                    loadEpisode(index, resumeAt = at, height = stream.height.takeIf { it > 0 }, keep = true, preservePaused = keepPaused, fromRecover = true)
                     return@launch
                 }
                 notice = null
@@ -835,7 +876,7 @@ class PlayerActivity : ComponentActivity() {
                 freshEmbedRetried = true
                 delay(400)
                 if (sessionState?.episodes?.getOrNull(index)?.id != targetEpId) return@launch
-                loadEpisode(index, resumeAt = streamStart, height = stream.height.takeIf { it > 0 }, keep = true, preservePaused = player.paused || streamPaused, fromRecover = true)
+                loadEpisode(index, resumeAt = at, height = stream.height.takeIf { it > 0 }, keep = true, preservePaused = keepPaused, fromRecover = true)
                 return@launch
             }
             reconnecting = false
@@ -862,7 +903,9 @@ class PlayerActivity : ComponentActivity() {
             if (fix != null) {
                 val (old, new) = fix
                 notice = (old?.let { "Канал «${it.label}» не работает, " } ?: "") + "включили «${new.label}»"
-                loadEpisode(index, resumeAt = start, height = stream.height.takeIf { it > 0 }, keep = true, preservePaused = player.paused || streamPaused, fromRecover = true)
+                val at = resolveResumePosition(player.loaded, player.position, resumeReloadAt, start)
+                val keepPaused = resolvePreservePaused(player.loaded, player.paused, streamPaused)
+                loadEpisode(index, resumeAt = at, height = stream.height.takeIf { it > 0 }, keep = true, preservePaused = keepPaused, fromRecover = true)
             } else notice = null
         }
     }
@@ -873,9 +916,11 @@ class PlayerActivity : ComponentActivity() {
         reconnects++
         app.neifur.core.DebugLog.w("Player", "Stream error/reconnect #$reconnects")
         reconnecting = true
-        val at = player.position
+        val at = resolveResumePosition(player.loaded, player.position, resumeReloadAt, streamStart)
+        val keepPaused = resolvePreservePaused(player.loaded, player.paused, streamPaused)
+        resumeReloadAt = at.takeIf { it > 0.0 }
+        resumeReloadPaused = keepPaused
         recoverJob?.cancel()
-        val keepPaused = player.paused || streamPaused
         recoverJob = lifecycleScope.launch {
             delay(600L * reconnects)
             loadEpisode(index, resumeAt = at, height = stream.height.takeIf { it > 0 && !stream.offline }, keep = true, preservePaused = keepPaused, fromRecover = true)
@@ -1077,12 +1122,16 @@ class PlayerActivity : ComponentActivity() {
         if (::media.isInitialized) { media.activate(); syncMedia() }
         if (pendingResumeReload && sessionState != null) {
             pendingResumeReload = false
+            val at = resumeReloadAt
+            val keepPaused = resumeReloadPaused
+            resumeReloadAt = null
+            resumeReloadPaused = false
             loadEpisode(
                 index,
-                resumeAt = streamStart.takeIf { it > 0.0 },
+                resumeAt = at,
                 height = stream.height.takeIf { it > 0 && !stream.offline },
                 keep = true,
-                preservePaused = streamPaused,
+                preservePaused = keepPaused,
                 fromRecover = true,
             )
         }
@@ -1112,9 +1161,15 @@ class PlayerActivity : ComponentActivity() {
         if (!inPip) {
             if (!isFinishing && (openFallbackJob?.isActive == true || recoverJob?.isActive == true || (reconnecting && !player.loaded))) {
                 pendingResumeReload = true
+                val loaded = ::player.isInitialized && player.loaded
+                val curPos = if (::player.isInitialized) player.position else 0.0
+                val curPaused = if (::player.isInitialized) player.paused else false
+                resumeReloadAt = resolveResumePosition(loaded, curPos, resumeReloadAt, streamStart).takeIf { it > 0.0 }
+                resumeReloadPaused = resolvePreservePaused(loaded, curPaused, streamPaused)
             }
             openJob?.cancel()
             openFallbackJob?.cancel()
+            recoverJob?.cancel()
         }
         if (::player.isInitialized) {
             if (!isFinishing) saveProgress()

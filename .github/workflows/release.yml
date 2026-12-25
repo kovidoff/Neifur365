@@ -69,6 +69,9 @@ jobs:
 
       - name: Prepare APK and verify release signature
         id: meta
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
           if [ -z "$VERSION" ]; then
@@ -89,6 +92,21 @@ jobs:
             echo "::error::APK was signed with the Android Debug key instead of the release keystore!"
             exit 1
           fi
+
+          EXPECTED_SHA256=$(keytool -list -v -keystore "${{ runner.temp }}/release.jks" \
+            -storepass "$RELEASE_STORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" \
+            | awk -F'SHA256:' '/SHA256:/ {gsub(/[ :[:space:]]/, "", $2); print tolower($2); exit}')
+          ACTUAL_SHA256=$(echo "$CERT_INFO" \
+            | awk -F'SHA-256 digest:' '/SHA-256 digest:/ {gsub(/[ :[:space:]]/, "", $2); print tolower($2); exit}')
+          if [ -z "$EXPECTED_SHA256" ] || [ -z "$ACTUAL_SHA256" ]; then
+            echo "::error::Failed to extract SHA-256 certificate fingerprint (expected='$EXPECTED_SHA256', actual='$ACTUAL_SHA256')"
+            exit 1
+          fi
+          if [ "$EXPECTED_SHA256" != "$ACTUAL_SHA256" ]; then
+            echo "::error::APK certificate SHA-256 mismatch! expected=$EXPECTED_SHA256 actual=$ACTUAL_SHA256"
+            exit 1
+          fi
+          echo "Verified APK SHA-256 cert fingerprint: $ACTUAL_SHA256"
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"

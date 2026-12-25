@@ -315,7 +315,7 @@ internal fun H365HomeTab(
     Box(Modifier.fillMaxSize().background(Nf.Ink)) {
         app.neifur.ui.NfPullToRefreshBox(
             isRefreshing = refreshing,
-            onRefresh = { load(pull = true); vault.refreshLists(countAiredNow = true) },
+            onRefresh = { load(pull = true); vault.refreshLists(countAiredNow = true, forceAired = true) },
             indicatorTopPadding = statusTop + 62.dp,
             refreshError = refreshError,
             modifier = Modifier.fillMaxSize(),
@@ -1045,7 +1045,10 @@ internal fun H365CatalogTab(
                 if (gen != catalogGen) return@launch
                 when {
                     reset && pull -> refreshError = it.userMessage()
-                    reset -> error = it.userMessage()
+                    reset -> {
+                        error = it.userMessage()
+                        items = emptyList()
+                    }
                     else -> moreError = it.userMessage()
                 }
             }
@@ -1510,7 +1513,10 @@ internal fun H365ReleasesTab(
                 if (gen != releasesGen) return@launch
                 when {
                     reset && pull -> refreshError = it.userMessage()
-                    reset -> error = it.userMessage()
+                    reset -> {
+                        error = it.userMessage()
+                        raw = emptyList()
+                    }
                     else -> moreError = it.userMessage()
                 }
             }
@@ -1759,7 +1765,7 @@ internal fun H365ListsTab(
     app.neifur.ui.NfPullToRefreshBox(
         isRefreshing = signedIn && listsState.loading && listsState.loaded,
         refreshError = if (signedIn && listsState.loaded) listsState.error else null,
-        onRefresh = { if (signedIn) vault.refreshLists(countAiredNow = true) },
+        onRefresh = { if (signedIn) vault.refreshLists(countAiredNow = true, forceAired = true) },
         indicatorTopPadding = statusTop + 8.dp,
         modifier = Modifier.fillMaxSize(),
     ) {
