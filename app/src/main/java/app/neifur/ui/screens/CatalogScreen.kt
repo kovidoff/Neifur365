@@ -461,7 +461,8 @@ private fun catalogYearOptions(today: java.time.LocalDate = java.time.LocalDate.
 fun CatalogScreen(
     open: OpenAnime,
     scrollTopSignal: Int = 0,
-    focusSearchSignal: Int = 0,
+    focusSearch: Boolean = false,
+    onFocusSearchConsumed: () -> Unit = {},
     pendingQuery: CatalogQuery? = null,
     onPendingQueryConsumed: () -> Unit = {},
     onSchedule: () -> Unit = {},
@@ -493,14 +494,14 @@ fun CatalogScreen(
     val haptics = rememberNfHaptics()
     var handledQueryVersion by rememberSaveable { mutableIntStateOf(vm.queryVersion) }
     var handledScrollTop by rememberSaveable { mutableIntStateOf(scrollTopSignal) }
-    var handledFocusSearch by rememberSaveable { mutableIntStateOf(focusSearchSignal) }
 
-    LaunchedEffect(Unit) { if (handledFocusSearch == focusSearchSignal) focus.clearFocus() }
+    LaunchedEffect(Unit) { if (!focusSearch) focus.clearFocus() }
 
-    LaunchedEffect(focusSearchSignal) {
-        if (handledFocusSearch != focusSearchSignal) {
-            handledFocusSearch = focusSearchSignal
-            delay(80)
+    LaunchedEffect(focusSearch) {
+        if (focusSearch) {
+            onFocusSearchConsumed()
+            withFrameNanos { }
+            delay(160)
             runCatching { searchFocusRequester.requestFocus() }
             keyboard?.show()
         }

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoDelete
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.Check
@@ -2670,9 +2671,15 @@ private fun H365VaultCard(vm: SettingsVm, onOpen: () -> Unit) {
     val autoLock by vm.h365AutoLock.collectAsStateWithLifecycle()
     val quickEntry by vm.h365QuickEntry.collectAsStateWithLifecycle()
     val activeMirror by vm.h365Mirror.collectAsStateWithLifecycle()
+    val account by vm.h365Account.collectAsStateWithLifecycle()
     var confirmWipe by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { if (vm.h365Mirrors == null) vm.checkH365Mirrors() }
+
+    val subtitle = when (val acc = account) {
+        is AccountState.SignedIn -> "${acc.profile.name} · отдельная история"
+        else -> "Отдельный каталог и история"
+    }
 
     Card {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2682,12 +2689,12 @@ private fun H365VaultCard(vm: SettingsVm, onOpen: () -> Unit) {
                     .border(1.dp, rose.copy(alpha = 0.35f), RoundedCornerShape(13.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Shield, null, tint = rose, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.Favorite, null, tint = rose, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("Скрытый режим H365", style = Type.Title, color = Nf.Text)
-                Text("Полностью изолирован от основного Anime 365", style = Type.Caption, color = Nf.TextMute, modifier = Modifier.padding(top = 2.dp))
+                Text("Скрытый режим H365", style = Type.Title, color = Nf.Text, maxLines = 1)
+                Text(subtitle, style = Type.Caption, color = Nf.TextMute, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }
             Box(
                 Modifier.size(36.dp).clip(CircleShape).background(Nf.Ink)
@@ -2701,12 +2708,13 @@ private fun H365VaultCard(vm: SettingsVm, onOpen: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         Row(
             Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(14.dp))
-                .background(rose).pressable(0.97f, onClick = onOpen),
+                .background(Brush.horizontalGradient(listOf(rose, Color(0xFFFF7AA8))))
+                .pressable(0.97f, onClick = onOpen),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(Icons.Rounded.PlayArrow, null, tint = Nf.Ink, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(7.dp))
+            Icon(Icons.Rounded.Favorite, null, tint = Nf.Ink, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
             Text("Открыть H365", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Ink)
         }
         Spacer(Modifier.height(12.dp))
@@ -2715,6 +2723,9 @@ private fun H365VaultCard(vm: SettingsVm, onOpen: () -> Unit) {
             H365_BUILTIN_MIRRORS.forEach { host ->
                 val st = mirrorList?.firstOrNull { it.host == host }
                 val on = activeMirror == host || (activeMirror == null && host == H365_BUILTIN_MIRRORS.first())
+                val progress by animateFloatAsState(if (on) 1f else 0f, NfMotion.quickSpec(), label = "h365-m-$host")
+                val bg = lerp(Nf.Ink.compositeOver(Nf.Surface), rose.copy(alpha = 0.16f).compositeOver(Nf.Surface), progress)
+                val br = lerp(Nf.Line.compositeOver(Nf.Surface), rose.copy(alpha = 0.55f).compositeOver(Nf.Surface), progress)
                 val statusLabel = when (st?.health) {
                     MirrorHealth.Ok -> "${st.millis} мс"
                     MirrorHealth.Slow -> "${st.millis} мс"
@@ -2724,12 +2735,12 @@ private fun H365VaultCard(vm: SettingsVm, onOpen: () -> Unit) {
                 }
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(13.dp))
-                        .background(if (on) rose.copy(alpha = 0.16f) else Nf.Ink)
-                        .border(1.dp, if (on) rose.copy(alpha = 0.5f) else Nf.Line, RoundedCornerShape(13.dp))
+                        .background(bg)
+                        .border(1.dp, br, RoundedCornerShape(13.dp))
                         .pressable(0.95f) { vm.pickH365Mirror(host) }
                         .padding(horizontal = 10.dp, vertical = 9.dp),
                 ) {
-                    Text(host, style = Type.Caption, color = if (on) Nf.Text else Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(host, style = Type.Caption, color = lerp(Nf.TextDim, Nf.Text, progress), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         statusLabel,
                         style = Type.Caption.copy(fontSize = 10.5.sp),
@@ -2745,7 +2756,7 @@ private fun H365VaultCard(vm: SettingsVm, onOpen: () -> Unit) {
         }
         Divider()
         ToggleRow(
-            Icons.Rounded.Lock, "Защита от скриншотов (FLAG_SECURE)",
+            Icons.Rounded.Lock, "Защита от скриншотов",
             "Скрывает экран в «Недавних» и блокирует снимки экрана",
             flagSecure,
         ) { vm.setH365FlagSecure(it) }
@@ -2757,13 +2768,13 @@ private fun H365VaultCard(vm: SettingsVm, onOpen: () -> Unit) {
         ) { vm.setH365BlurPosters(it) }
         Divider()
         ToggleRow(
-            Icons.Rounded.Shield, "Выходить при сворачивании",
+            Icons.AutoMirrored.Rounded.Logout, "Выходить при сворачивании",
             "Автоматически закрывает H365 и чистит кэш обложек при уходе в фон",
             autoLock,
         ) { vm.setH365AutoLock(it) }
         Divider()
         ToggleRow(
-            Icons.Rounded.Science, "Быстрый вход",
+            Icons.Rounded.Bolt, "Быстрый вход",
             "Долгое нажатие на вкладку «Настройки» открывает H365",
             quickEntry,
         ) { vm.setH365QuickEntry(it) }

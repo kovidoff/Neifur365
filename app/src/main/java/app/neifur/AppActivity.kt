@@ -255,7 +255,7 @@ private fun AppRoot() {
     var catalogTop by rememberSaveable { mutableIntStateOf(0) }
     var listsTop by rememberSaveable { mutableIntStateOf(0) }
     var settingsTop by rememberSaveable { mutableIntStateOf(0) }
-    var catalogFocusSearchSignal by rememberSaveable { mutableIntStateOf(0) }
+    var pendingCatalogFocusSearch by rememberSaveable { mutableStateOf(false) }
     var pendingCatalogQuery by remember { mutableStateOf<app.neifur.ui.screens.CatalogQuery?>(null) }
     var activeTab by rememberSaveable { mutableStateOf("home") }
     if (route != null && tabs.any { it.route == route }) {
@@ -301,7 +301,7 @@ private fun AppRoot() {
                             HomeScreen(
                                 open,
                                 scrollTopSignal = homeTop,
-                                onSearch = { catalogFocusSearchSignal++; nav.openCatalogTab() },
+                                onSearch = { pendingCatalogFocusSearch = true; nav.openCatalogTab() },
                                 onDownloads = { nav.navigate("downloads") { launchSingleTop = true } },
                                 onSchedule = { nav.navigate("schedule") { launchSingleTop = true } },
                                 onWatchNext = { nav.navigate("watch-next") { launchSingleTop = true } },
@@ -314,7 +314,8 @@ private fun AppRoot() {
                             CatalogScreen(
                                 open,
                                 scrollTopSignal = catalogTop,
-                                focusSearchSignal = catalogFocusSearchSignal,
+                                focusSearch = pendingCatalogFocusSearch,
+                                onFocusSearchConsumed = { pendingCatalogFocusSearch = false },
                                 pendingQuery = pendingCatalogQuery,
                                 onPendingQueryConsumed = { pendingCatalogQuery = null },
                                 onSchedule = { nav.navigate("schedule") { launchSingleTop = true } },

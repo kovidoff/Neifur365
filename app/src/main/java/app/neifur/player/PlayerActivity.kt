@@ -580,7 +580,7 @@ class PlayerActivity : ComponentActivity() {
                         val kind = runCatching {
                             TranslationKind.valueOf(if (priv) c.h365.prefs.preferredKind.first() else c.prefs.preferredKind.first())
                         }.getOrDefault(TranslationKind.VoiceRu)
-                        val favs: List<String> = if (priv) emptyList() else c.prefs.favouriteAuthors()
+                        val favs: List<String> = if (priv) c.h365.prefs.favouriteStudios.first().toList() else c.prefs.favouriteAuthors()
                         val chosen = Picker.choose(list, pick, kind, favs, quality)
                             ?: throw ApiError("Для этой серии пока нет ни одного перевода")
                         stream = StreamUi(Picker.options(list, quality), chosen)
@@ -677,9 +677,7 @@ class PlayerActivity : ComponentActivity() {
             if (!container.h365.api.hasSession()) return
             marked += tr.id
             container.scope.launch {
-                runCatching { container.h365.api.markWatched(tr.id) }.onSuccess {
-                    container.h365.refreshLists()
-                }
+                container.h365.markWatched(tr.id)
             }
             return
         }

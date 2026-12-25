@@ -162,6 +162,11 @@ class Anime365(context: Context, base: OkHttpClient, private val prefs: Prefs) {
 
     fun hasSession(): Boolean = !accessToken.isNullOrBlank() || cookies.header().isNotEmpty()
 
+    internal suspend fun currentAccessToken(): String? =
+        accessToken?.takeIf { it.isNotBlank() }
+            ?: if (cookies.header().isNotEmpty()) runCatchingCancellable { ensureAccessToken() }.getOrNull()
+            else null
+
     fun adoptCookies(cookieHeader: String) {
         cookies.import(cookieHeader)
         saveToken(null)

@@ -189,7 +189,13 @@ class Container(app: Application) {
     val updateState = updater.state
     val dismissedUpdateVersionState: StateFlow<String?> = prefs.dismissedUpdateVersion
         .stateIn(scope, SharingStarted.Eagerly, null)
-    val h365 = H365Vault(app, http, scope)
+    val h365 = H365Vault(
+        app = app,
+        http = http,
+        scope = scope,
+        mainTokenProvider = { a365.currentAccessToken() },
+        mainAccount = account.state,
+    )
 
     private val outboxLock = Mutex()
 

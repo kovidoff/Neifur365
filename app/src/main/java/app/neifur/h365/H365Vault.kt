@@ -11,28 +11,37 @@ import androidx.datastore.preferences.preferencesDataStore
 import app.neifur.AnimeStub
 import app.neifur.core.ApiError
 import app.neifur.core.AppJson
+import app.neifur.core.CoalescedCache
 import app.neifur.core.HttpError
 import app.neifur.core.await
 import app.neifur.core.runCatchingCancellable
+import app.neifur.data.SavedAnime
 import app.neifur.data.WatchEntry
 import app.neifur.data.a365.AccessTokenData
 import app.neifur.data.a365.AccountState
 import app.neifur.data.a365.Anime365
 import app.neifur.data.a365.AnimeListEntry
+import app.neifur.data.a365.ApiHttpError
 import app.neifur.data.a365.ApiUser
 import app.neifur.data.a365.Embed
 import app.neifur.data.a365.Episode
 import app.neifur.data.a365.InvalidCredentials
 import app.neifur.data.a365.ListEntry
-import app.neifur.data.a365.ListRecord
 import app.neifur.data.a365.ListStatus
+import app.neifur.data.a365.ListedTitle
+import app.neifur.data.a365.ListsState
+import app.neifur.data.a365.MAX_STREAM_HEIGHT
 import app.neifur.data.a365.MirrorHealth
 import app.neifur.data.a365.MirrorStatus
 import app.neifur.data.a365.Profile
 import app.neifur.data.a365.Series
 import app.neifur.data.a365.SitePages
+import app.neifur.data.a365.Studio
 import app.neifur.data.a365.SubscriptionRequired
 import app.neifur.data.a365.Translation
+import app.neifur.data.a365.TranslationKind
+import app.neifur.data.a365.WatchedResult
+import app.neifur.data.a365.countAiredEpisodes
 import app.neifur.data.a365.hostMatchesDomain
 import app.neifur.data.a365.isHtmlResponse
 import app.neifur.data.a365.isMirrorBlockedBody
@@ -45,6 +54,7 @@ import coil3.request.CachePolicy
 import coil3.request.crossfade
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -56,16 +66,22 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -78,10 +94,17 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.jsoup.Jsoup
 import java.io.IOException
+import java.time.Duration
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 val H365_BUILTIN_MIRRORS = listOf("hentai365.org", "h365-art.org")
 internal val H365_DEPRECATED_HOSTS = setOf("hentai365.ru", "www.hentai365.ru", "smotret-hentai.ru")
@@ -127,6 +150,214 @@ internal val Translation.isUncensored: Boolean
 
 internal val Translation.isCensored: Boolean
     get() = !isUncensored && (CENSORED_RE.containsMatchIn(authorsSummary) || CENSORED_RE.containsMatchIn(title))
+
+/** Computes median/representative episode duration in minutes from translation durations (seconds). */
+internal fun computeH365DurationMinutes(translations: List<Translation>): Int? {
+    val mins = translations.mapNotNull { tr ->
+        val d = tr.duration
+        if (d >= 60.0) (d / 60.0).roundToInt().coerceAtLeast(1) else null
+    }.sorted()
+    if (mins.isEmpty()) return null
+    val mid = mins.size / 2
+    return if (mins.size % 2 == 1) mins[mid] else ((mins[mid - 1] + mins[mid]) / 2.0).roundToInt()
+}
+
+// --- H365 Studios (uncensored-aware) ------------------------------------------------------------------
+
+data class H365Studio(
+    val key: String,
+    val kind: TranslationKind,
+    val author: String,
+    val details: String,
+    val byEpisode: Map<Long, List<Translation>>,
+    val bestHeight: Int,
+    val hasBd: Boolean,
+    val priority: Long,
+    val uncensored: Boolean = false,
+    val censored: Boolean = false,
+) {
+    fun has(episodeId: Long): Boolean = byEpisode.containsKey(episodeId)
+    fun coverage(episodes: List<Episode>): Int = episodes.count { has(it.id) }
+
+    val qualityLabel: String
+        get() = listOfNotNull(
+            bestHeight.takeIf { it > 0 }?.let { "${minOf(it, MAX_STREAM_HEIGHT)}p" },
+            "BD".takeIf { hasBd },
+        ).joinToString(" · ")
+
+    fun toBaseStudio(): Studio = Studio(
+        key = key,
+        kind = kind,
+        author = author,
+        details = details,
+        byEpisode = byEpisode,
+        bestHeight = bestHeight,
+        hasBd = hasBd,
+        priority = priority,
+    )
+}
+
+object H365Studios {
+    fun build(translations: List<Translation>): List<H365Studio> =
+        translations.filter { it.shown }.groupBy { it.pickKey }.map { (key, list) ->
+            val first = list.maxBy { it.priority }
+            val hasUnc = list.any { it.isUncensored }
+            H365Studio(
+                key = key,
+                kind = first.kind,
+                author = first.author,
+                details = list.map { it.details }.filter { it.isNotEmpty() }
+                    .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key.orEmpty(),
+                byEpisode = list.groupBy { it.episodeId },
+                bestHeight = list.maxOf { it.height },
+                hasBd = list.any { it.qualityType == "bd" },
+                priority = list.maxOf { it.priority },
+                uncensored = hasUnc,
+                censored = !hasUnc && list.all { it.isCensored },
+            )
+        }
+
+    fun grouped(studios: List<H365Studio>, episodes: List<Episode>): Map<TranslationKind, List<H365Studio>> =
+        studios.groupBy { it.kind }
+            .mapValues { (_, v) ->
+                v.sortedWith(
+                    compareByDescending<H365Studio> { it.coverage(episodes) }
+                        .thenByDescending { it.uncensored }
+                        .thenBy { it.censored }
+                        .thenByDescending { it.priority },
+                )
+            }
+            .toSortedMap(compareBy { it.ordinal })
+
+    fun choose(
+        studios: List<H365Studio>,
+        pick: String?,
+        preferred: TranslationKind,
+        favourites: Set<String>,
+        episodes: List<Episode>,
+        from: Int,
+    ): H365Studio? {
+        if (studios.isEmpty()) return null
+        studios.firstOrNull { it.key == pick }?.let { return it }
+        val ahead = episodes.drop(from.coerceAtLeast(0)).ifEmpty { episodes }
+        favourites.sortedByDescending { it.startsWith(preferred.name + "|") }
+            .firstNotNullOfOrNull { f -> studios.firstOrNull { it.key == f && it.coverage(ahead) > 0 } }
+            ?.let { return it }
+        val order = listOf(preferred) + TranslationKind.shown.filter { it != preferred }
+        for (k in order) {
+            val best = studios.filter { it.kind == k }
+                .maxWithOrNull(
+                    compareBy<H365Studio> { it.coverage(ahead) }
+                        .thenBy { it.uncensored }
+                        .thenBy { !it.censored }
+                        .thenBy { it.priority },
+                )
+            if (best != null) return best
+        }
+        return null
+    }
+}
+
+// --- H365 Releases Helpers ----------------------------------------------------------------------------
+
+enum class H365ReleaseFilter(val label: String, val apiType: String?) {
+    All("Все", null),
+    Voice("Озвучка", "voiceRu"),
+    Sub("Субтитры", "subRu"),
+    Raw("RAW", "raw"),
+}
+
+data class H365ReleaseEntry(
+    val id: Long,
+    val series: Series,
+    val episodeId: Long,
+    val episodeLabel: String,
+    val kind: TranslationKind,
+    val studioName: String,
+    val uncensored: Boolean,
+    val qualityLabel: String,
+    val addedAt: ZonedDateTime?,
+    val status: ListStatus?,
+) {
+    val isMine: Boolean get() = status == ListStatus.Watching || status == ListStatus.Planned
+}
+
+private val H365_DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+private val H365_RU_LOCALE = Locale.forLanguageTag("ru")
+private val H365_DAY_MONTH_FMT = DateTimeFormatter.ofPattern("d MMMM", H365_RU_LOCALE)
+private val H365_DAY_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
+
+internal fun parseH365DateTime(
+    raw: String?,
+    siteZone: ZoneId = ZoneId.of("Europe/Moscow"),
+    targetZone: ZoneId = ZoneId.systemDefault(),
+): ZonedDateTime? {
+    val s = raw?.trim()?.takeIf { it.length >= 19 }?.take(19) ?: return null
+    return runCatching {
+        LocalDateTime.parse(s, H365_DT_FMT).atZone(siteZone).withZoneSameInstant(targetZone)
+    }.getOrNull()
+}
+
+internal fun buildH365ReleaseEntries(
+    translations: List<Translation>,
+    listed: Map<Long, ListedTitle>,
+    onlyMine: Boolean = false,
+    onlyUncensored: Boolean = false,
+    targetZone: ZoneId = ZoneId.systemDefault(),
+): List<H365ReleaseEntry> {
+    val siteZone = ZoneId.of("Europe/Moscow")
+    val seen = HashSet<String>()
+    val out = ArrayList<H365ReleaseEntry>(translations.size)
+    for (tr in translations) {
+        if (!tr.shown) continue
+        val s = tr.series ?: continue
+        val epId = tr.episode?.id ?: tr.episodeId
+        val unc = tr.isUncensored
+        val key = "${s.id}|$epId|${tr.kind.name}|${tr.author.lowercase()}|$unc"
+        if (!seen.add(key)) continue
+        val status = listed[s.id]?.status
+        val entry = H365ReleaseEntry(
+            id = tr.id,
+            series = s,
+            episodeId = epId,
+            episodeLabel = tr.episode?.label?.takeIf { it.isNotBlank() } ?: "Серия",
+            kind = tr.kind,
+            studioName = tr.author,
+            uncensored = unc,
+            qualityLabel = tr.qualityLabel,
+            addedAt = parseH365DateTime(tr.addedDateTime, siteZone, targetZone),
+            status = status,
+        )
+        if (onlyMine && !entry.isMine) continue
+        if (onlyUncensored && !entry.uncensored) continue
+        out += entry
+    }
+    return out
+}
+
+internal fun groupH365ReleasesByDay(entries: List<H365ReleaseEntry>): List<Pair<LocalDate?, List<H365ReleaseEntry>>> {
+    if (entries.isEmpty()) return emptyList()
+    val grouped = LinkedHashMap<LocalDate?, MutableList<H365ReleaseEntry>>()
+    entries.forEach { e -> grouped.getOrPut(e.addedAt?.toLocalDate()) { mutableListOf() }.add(e) }
+    return grouped.entries.map { it.key to it.value }
+}
+
+internal fun formatH365ReleaseDay(day: LocalDate?, today: LocalDate): String = when (day) {
+    null -> "Недавно"
+    today -> "Сегодня"
+    today.minusDays(1) -> "Вчера"
+    else -> day.format(H365_DAY_MONTH_FMT)
+}
+
+internal fun formatH365RelativeRelease(at: ZonedDateTime, now: ZonedDateTime): String {
+    val mins = Duration.between(at, now).toMinutes()
+    return when {
+        mins < 2 -> "только что"
+        mins < 60 -> "$mins мин назад"
+        mins < 24 * 60 -> "${mins / 60} ч назад"
+        else -> at.format(H365_DAY_TIME_FMT)
+    }
+}
 
 val H365Genres: List<Pair<Int, String>> = listOf(
     51 to "Антропоморфизм",
@@ -193,7 +424,12 @@ class H365Prefs(private val context: Context) {
     private val KEY_SEARCHES = stringPreferencesKey("searches")
     private val KEY_KIND = stringPreferencesKey("preferred_kind")
     private val KEY_PROFILE = stringPreferencesKey("profile")
+    private val KEY_MANUAL_LOGOUT = stringPreferencesKey("manual_logout")
+    private val KEY_FAVORITES = stringPreferencesKey("favorites")
+    private val KEY_FAV_STUDIOS = stringPreferencesKey("fav_studios")
+
     private val historySer = ListSerializer(WatchEntry.serializer())
+    private val favSer = ListSerializer(SavedAnime.serializer())
 
     val unlocked: Flow<Boolean> = context.h365Store.data.map { it[KEY_UNLOCKED] == "1" }.distinctUntilChanged()
     suspend fun setUnlocked(on: Boolean) = context.h365Store.edit { if (on) it[KEY_UNLOCKED] = "1" else it.remove(KEY_UNLOCKED) }
@@ -209,6 +445,9 @@ class H365Prefs(private val context: Context) {
 
     val quickEntry: Flow<Boolean> = context.h365Store.data.map { it[KEY_QUICK_ENTRY] == "1" }.distinctUntilChanged()
     suspend fun setQuickEntry(on: Boolean) = context.h365Store.edit { if (on) it[KEY_QUICK_ENTRY] = "1" else it.remove(KEY_QUICK_ENTRY) }
+
+    val manualLogout: Flow<Boolean> = context.h365Store.data.map { it[KEY_MANUAL_LOGOUT] == "1" }.distinctUntilChanged()
+    suspend fun setManualLogout(on: Boolean) = context.h365Store.edit { if (on) it[KEY_MANUAL_LOGOUT] = "1" else it.remove(KEY_MANUAL_LOGOUT) }
 
     val mirror: Flow<String?> = context.h365Store.data.map { it[KEY_MIRROR] }.distinctUntilChanged()
     suspend fun setMirror(host: String?) = context.h365Store.edit { if (host == null) it.remove(KEY_MIRROR) else it[KEY_MIRROR] = host }
@@ -260,6 +499,23 @@ class H365Prefs(private val context: Context) {
         if (next.isEmpty()) p.remove(KEY_HISTORY) else p[KEY_HISTORY] = AppJson.encodeToString(historySer, next)
     }
 
+    suspend fun restoreHistoryEntries(entries: List<WatchEntry>, pick: String?) = context.h365Store.edit { p ->
+        if (entries.isNotEmpty()) {
+            val cur = p[KEY_HISTORY]?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList()
+            val merged = (entries + cur.filterNot { old -> entries.any { it.sameEpisodeAs(old) } })
+                .sortedByDescending { it.updatedAt }
+                .take(150)
+            p[KEY_HISTORY] = AppJson.encodeToString(historySer, merged)
+        }
+        val animeId = entries.firstOrNull()?.animeId
+        if (!pick.isNullOrBlank() && !animeId.isNullOrBlank()) {
+            val curPicks = p[KEY_PICKS]?.lines().orEmpty().filter { '\t' in it }
+                .associate { it.substringBefore('\t') to it.substringAfter('\t') }
+            p[KEY_PICKS] = (curPicks + (animeId to pick)).entries.toList().takeLast(300)
+                .joinToString("\n") { "${it.key}\t${it.value}" }
+        }
+    }
+
     val picks: Flow<Map<String, String>> = context.h365Store.data
         .map { raw ->
             raw[KEY_PICKS]?.lines().orEmpty().filter { '\t' in it }
@@ -273,6 +529,38 @@ class H365Prefs(private val context: Context) {
             .associate { it.substringBefore('\t') to it.substringAfter('\t') }
         val next = cur + (animeId to key)
         p[KEY_PICKS] = next.entries.toList().takeLast(300).joinToString("\n") { "${it.key}\t${it.value}" }
+    }
+
+    val favorites: Flow<List<SavedAnime>> = context.h365Store.data
+        .map { raw -> raw[KEY_FAVORITES]?.let { runCatching { AppJson.decodeFromString(favSer, it) }.getOrNull() } ?: emptyList() }
+        .distinctUntilChanged()
+
+    suspend fun toggleFavorite(item: SavedAnime): Boolean {
+        var added = false
+        context.h365Store.edit { p ->
+            val cur = p[KEY_FAVORITES]?.let { runCatching { AppJson.decodeFromString(favSer, it) }.getOrNull() } ?: emptyList()
+            val exists = cur.any { it.id == item.id }
+            val next = if (exists) cur.filterNot { it.id == item.id } else { added = true; listOf(item) + cur }
+            if (next.isEmpty()) p.remove(KEY_FAVORITES) else p[KEY_FAVORITES] = AppJson.encodeToString(favSer, next)
+        }
+        return added
+    }
+
+    val favouriteStudios: Flow<Set<String>> = context.h365Store.data
+        .map { raw -> raw[KEY_FAV_STUDIOS]?.lines()?.filter(String::isNotBlank)?.toSet() ?: emptySet() }
+        .distinctUntilChanged()
+
+    suspend fun toggleFavouriteStudio(key: String): Boolean {
+        var added = false
+        context.h365Store.edit { p ->
+            val cur = p[KEY_FAV_STUDIOS]?.lines()?.filter(String::isNotBlank)?.toMutableSet() ?: LinkedHashSet()
+            if (!cur.remove(key)) {
+                cur.add(key)
+                added = true
+            }
+            if (cur.isEmpty()) p.remove(KEY_FAV_STUDIOS) else p[KEY_FAV_STUDIOS] = cur.joinToString("\n")
+        }
+        return added
     }
 
     val recentSearches: Flow<List<String>> = context.h365Store.data
@@ -350,7 +638,9 @@ class H365Api(
         private const val BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Mobile Safari/537.36"
         private const val RELEASE_FIELDS =
-            "id,episodeId,seriesId,type,typeKind,typeLang,authorsSummary,qualityType,addedDateTime,isActive,title,series,episode"
+            "id,episodeId,seriesId,type,typeKind,typeLang,authorsSummary,qualityType,addedDateTime,isActive,title,series,episode,duration,height"
+        private const val TRANSLATION_FIELDS =
+            "id,episodeId,type,typeKind,typeLang,authorsSummary,height,priority,isActive,qualityType,duration,title"
     }
 
     private val authStore = context.getSharedPreferences("h365_auth", Context.MODE_PRIVATE)
@@ -358,10 +648,15 @@ class H365Api(
     @Volatile private var activeHost: String = H365_BUILTIN_MIRRORS.first()
     private val tokenLock = Mutex()
     private val resolveLock = Mutex()
+    private val reqGate = Semaphore(3)
 
-    private val seriesCache = ConcurrentHashMap<Long, Series>()
+    private val seriesCache = CoalescedCache<Long, Series>(maxSize = 64, ttlMs = 5 * 60_000L)
+    private val translationsCache = CoalescedCache<Long, List<Translation>>(maxSize = 32, ttlMs = 5 * 60_000L)
+    private val airedCountCache = CoalescedCache<Long, Int>(maxSize = 128, ttlMs = 5 * 60_000L)
+
     private val listSer = ListSerializer(Series.serializer())
     private val trListSer = ListSerializer(Translation.serializer())
+    private val epListSer = ListSerializer(Episode.serializer())
     private val apiListEntries = ListSerializer(AnimeListEntry.serializer())
 
     fun isSiteHost(host: String?): Boolean =
@@ -418,8 +713,13 @@ class H365Api(
         saveToken(null)
     }
 
+    fun peekSeries(id: Long): Series? = seriesCache.peek(id)
+    fun peekTranslations(seriesId: Long): List<Translation>? = translationsCache.peek(seriesId)
+
     fun clearCaches() {
         seriesCache.clear()
+        translationsCache.clear()
+        airedCountCache.clear()
     }
 
     fun logout() {
@@ -432,13 +732,27 @@ class H365Api(
         if (isDeprecatedH365Host(host)) return@withContext MirrorStatus(host, MirrorHealth.Down, 0L)
         val t0 = System.currentTimeMillis()
         runCatchingCancellable {
-            probeHttp.newCall(Request.Builder().url("https://$host/api/series?limit=1&fields=id").build()).await().use { r ->
+            probeHttp.newCall(
+                Request.Builder().url("https://$host/api/series?limit=1&fields=id,posterUrlSmall,posterUrl").build(),
+            ).await().use { r ->
                 val body = r.body?.string().orEmpty()
                 val ms = System.currentTimeMillis() - t0
                 val health = when {
                     isMirrorBlockedBody(body) -> MirrorHealth.Blocked
                     isMovedH365Body(body) -> MirrorHealth.Down
-                    r.isSuccessful && body.startsWith("{\"data\"") -> if (ms > 2500) MirrorHealth.Slow else MirrorHealth.Ok
+                    r.isSuccessful && body.startsWith("{\"data\"") -> {
+                        val posterUrl = runCatching {
+                            val item = AppJson.parseToJsonElement(body).jsonObject["data"]?.jsonArray?.firstOrNull()?.jsonObject
+                            item?.get("posterUrlSmall")?.jsonPrimitive?.contentOrNull
+                                ?: item?.get("posterUrl")?.jsonPrimitive?.contentOrNull
+                        }.getOrNull()
+                        val posterOk = if (posterUrl.isNullOrBlank()) true else runCatching {
+                            probeHttp.newCall(Request.Builder().url(normalizeH365PosterUrl(posterUrl) ?: posterUrl).head().build()).await().use { pr ->
+                                pr.isSuccessful && pr.header("Content-Type")?.startsWith("image/", ignoreCase = true) == true
+                            }
+                        }.getOrDefault(false)
+                        if (!posterOk) MirrorHealth.Down else if (ms > 2500) MirrorHealth.Slow else MirrorHealth.Ok
+                    }
                     else -> MirrorHealth.Down
                 }
                 MirrorStatus(host, health, ms)
@@ -510,7 +824,19 @@ class H365Api(
         }
     }
 
-    suspend fun subtitles(url: String): String = text(Request.Builder().url(url).build())
+    suspend fun subtitles(url: String): String = mirrored { base ->
+        val rawUrl = SitePages.resolve(base, url).toHttpUrl()
+        val token = if (isSiteHost(rawUrl.host) && rawUrl.queryParameter("access_token").isNullOrBlank()) {
+            accessToken?.takeIf { it.isNotBlank() }
+                ?: if (cookies.header().isNotEmpty()) runCatchingCancellable { ensureAccessToken() }.getOrNull() else null
+        } else null
+        val reqUrl = if (!token.isNullOrBlank()) {
+            rawUrl.newBuilder().addQueryParameter("access_token", token).build()
+        } else rawUrl
+        val body = text(Request.Builder().url(reqUrl).build())
+        if (isHtmlResponse(body)) throw ApiError("Сервер вернул HTML вместо субтитров")
+        body
+    }
 
     private suspend fun post(path: String, form: Map<String, String>): String = mirrored { base ->
         suspend fun send(): String {
@@ -547,16 +873,18 @@ class H365Api(
 
     private suspend fun <T> apiRequest(
         path: String,
-        ser: kotlinx.serialization.KSerializer<T>,
+        ser: KSerializer<T>,
         method: String = "GET",
         requireToken: Boolean = false,
         optionalToken: Boolean = false,
+        explicitToken: String? = null,
         queryParams: Map<String, String> = emptyMap(),
         jsonBody: String? = null,
     ): T {
         var retriedToken = false
         while (true) {
             val token = when {
+                explicitToken != null -> explicitToken
                 requireToken -> ensureAccessToken(forceRefresh = retriedToken)
                 optionalToken -> accessToken?.takeIf { it.isNotBlank() }
                 else -> null
@@ -566,9 +894,10 @@ class H365Api(
                     val urlBuilder = "$base/api$path".toHttpUrl().newBuilder()
                     if (token != null) urlBuilder.addQueryParameter("access_token", token)
                     queryParams.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
-                    val rb = Request.Builder().url(urlBuilder.build())
+                    val rb = Request.Builder().url(urlBuilder.build()).header("Accept", "application/json")
                     when (method) {
                         "GET" -> rb.get()
+                        "DELETE" -> if (jsonBody != null) rb.delete(jsonBody.toRequestBody(JSON_MEDIA)) else rb.delete()
                         "POST" -> rb.post((jsonBody ?: "").toRequestBody(if (jsonBody != null) JSON_MEDIA else null))
                         "PATCH" -> rb.patch((jsonBody ?: "{}").toRequestBody(JSON_MEDIA))
                         else -> rb.method(method, jsonBody?.toRequestBody(JSON_MEDIA))
@@ -585,26 +914,39 @@ class H365Api(
                                 throw SubscriptionRequired()
                             path != "/login" && code == 403 && (requireToken || msg.contains("login", true) || msg.contains("authorization", true)) ->
                                 throw IOException("TOKEN_REJECTED:$msg")
-                            else -> throw ApiError(msg.ifBlank { "Ошибка сервера ($code)" })
+                            code == 404 -> throw ApiHttpError(404, "Не найдено на Hentai 365")
+                            code == 409 -> throw ApiHttpError(409, msg.ifBlank { "Конфликт данных ($code)" })
+                            else -> throw ApiHttpError(code, msg.ifBlank { "Ошибка сервера ($code)" })
                         }
                     }
                     AppJson.decodeFromJsonElement(ser, root["data"] ?: throw ApiError("Пустой ответ сервера"))
                 }
             }
             val err = result.exceptionOrNull()
-            if (err is IOException && err.message?.startsWith("TOKEN_REJECTED:") == true &&
+            if (explicitToken == null && err is IOException && err.message?.startsWith("TOKEN_REJECTED:") == true &&
                 (requireToken || optionalToken) && !retriedToken && cookies.header().isNotEmpty()
             ) {
                 retriedToken = true
                 saveToken(null)
                 continue
             }
-            if (err is IOException && err.message?.startsWith("TOKEN_REJECTED:") == true) {
+            if (explicitToken == null && err is IOException && err.message?.startsWith("TOKEN_REJECTED:") == true) {
                 saveToken(null)
                 throw ApiError("Войдите в аккаунт H365 заново")
             }
             return result.getOrThrow()
         }
+    }
+
+    /** Verifies a token from the main Anime 365 account against H365 before adopting it. */
+    suspend fun verifyAndAdoptToken(token: String): Profile? {
+        val clean = token.trim().takeIf { it.isNotBlank() } ?: return null
+        val u = runCatchingCancellable {
+            apiRequest("/me", ApiUser.serializer(), explicitToken = clean)
+        }.getOrNull() ?: return null
+        if (!u.isLogined || u.id <= 0L) return null
+        saveToken(clean)
+        return resolveProfile(u)
     }
 
     suspend fun login(email: String, password: String): Profile {
@@ -615,6 +957,11 @@ class H365Api(
                 AccessTokenData.serializer(),
                 queryParams = mapOf("app" to Anime365.APP_ID, "email" to clean, "password" to password),
             )
+        } catch (e: ApiHttpError) {
+            if (e.code == 403 || e.message?.contains("Wrong E-mail", true) == true || e.message?.contains("Неверн", true) == true) {
+                throw InvalidCredentials()
+            }
+            throw e
         } catch (e: ApiError) {
             if (e.message?.contains("Wrong E-mail", true) == true || e.message?.contains("Неверн", true) == true) {
                 throw InvalidCredentials()
@@ -630,13 +977,7 @@ class H365Api(
         return profile() ?: throw ApiError("Не получилось получить профиль")
     }
 
-    suspend fun profile(): Profile? {
-        if (!hasSession()) return null
-        if (accessToken.isNullOrBlank() && cookies.header().isNotEmpty()) {
-            runCatchingCancellable { ensureAccessToken() }
-        }
-        val u = runCatchingCancellable { apiRequest("/me", ApiUser.serializer(), optionalToken = true) }.getOrNull() ?: return null
-        if (!u.isLogined || u.id <= 0L) return null
+    private suspend fun resolveProfile(u: ApiUser): Profile {
         val subUntil = if (u.isPremium) u.premiumUntil?.let { SitePages.parseSubscriptionUntil(it) } else null
         val avatar = (u.avatarUrl ?: u.avatar)?.takeIf { it.isNotBlank() }?.let { raw ->
             mirrored { base -> normalizeH365PosterUrl(SitePages.resolve(base, raw)) }
@@ -648,36 +989,109 @@ class H365Api(
         return Profile(u.id, u.name.ifBlank { "Профиль" }, avatar, u.isPremium, subUntil)
     }
 
+    suspend fun profile(): Profile? {
+        if (!hasSession()) return null
+        if (accessToken.isNullOrBlank() && cookies.header().isNotEmpty()) {
+            runCatchingCancellable { ensureAccessToken() }
+        }
+        val u = runCatchingCancellable { apiRequest("/me", ApiUser.serializer(), optionalToken = true) }.getOrNull() ?: return null
+        if (!u.isLogined || u.id <= 0L) return null
+        return resolveProfile(u)
+    }
+
     suspend fun catalog(
-        search: String? = null,
-        genreId: Int? = null,
-        sort: String = "popularity",
+        query: String = "",
         offset: Int = 0,
-        limit: Int = 24,
+        limit: Int = 30,
+        type: String? = null,
+        airing: Boolean = false,
+        year: Int? = null,
+        genre: Int? = null,
+        genreIds: Set<Int> = emptySet(),
     ): List<Series> {
         val q = buildMap {
             put("fields", Anime365.CARD_FIELDS)
             put("limit", limit.toString())
             put("offset", offset.toString())
-            if (!search.isNullOrBlank()) put("query", search.trim())
-            if (genreId != null) put("genres", genreId.toString())
-            when (sort) {
-                "score" -> put("sort", "myAnimeListScore")
-                "new" -> put("sort", "year")
-                else -> put("sort", "myAnimeListScore")
+            if (query.isNotBlank()) put("query", query.trim())
+            type?.takeIf { it.isNotBlank() }?.let { put("type", it) }
+            if (airing) put("isAiring", "1")
+            year?.let { put("year", it.toString()) }
+            val genres = genreIds.filter { it > 0 }.sorted().ifEmpty { listOfNotNull(genre?.takeIf { it > 0 }) }
+            when {
+                genres.size == 1 -> put("chips", "genre=${genres.first()}")
+                genres.size > 1 -> put("chips", "genre@=${genres.joinToString(",")};genre_op=and")
             }
         }
         return apiRequest("/series", listSer, queryParams = q).map { it.normalizedH365() }
     }
 
-    suspend fun series(id: Long): Series {
-        seriesCache[id]?.let { return it }
-        val s = apiRequest("/series/$id", Series.serializer()).normalizedH365()
-        seriesCache[id] = s
-        return s
+    suspend fun cards(ids: List<Long>): List<Series> = coroutineScope {
+        ids.distinct().chunked(40).map { chunk ->
+            async {
+                reqGate.withPermit {
+                    runCatchingCancellable {
+                        val qs = buildString {
+                            append("fields=").append(Anime365.CARD_FIELDS)
+                            append("&limit=").append(chunk.size)
+                            chunk.forEach { append("&id[]=").append(it) }
+                        }
+                        apiRequest("/series?$qs", listSer).map { it.normalizedH365() }
+                    }.getOrDefault(emptyList())
+                }
+            }
+        }.awaitAll().flatten()
+    }
+
+    suspend fun series(id: Long, force: Boolean = false): Series = seriesCache.getOrFetch(id, force) {
+        apiRequest("/series/$id", Series.serializer()).normalizedH365()
     }
 
     suspend fun episode(id: Long): Episode = apiRequest("/episodes/$id", Episode.serializer())
+
+    suspend fun translationsBySeries(seriesId: Long, force: Boolean = false): List<Translation> =
+        translationsCache.getOrFetch(seriesId, force) {
+            val out = ArrayList<Translation>()
+            var afterId = 0L
+            while (true) {
+                val q = buildMap {
+                    put("seriesId", seriesId.toString())
+                    put("isActive", "1")
+                    put("limit", "1000")
+                    put("fields", TRANSLATION_FIELDS)
+                    if (afterId > 0L) put("afterId", afterId.toString())
+                }
+                val page = apiRequest("/translations", trListSer, queryParams = q)
+                out += page
+                val lastId = page.maxOfOrNull { it.id } ?: break
+                if (page.size < 1000 || lastId <= afterId) break
+                afterId = lastId
+            }
+            out
+        }
+
+    suspend fun airedEpisodeCount(seriesId: Long): Int {
+        peekSeries(seriesId)?.episodes?.let { return countAiredEpisodes(it) }
+        return airedCountCache.getOrFetch(seriesId) {
+            val fields = "id,episodeType,episodeInt,isActive"
+            val out = ArrayList<Episode>()
+            var offset = 0
+            while (offset < 5000) {
+                val q = mapOf(
+                    "seriesId" to seriesId.toString(),
+                    "isActive" to "1",
+                    "limit" to "1000",
+                    "offset" to offset.toString(),
+                    "fields" to fields,
+                )
+                val page = apiRequest("/episodes", epListSer, queryParams = q)
+                out += page
+                if (page.size < 1000) break
+                offset += page.size
+            }
+            countAiredEpisodes(out)
+        }
+    }
 
     suspend fun recentTranslations(type: String? = null, limit: Int = 30, offset: Int = 0): List<Translation> {
         val q = buildMap {
@@ -688,7 +1102,7 @@ class H365Api(
         }
         return apiRequest("/translations", trListSer, queryParams = q)
             .map { tr -> tr.copy(series = tr.series?.normalizedH365()) }
-            .filter { it.series != null && it.isActive == 1 }
+            .filter { it.shown && it.series != null }
     }
 
     suspend fun embed(translationId: Long): Embed =
@@ -712,35 +1126,65 @@ class H365Api(
         return out
     }
 
-    suspend fun setListRecord(seriesId: Long, status: ListStatus?, watched: Int, score: Int?): ListEntry? {
+    suspend fun setListRecord(
+        seriesId: Long,
+        status: ListStatus?,
+        watched: Int,
+        score: Int?,
+        existsHint: Boolean = true,
+    ): ListEntry? {
         if (status == null) {
-            apiRequest("/me/anime-list/$seriesId", JsonElement.serializer(), method = "DELETE", requireToken = true)
+            try {
+                apiRequest("/me/anime-list/$seriesId", JsonElement.serializer(), method = "DELETE", requireToken = true)
+            } catch (e: ApiHttpError) {
+                if (e.code != 404) throw e
+            }
             return null
         }
-        val body = buildJsonObject {
+        val patchBody = buildJsonObject {
             put("status", status.apiName)
             put("episodes", watched.coerceAtLeast(0))
-            if (score != null && score in 1..10) put("score", score) else put("score", JsonNull)
+            if (score != null && score in 1..10) put("score", score) else put("score", 0)
         }.toString()
-        return apiRequest(
-            "/me/anime-list/$seriesId",
-            AnimeListEntry.serializer(),
-            method = "PATCH",
-            requireToken = true,
-            jsonBody = body,
-        ).toListEntry()
+        val postBody = buildJsonObject {
+            put("seriesId", seriesId)
+            put("status", status.apiName)
+            put("episodes", watched.coerceAtLeast(0))
+            if (score != null && score in 1..10) put("score", score) else put("score", 0)
+        }.toString()
+        val saved = if (existsHint) {
+            try {
+                apiRequest("/me/anime-list/$seriesId", AnimeListEntry.serializer(), method = "PATCH", requireToken = true, jsonBody = patchBody)
+            } catch (e: ApiHttpError) {
+                if (e.code != 404) throw e
+                apiRequest("/me/anime-list", AnimeListEntry.serializer(), method = "POST", requireToken = true, jsonBody = postBody)
+            }
+        } else {
+            try {
+                apiRequest("/me/anime-list", AnimeListEntry.serializer(), method = "POST", requireToken = true, jsonBody = postBody)
+            } catch (e: ApiHttpError) {
+                if (e.code != 409) throw e
+                apiRequest("/me/anime-list/$seriesId", AnimeListEntry.serializer(), method = "PATCH", requireToken = true, jsonBody = patchBody)
+            }
+        }
+        return saved.toListEntry()
     }
 
     suspend fun markWatched(translationId: Long): ListEntry? =
-        runCatching {
-            apiRequest("/translations/$translationId/watched", AnimeListEntry.serializer(), method = "POST", requireToken = true).toListEntry()
-        }.getOrNull()
+        apiRequest(
+            "/translations/$translationId/watched",
+            WatchedResult.serializer(),
+            method = "POST",
+            requireToken = true,
+        ).userRate?.toListEntry()
 }
 
 class H365Vault(
     private val app: Application,
     http: OkHttpClient,
     private val scope: CoroutineScope,
+    private val mainTokenProvider: suspend () -> String? = { null },
+    val mainAccount: StateFlow<AccountState> = MutableStateFlow(AccountState.SignedOut),
 ) {
     val prefs = H365Prefs(app)
     val api = H365Api(app, http, prefs)
@@ -753,12 +1197,22 @@ class H365Vault(
     val history: StateFlow<List<WatchEntry>> = prefs.history.stateIn(scope, SharingStarted.Eagerly, emptyList())
     val picks: StateFlow<Map<String, String>> = prefs.picks.stateIn(scope, SharingStarted.Eagerly, emptyMap())
     val recentSearches: StateFlow<List<String>> = prefs.recentSearches.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val favorites: StateFlow<List<SavedAnime>> = prefs.favorites.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val favouriteStudios: StateFlow<Set<String>> = prefs.favouriteStudios.stateIn(scope, SharingStarted.Eagerly, emptySet())
 
     private val _account = MutableStateFlow<AccountState>(AccountState.Unknown)
     val account: StateFlow<AccountState> = _account
 
+    private val _listsState = MutableStateFlow(ListsState())
+    val listsState: StateFlow<ListsState> = _listsState
+
     private val _lists = MutableStateFlow<Map<Long, ListEntry>>(emptyMap())
     val lists: StateFlow<Map<Long, ListEntry>> = _lists
+
+    private var listsJob: Job? = null
+    private var cardsJob: Job? = null
+    private var airedJob: Job? = null
+    private val reqGate = Semaphore(3)
 
     /** Prevents auto-lock from closing H365 when handing off directly into PlayerActivity. */
     @Volatile var launchingPlayer: Boolean = false
@@ -783,8 +1237,20 @@ class H365Vault(
     fun refreshAccount() {
         scope.launch {
             if (!api.hasSession()) {
+                if (!prefs.manualLogout.first()) {
+                    val token = runCatchingCancellable { mainTokenProvider() }.getOrNull()
+                    if (!token.isNullOrBlank()) {
+                        val adopted = runCatchingCancellable { api.verifyAndAdoptToken(token) }.getOrNull()
+                        if (adopted != null) {
+                            prefs.setProfile(adopted)
+                            _account.value = AccountState.SignedIn(adopted)
+                            refreshLists(countAiredNow = true)
+                            return@launch
+                        }
+                    }
+                }
                 _account.value = AccountState.SignedOut
-                _lists.value = emptyMap()
+                clearListsState()
                 return@launch
             }
             prefs.profile.first()?.let { _account.value = AccountState.SignedIn(it) }
@@ -792,18 +1258,33 @@ class H365Vault(
             if (p != null) {
                 prefs.setProfile(p)
                 _account.value = AccountState.SignedIn(p)
-                refreshLists()
+                refreshLists(countAiredNow = true)
             } else {
                 _account.value = AccountState.SignedOut
+                clearListsState()
             }
         }
     }
 
-    suspend fun login(email: String, password: String): Profile {
-        val p = api.login(email, password)
+    suspend fun linkMainAccount(): Result<Profile> {
+        val token = runCatchingCancellable { mainTokenProvider() }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(ApiError("Основной аккаунт Anime 365 не авторизован"))
+        val p = runCatchingCancellable { api.verifyAndAdoptToken(token) }.getOrNull()
+            ?: return Result.failure(ApiError("Не удалось подтвердить сессию на Hentai 365"))
+        prefs.setManualLogout(false)
         prefs.setProfile(p)
         _account.value = AccountState.SignedIn(p)
-        refreshLists()
+        refreshLists(countAiredNow = true)
+        return Result.success(p)
+    }
+
+    suspend fun login(email: String, password: String): Profile {
+        val p = api.login(email, password)
+        prefs.setManualLogout(false)
+        prefs.setProfile(p)
+        _account.value = AccountState.SignedIn(p)
+        refreshLists(countAiredNow = true)
         return p
     }
 
@@ -811,9 +1292,10 @@ class H365Vault(
         api.adoptCookies(cookieHeader)
         val p = api.profile()
         if (p != null) {
+            prefs.setManualLogout(false)
             prefs.setProfile(p)
             _account.value = AccountState.SignedIn(p)
-            refreshLists()
+            refreshLists(countAiredNow = true)
         }
         return p
     }
@@ -821,31 +1303,195 @@ class H365Vault(
     fun logout() {
         api.logout()
         _account.value = AccountState.SignedOut
-        _lists.value = emptyMap()
-        scope.launch { prefs.setProfile(null) }
+        clearListsState()
+        scope.launch {
+            prefs.setManualLogout(true)
+            prefs.setProfile(null)
+        }
     }
 
-    fun refreshLists() {
-        scope.launch {
-            if (!api.hasSession()) return@launch
-            runCatchingCancellable { api.allLists() }.onSuccess { entries ->
-                _lists.value = entries.associateBy { it.seriesId }
+    private fun clearListsState() {
+        listsJob?.cancel()
+        cardsJob?.cancel()
+        airedJob?.cancel()
+        _lists.value = emptyMap()
+        _listsState.value = ListsState()
+    }
+
+    fun refreshLists(countAiredNow: Boolean = false) {
+        if (!api.hasSession()) return
+        if (listsJob?.isActive == true) return
+        _listsState.update { it.copy(loading = true) }
+        listsJob = scope.launch {
+            runCatchingCancellable { api.allLists() }
+                .onSuccess { entries ->
+                    val known = _listsState.value.titles
+                    _lists.value = entries.associateBy { it.seriesId }
+                    val merged = LinkedHashMap<Long, ListedTitle>(entries.size)
+                    entries.forEach { e ->
+                        val old = known[e.seriesId]
+                        val card = old?.series ?: api.peekSeries(e.seriesId)?.copy(episodes = null, descriptions = null)
+                        merged[e.seriesId] = ListedTitle(e, card, old?.aired)
+                    }
+                    _listsState.update {
+                        it.copy(loading = false, loaded = true, error = null, titles = merged, updatedAt = System.currentTimeMillis())
+                    }
+                    hydrateCards()
+                    if (countAiredNow) countWatchingAired()
+                }
+                .onFailure { err ->
+                    _listsState.update { it.copy(loading = false, error = err.message) }
+                }
+        }
+    }
+
+    fun refreshListsIfStale(maxAgeMs: Long = 120_000L) {
+        val st = _listsState.value
+        if (!st.loading && System.currentTimeMillis() - st.updatedAt > maxAgeMs) refreshLists(countAiredNow = true)
+    }
+
+    private fun hydrateCards() {
+        if (cardsJob?.isActive == true) return
+        cardsJob = scope.launch {
+            val tried = HashSet<Long>()
+            while (api.hasSession()) {
+                val ids = _listsState.value.titles.values
+                    .filter { it.series == null && it.entry.seriesId !in tried }
+                    .map { it.entry.seriesId }
+                    .take(120)
+                if (ids.isEmpty()) break
+                tried.addAll(ids)
+                val cards = api.cards(ids)
+                if (cards.isEmpty()) break
+                _listsState.update { s ->
+                    val updated = LinkedHashMap(s.titles)
+                    cards.forEach { card ->
+                        val t = updated[card.id] ?: return@forEach
+                        if (t.series == null) updated[card.id] = t.copy(series = card)
+                    }
+                    s.copy(titles = updated)
+                }
             }
         }
     }
 
-    suspend fun updateList(seriesId: Long, status: ListStatus?, watched: Int, score: Int?) {
-        val saved = api.setListRecord(seriesId, status, watched, score)
-        _lists.value = if (status == null) _lists.value - seriesId
-        else if (saved != null) _lists.value + (seriesId to saved)
-        else _lists.value
+    private fun countWatchingAired() {
+        if (airedJob?.isActive == true) return
+        airedJob = scope.launch {
+            val targets = _listsState.value.titles.values.filter { it.airing && it.status == ListStatus.Watching }
+            if (targets.isEmpty()) return@launch
+            targets.chunked(6).forEach { chunk ->
+                val batch = ConcurrentHashMap<Long, Int>()
+                coroutineScope {
+                    chunk.map { t ->
+                        async {
+                            reqGate.withPermit {
+                                runCatchingCancellable { api.airedEpisodeCount(t.entry.seriesId) }.getOrNull()
+                            }?.let { n -> batch[t.entry.seriesId] = n }
+                        }
+                    }.awaitAll()
+                }
+                if (batch.isNotEmpty()) {
+                    _listsState.update { s ->
+                        val updated = LinkedHashMap(s.titles)
+                        batch.forEach { (id, n) ->
+                            val cur = updated[id] ?: return@forEach
+                            updated[id] = cur.copy(aired = n)
+                        }
+                        s.copy(titles = updated)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun updateList(
+        seriesId: Long,
+        status: ListStatus?,
+        watched: Int,
+        score: Int?,
+        series: Series? = null,
+        title: String = "",
+    ): Result<Unit> {
+        val before = _listsState.value.titles[seriesId]
+        val beforeEntry = _lists.value[seriesId]
+        val existsHint = before != null
+
+        // Optimistic local update
+        if (status == null) {
+            _lists.value = _lists.value - seriesId
+            _listsState.update { it.copy(titles = it.titles - seriesId) }
+        } else {
+            val optEntry = (before?.entry ?: ListEntry(seriesId, series?.title ?: title, 0, series?.numberOfEpisodes?.takeIf { it > 0 }, null))
+                .copy(status = status, watched = watched, score = score)
+            val optSeries = before?.series ?: series?.copy(episodes = null, descriptions = null)
+            _lists.value = _lists.value + (seriesId to optEntry)
+            _listsState.update {
+                it.copy(titles = it.titles + (seriesId to ListedTitle(optEntry, optSeries, before?.aired)))
+            }
+        }
+
+        return runCatchingCancellable {
+            val saved = api.setListRecord(seriesId, status, watched, score, existsHint = existsHint)
+            if (status == null) {
+                _lists.value = _lists.value - seriesId
+                _listsState.update { it.copy(titles = it.titles - seriesId) }
+            } else if (saved != null) {
+                val cur = _listsState.value.titles[seriesId]
+                _lists.value = _lists.value + (seriesId to saved)
+                _listsState.update {
+                    it.copy(titles = it.titles + (seriesId to ListedTitle(saved, cur?.series ?: series, cur?.aired)))
+                }
+            }
+        }.onFailure {
+            // Rollback on failure
+            if (before != null) {
+                _listsState.update { s -> s.copy(titles = s.titles + (seriesId to before)) }
+            } else {
+                _listsState.update { s -> s.copy(titles = s.titles - seriesId) }
+            }
+            if (beforeEntry != null) _lists.value = _lists.value + (seriesId to beforeEntry)
+            else _lists.value = _lists.value - seriesId
+        }
+    }
+
+    suspend fun bump(seriesId: Long): Result<Unit> {
+        val cur = _listsState.value.titles[seriesId] ?: return Result.failure(ApiError("Тайтл не в списке"))
+        val nextWatched = cur.entry.watched + 1
+        val total = cur.total
+        val completed = total != null && !cur.airing && nextWatched >= total
+        val clamped = if (total != null) minOf(nextWatched, total) else nextWatched
+        return updateList(
+            seriesId = seriesId,
+            status = if (completed) ListStatus.Completed else cur.status,
+            watched = clamped,
+            score = cur.entry.score,
+            series = cur.series,
+            title = cur.entry.title,
+        )
+    }
+
+    suspend fun markWatched(translationId: Long) {
+        if (!api.hasSession()) return
+        runCatchingCancellable { api.markWatched(translationId) }
+            .onSuccess { entry ->
+                if (entry != null) {
+                    val cur = _listsState.value.titles[entry.seriesId]
+                    _lists.value = _lists.value + (entry.seriesId to entry)
+                    _listsState.update {
+                        it.copy(titles = it.titles + (entry.seriesId to ListedTitle(entry, cur?.series, cur?.aired)))
+                    }
+                } else {
+                    refreshLists()
+                }
+            }
     }
 
     suspend fun wipeAll() {
         api.logout()
         prefs.clearAll()
         _account.value = AccountState.SignedOut
-        _lists.value = emptyMap()
+        clearListsState()
         clearImageMemoryCache()
         runCatching { app.cacheDir.resolve("h365_subs").deleteRecursively() }
     }
