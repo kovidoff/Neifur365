@@ -195,6 +195,7 @@ class Container(app: Application) {
         scope = scope,
         mainTokenProvider = { a365.currentAccessToken() },
         mainAccount = account.state,
+        online = online,
     )
 
     private val outboxLock = Mutex()
@@ -312,7 +313,7 @@ class Container(app: Application) {
         PlaySession(anime, episodes, index, pick, pickName, account.profile?.id, account.generation)
 
     fun playbackPrivate(anime: AnimeStub, episodes: List<Episode>, index: Int, pick: String?, pickName: String?) =
-        PlaySession(anime, episodes, index, pick, pickName, (h365.account.value as? AccountState.SignedIn)?.profile?.id, 0L, isPrivate = true)
+        PlaySession(anime, episodes, index, pick, pickName, (h365.account.value as? AccountState.SignedIn)?.profile?.id, h365.generation, isPrivate = true)
 
     /** The player just closed: the main screen re-seats the system bars once it is back in portrait. */
     @Volatile var reseatBars = false

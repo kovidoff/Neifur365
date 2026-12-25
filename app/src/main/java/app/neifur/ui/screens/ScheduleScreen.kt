@@ -60,6 +60,9 @@ import app.neifur.data.shikimori.Anime
 import app.neifur.nfViewModel
 import app.neifur.ui.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.Duration
@@ -169,6 +172,7 @@ private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
 private val DATE_FMT = DateTimeFormatter.ofPattern("d MMMM", RU)
 private val FULL_DAY_FMT = DateTimeFormatter.ofPattern("EEEE, d MMMM", RU)
 
+@OptIn(kotlinx.coroutines.FlowPreview::class)
 class ScheduleVm(private val c: Container) : ViewModel() {
     val lists = c.lists.state
     val state = MutableStateFlow<Load<List<Anime>>>(Load.Loading)
@@ -177,6 +181,9 @@ class ScheduleVm(private val c: Container) : ViewModel() {
     var onlyMine by mutableStateOf(false)
         private set
     var selectedIdx by mutableIntStateOf(0)
+    var refreshError by mutableStateOf<String?>(null)
+        private set
+    private var loadJob: kotlinx.coroutines.Job? = null
 
     init {
         viewModelScope.launch {
@@ -184,10 +191,13 @@ class ScheduleVm(private val c: Container) : ViewModel() {
         }
         viewModelScope.launch {
             c.shikimori.cachedSchedule()?.takeIf { it.isNotEmpty() }?.let { state.value = Load.Ready(it) }
-            load()
+            lists.map { state ->
+                state.titles.values.filter { it.airing && (it.status == ListStatus.Watching || it.status == ListStatus.Planned) }
+                    .mapNotNull { it.series?.myAnimeListId?.takeIf { id -> id > 0 } }.toSet()
+            }.distinctUntilChanged().debounce(250).collect { load() }
         }
         viewModelScope.launch {
-            c.online.collect { if (it && state.value is Load.Error) load() }
+            c.online.collect { if (it && (state.value is Load.Error || refreshError != null)) load() }
         }
     }
 
@@ -197,17 +207,21 @@ class ScheduleVm(private val c: Container) : ViewModel() {
     }
 
     fun load(pull: Boolean = false) {
-        if (refreshing) return
-        refreshing = (pull && state.value is Load.Ready) || state.value is Load.Error
-        viewModelScope.launch {
+        val force = pull || refreshing
+        loadJob?.cancel()
+        refreshing = (force && state.value is Load.Ready) || state.value is Load.Error
+        refreshError = null
+        loadJob = viewModelScope.launch {
             runCatchingCancellable {
                 val extra = c.lists.state.value.titles.values
                     .filter { it.airing && (it.status == ListStatus.Watching || it.status == ListStatus.Planned) }
                     .mapNotNull { it.series?.myAnimeListId?.takeIf { id -> id > 0 } }
-                c.shikimori.ongoingSchedule(extra, forceRefresh = pull)
+                c.shikimori.ongoingSchedule(extra, forceRefresh = force) {
+                    refreshError = "Не всё расписание удалось обновить"
+                }
             }.fold(
                 { state.value = Load.Ready(it) },
-                { if (state.value !is Load.Ready) state.value = Load.Error(it.userMessage()) },
+                { if (state.value !is Load.Ready) state.value = Load.Error(it.userMessage()) else refreshError = it.userMessage() },
             )
             refreshing = false
         }
@@ -391,6 +405,7 @@ fun ScheduleScreen(open: OpenAnime, onBack: () -> Unit) {
             is Load.Ready -> {
                 NfPullToRefreshBox(
                     isRefreshing = vm.refreshing,
+                    refreshError = vm.refreshError,
                     onRefresh = { vm.load(pull = true) },
                     indicatorTopPadding = 8.dp,
                     modifier = Modifier.weight(1f),

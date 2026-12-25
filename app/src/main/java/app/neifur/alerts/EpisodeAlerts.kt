@@ -27,6 +27,8 @@ import app.neifur.AppActivity
 import app.neifur.R
 import app.neifur.container
 import app.neifur.core.runCatchingCancellable
+import app.neifur.data.AlertCursor
+import app.neifur.data.a365.AccountState
 import app.neifur.data.a365.ListEntry
 import app.neifur.data.a365.ListStatus
 import app.neifur.data.a365.Picker
@@ -42,6 +44,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -49,18 +53,17 @@ import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-internal fun mergeSeenMarks(
-    baselineSeen: Map<Long, Int>,
-    alertSeen: Map<Long, Int>,
+internal fun <T> mergeSeenMarks(
+    baselineSeen: Map<Long, T>,
+    alertSeen: Map<Long, T>,
     postedSeriesIds: Set<Long>,
     followedIds: Set<Long>,
-): Map<Long, Int> {
-    val merged = HashMap<Long, Int>(baselineSeen.size + alertSeen.size)
+): Map<Long, T> {
+    val merged = HashMap<Long, T>(baselineSeen.size + alertSeen.size)
     baselineSeen.forEach { (id, ep) -> if (id in followedIds) merged[id] = ep }
     alertSeen.forEach { (id, ep) ->
         if (id in followedIds && id in postedSeriesIds) {
-            val prev = merged[id]
-            merged[id] = if (prev != null) maxOf(prev, ep) else ep
+            merged[id] = ep
         }
     }
     return merged
@@ -159,7 +162,7 @@ object EpisodeAlerts {
         if (!c.a365.hasSession()) return@withLock emptyList()
         val ownerId = c.account.profile?.id ?: return@withLock emptyList()
         val ownerGen = c.account.generation
-        fun stillOwner() = c.account.profile?.id == ownerId && c.account.generation == ownerGen
+        fun stillOwner() = !c.account.unconfirmed && c.account.profile?.id == ownerId && c.account.generation == ownerGen
 
         val planned = c.prefs.alertsPlanned.first()
         val myStudio = c.prefs.alertsMyStudio.first()
@@ -174,12 +177,15 @@ object EpisodeAlerts {
         // One request for the cards tells which titles still air (or recently finished before our last seen mark).
         val cards = c.a365.cards(entries.map { it.seriesId }).associateBy { it.id }
         if (!stillOwner()) return@withLock emptyList()
-        val initialSeen = c.prefs.alertsSeen()
-        val baselineSeen = ConcurrentHashMap(initialSeen)
-        val alertSeen = ConcurrentHashMap<Long, Int>()
+        val initial = c.prefs.alertCursors()
+        val baseline = ConcurrentHashMap(initial)
+        val proposed = ConcurrentHashMap<Long, AlertCursor>()
         val gate = Semaphore(3)
         val alerts = coroutineScope {
-            entries.filter { demo || shouldCheckSeries(it, cards[it.seriesId], initialSeen[it.seriesId]) }.map { e ->
+            entries.filter { entry ->
+                val cursor = initial[entry.seriesId]
+                demo || cursor?.missing?.isNotEmpty() == true || shouldCheckSeries(entry, cards[entry.seriesId], cursor?.high)
+            }.map { e ->
                 async {
                     gate.withPermit {
                         runCatchingCancellable {
@@ -187,33 +193,31 @@ object EpisodeAlerts {
                             val s = c.a365.series(e.seriesId, force = true)
                             val eps = s.playable.filter { it.number > 0 }
                             val newest = eps.maxByOrNull { it.number } ?: return@runCatchingCancellable null
-                            val known = if (demo) newest.number - 1 else initialSeen[e.seriesId]
-                            if (known == null) { baselineSeen[e.seriesId] = newest.number; return@runCatchingCancellable null }
-                            val freshEps = eps.filter { it.number > known && it.number > e.watched }.sortedBy { it.number }
+                            val cursor = if (demo) AlertCursor(newest.number - 1) else initial[e.seriesId]
+                            if (cursor == null) { baseline[e.seriesId] = AlertCursor(newest.number); return@runCatchingCancellable null }
+                            baseline[e.seriesId] = cursor.advance(emptyList(), e.watched)
+                            val freshEps = eps.filter { cursor.needs(it.number, e.watched) }.sortedBy { it.number }
                             if (freshEps.isEmpty()) {
-                                baselineSeen[e.seriesId] = maxOf(known, newest.number)
+                                baseline[e.seriesId] = baseline.getValue(e.seriesId).copy(high = maxOf(cursor.high, newest.number))
                                 return@runCatchingCancellable null
                             }
 
                             val pick = c.prefs.pick(e.seriesId.toString())
+                            val allTrs = c.a365.translations(freshEps.map { it.id }).filter { it.shown }.groupBy { it.episodeId }
                             if (!myStudio) {
-                                val candidates = freshEps.takeLast(5)
-                                val allTrs = c.a365.translations(candidates.map { it.id }).filter { it.shown }.groupBy { it.episodeId }
-                                val latestReady = candidates.asReversed().firstNotNullOfOrNull { ep ->
+                                val latestReady = freshEps.asReversed().firstNotNullOfOrNull { ep ->
                                     val trs = allTrs[ep.id].orEmpty()
                                     if (trs.isEmpty()) null else ep to trs
                                 } ?: return@runCatchingCancellable null
-                                val (epReady, trs) = latestReady
+                                val (_, trs) = latestReady
                                 val mine = pick?.let { k -> Picker.best(trs.filter { it.pickKey == k }, 1080) }
-                                alertSeen[e.seriesId] = maxOf(known, epReady.number)
                                 val shown = mine ?: Picker.choose(trs, pick, preferred, favourites, 1080)
                                 val waiting = if (pick != null && mine == null) studios[pick] ?: pick.substringAfter('|').replaceFirstChar { it.uppercase() } else null
-                                val nums = freshEps.filter { it.number <= epReady.number }.map { it.number }.distinct().sorted()
+                                val nums = freshEps.filter { it.id in allTrs }.map { it.number }.distinct()
+                                proposed[e.seriesId] = cursor.advance(nums, e.watched)
                                 EpisodeAlert(s, nums, shown, waiting)
                             } else {
-                                val candidates = freshEps.takeLast(5)
-                                val allTrs = c.a365.translations(candidates.map { it.id }).filter { it.shown }.groupBy { it.episodeId }
-                                val readyPairs = candidates.mapNotNull { ep ->
+                                val readyPairs = freshEps.mapNotNull { ep ->
                                     val epTrs = allTrs[ep.id].orEmpty()
                                     val chosen = if (pick != null) {
                                         Picker.best(epTrs.filter { it.pickKey == pick }, 1080)
@@ -224,9 +228,8 @@ object EpisodeAlerts {
                                 }
                                 // Not out the way the viewer watches yet: ask again next time, without moving the mark.
                                 if (readyPairs.isEmpty()) return@runCatchingCancellable null
-                                val readyMax = readyPairs.maxOf { it.first.number }
-                                alertSeen[e.seriesId] = maxOf(known, readyMax)
                                 val nums = readyPairs.map { it.first.number }.distinct().sorted()
+                                proposed[e.seriesId] = cursor.advance(nums, e.watched)
                                 val shown = readyPairs.maxBy { it.first.number }.second
                                 EpisodeAlert(s, nums, shown, null)
                             }
@@ -239,13 +242,13 @@ object EpisodeAlerts {
         val postedIds: Set<Long> = if (post != null && alerts.isNotEmpty()) {
             post(alerts, ownerId, ownerGen)
         } else {
-            alerts.mapTo(HashSet()) { it.series.id }
+            emptySet()
         }
         // Titles that left the followed lists stop being remembered; alert marks advance only for series actually posted (A1/A3).
         if (!demo && stillOwner()) {
             val followed = entries.mapTo(HashSet()) { it.seriesId }
-            val merged = mergeSeenMarks(baselineSeen, alertSeen, postedIds, followed)
-            c.prefs.saveAlertsSeen(merged, System.currentTimeMillis())
+            val merged = mergeSeenMarks(baseline, proposed, postedIds, followed)
+            c.prefs.saveAlertCursors(merged, ownerId, ::stillOwner)
         }
         app.neifur.core.DebugLog.i("Alerts", "Checked ${entries.size} titles -> ${alerts.size} alerts (demo=$demo, posted=${postedIds.size})")
         alerts
@@ -255,7 +258,8 @@ object EpisodeAlerts {
     fun headline(numbers: List<Int>): String = when {
         numbers.size == 1 -> "Вышла ${numbers[0]} серия"
         numbers.size == 2 -> "Вышли ${numbers[0]} и ${numbers[1]} серии"
-        else -> "Вышли серии ${numbers.first()}–${numbers.last()}"
+        numbers.zipWithNext().all { (a, b) -> b - a == 1 } -> "Вышли серии ${numbers.first()}–${numbers.last()}"
+        else -> "Вышли серии ${numbers.joinToString(", ")}"
     }
 
     fun detail(a: EpisodeAlert): String {
@@ -349,8 +353,19 @@ class NewEpisodesWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
     override suspend fun doWork(): Result {
         val c = applicationContext.container
         val demo = inputData.getBoolean("demo", false)
-        if (!c.prefs.alerts.first() && !demo) return Result.success()
+        val ready = withTimeoutOrNull(20_000L) {
+            if (!demo && !c.prefs.alerts.first()) return@withTimeoutOrNull false
+            if (c.account.unconfirmed && runAttemptCount > 0) c.account.refresh().join()
+            combine(c.account.state, c.account.awaitingConfirmation) { state, waiting -> confirmedAccount(state, waiting) }
+                .first { it != null }
+        } ?: return Result.retry()
+        if (!ready) return Result.success()
         return runCatchingCancellable { EpisodeAlerts.checkAndShow(applicationContext, c, demo) }
             .fold({ Result.success() }, { if (runAttemptCount < 2) Result.retry() else Result.success() })
     }
+}
+
+internal fun confirmedAccount(state: AccountState, unconfirmed: Boolean): Boolean? = when {
+    unconfirmed || state == AccountState.Unknown -> null
+    else -> state is AccountState.SignedIn
 }

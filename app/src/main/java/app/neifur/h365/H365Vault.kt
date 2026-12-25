@@ -59,6 +59,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -110,7 +111,7 @@ import kotlin.math.roundToInt
 
 val H365_BUILTIN_MIRRORS = listOf("hentai365.org", "h365-art.org")
 internal val H365_DEPRECATED_HOSTS = setOf("hentai365.ru", "www.hentai365.ru", "smotret-hentai.ru")
-private val H365_EXTRA_HOSTS = listOf("www.hentai365.org", "www.h365-art.org", "hentai365.ru", "www.hentai365.ru", "smotret-hentai.ru")
+internal val H365_EXTRA_HOSTS = listOf("www.hentai365.org", "www.h365-art.org", "hentai365.ru", "www.hentai365.ru", "smotret-hentai.ru")
 
 private val DEPRECATED_POSTER_URL_RE =
     Regex("""^https?://(?:www\.)?(?:hentai365\.ru|smotret-hentai\.ru)(/.*)$""", RegexOption.IGNORE_CASE)
@@ -413,7 +414,20 @@ private val Context.h365Store by preferencesDataStore(
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
+internal data class PendingH365Watch(val owner: Long, val series: Long, val translation: Long)
+
+internal fun decodeH365Watches(raw: String) = raw.lineSequence().mapNotNull { line ->
+    val parts = line.split(':')
+    if (parts.size != 3) return@mapNotNull null
+    val ids = parts.map { it.toLongOrNull()?.takeIf { id -> id > 0 } ?: return@mapNotNull null }
+    PendingH365Watch(ids[0], ids[1], ids[2])
+}.distinct().toList()
+
+internal fun encodeH365Watches(items: List<PendingH365Watch>) =
+    items.distinct().joinToString("\n") { "${it.owner}:${it.series}:${it.translation}" }
+
 class H365Prefs(private val context: Context) {
+    internal val reads = app.neifur.data.PreferenceReads(context.h365Store.data)
     private val KEY_UNLOCKED = stringPreferencesKey("unlocked")
     private val KEY_FLAG_SECURE = stringPreferencesKey("flag_secure")
     private val KEY_BLUR = stringPreferencesKey("blur_posters")
@@ -429,34 +443,45 @@ class H365Prefs(private val context: Context) {
     private val KEY_MANUAL_LOGOUT = stringPreferencesKey("manual_logout")
     private val KEY_FAVORITES = stringPreferencesKey("favorites")
     private val KEY_FAV_STUDIOS = stringPreferencesKey("fav_studios")
+    private val KEY_WATCH_QUEUE = stringPreferencesKey("watch_queue")
+
+    internal suspend fun pendingWatches() = decodeH365Watches(reads.data.first()[KEY_WATCH_QUEUE].orEmpty())
+
+    internal suspend fun editWatches(current: () -> Boolean, change: (List<PendingH365Watch>) -> List<PendingH365Watch>) {
+        context.h365Store.edit { p ->
+            if (!current()) return@edit
+            val items = change(decodeH365Watches(p[KEY_WATCH_QUEUE].orEmpty()))
+            if (items.isEmpty()) p.remove(KEY_WATCH_QUEUE) else p[KEY_WATCH_QUEUE] = encodeH365Watches(items)
+        }
+    }
 
     private val historySer = ListSerializer(WatchEntry.serializer())
     private val favSer = ListSerializer(SavedAnime.serializer())
 
-    val unlocked: Flow<Boolean> = context.h365Store.data.map { it[KEY_UNLOCKED] == "1" }.distinctUntilChanged()
+    val unlocked: Flow<Boolean> = reads.data.map { it[KEY_UNLOCKED] == "1" }.distinctUntilChanged()
     suspend fun setUnlocked(on: Boolean) = context.h365Store.edit { if (on) it[KEY_UNLOCKED] = "1" else it.remove(KEY_UNLOCKED) }
 
-    val flagSecure: Flow<Boolean> = context.h365Store.data.map { it[KEY_FLAG_SECURE] != "0" }.distinctUntilChanged()
+    val flagSecure: Flow<Boolean> = reads.data.map { it[KEY_FLAG_SECURE] != "0" }.distinctUntilChanged()
     suspend fun setFlagSecure(on: Boolean) = context.h365Store.edit { if (on) it.remove(KEY_FLAG_SECURE) else it[KEY_FLAG_SECURE] = "0" }
 
-    val blurPosters: Flow<Boolean> = context.h365Store.data.map { it[KEY_BLUR] == "1" }.distinctUntilChanged()
+    val blurPosters: Flow<Boolean> = reads.data.map { it[KEY_BLUR] == "1" }.distinctUntilChanged()
     suspend fun setBlurPosters(on: Boolean) = context.h365Store.edit { if (on) it[KEY_BLUR] = "1" else it.remove(KEY_BLUR) }
 
-    val autoLockOnBackground: Flow<Boolean> = context.h365Store.data.map { it[KEY_AUTO_LOCK] != "0" }.distinctUntilChanged()
+    val autoLockOnBackground: Flow<Boolean> = reads.data.map { it[KEY_AUTO_LOCK] != "0" }.distinctUntilChanged()
     suspend fun setAutoLockOnBackground(on: Boolean) = context.h365Store.edit { if (on) it.remove(KEY_AUTO_LOCK) else it[KEY_AUTO_LOCK] = "0" }
 
-    val quickEntry: Flow<Boolean> = context.h365Store.data.map { it[KEY_QUICK_ENTRY] == "1" }.distinctUntilChanged()
+    val quickEntry: Flow<Boolean> = reads.data.map { it[KEY_QUICK_ENTRY] == "1" }.distinctUntilChanged()
     suspend fun setQuickEntry(on: Boolean) = context.h365Store.edit { if (on) it[KEY_QUICK_ENTRY] = "1" else it.remove(KEY_QUICK_ENTRY) }
 
-    val manualLogout: Flow<Boolean> = context.h365Store.data.map { it[KEY_MANUAL_LOGOUT] == "1" }.distinctUntilChanged()
+    val manualLogout: Flow<Boolean> = reads.data.map { it[KEY_MANUAL_LOGOUT] == "1" }.distinctUntilChanged()
 
-    val mirror: Flow<String?> = context.h365Store.data.map { it[KEY_MIRROR] }.distinctUntilChanged()
+    val mirror: Flow<String?> = reads.data.map { it[KEY_MIRROR] }.distinctUntilChanged()
     suspend fun setMirror(host: String?) = context.h365Store.edit { if (host == null) it.remove(KEY_MIRROR) else it[KEY_MIRROR] = host }
 
-    val mirrorAuto: Flow<Boolean> = context.h365Store.data.map { it[KEY_MIRROR_AUTO] != "0" }.distinctUntilChanged()
+    val mirrorAuto: Flow<Boolean> = reads.data.map { it[KEY_MIRROR_AUTO] != "0" }.distinctUntilChanged()
     suspend fun setMirrorAuto(auto: Boolean) = context.h365Store.edit { if (auto) it.remove(KEY_MIRROR_AUTO) else it[KEY_MIRROR_AUTO] = "0" }
 
-    val preferredKind: Flow<String> = context.h365Store.data.map { it[KEY_KIND] ?: "VoiceRu" }.distinctUntilChanged()
+    val preferredKind: Flow<String> = reads.data.map { it[KEY_KIND] ?: "VoiceRu" }.distinctUntilChanged()
     suspend fun setPreferredKind(k: String) = context.h365Store.edit { it[KEY_KIND] = k }
 
     @Serializable
@@ -468,7 +493,7 @@ class H365Prefs(private val context: Context) {
         val subscribedUntil: String? = null,
     )
 
-    val profile: Flow<Profile?> = context.h365Store.data
+    val profile: Flow<Profile?> = reads.data
         .map { raw ->
             raw[KEY_PROFILE]?.let {
                 runCatching { AppJson.decodeFromString(SavedProfile.serializer(), it) }.getOrNull()
@@ -478,6 +503,7 @@ class H365Prefs(private val context: Context) {
         .distinctUntilChanged()
     suspend fun saveAccount(p: Profile?, current: () -> Boolean) = context.h365Store.edit {
         if (!current()) return@edit
+        if (p == null) it.remove(KEY_WATCH_QUEUE)
         if (p == null) it[KEY_MANUAL_LOGOUT] = "1" else it.remove(KEY_MANUAL_LOGOUT)
         if (p == null) it.remove(KEY_PROFILE)
         else it[KEY_PROFILE] = AppJson.encodeToString(
@@ -486,7 +512,7 @@ class H365Prefs(private val context: Context) {
         )
     }
 
-    val history: Flow<List<WatchEntry>> = context.h365Store.data
+    val history: Flow<List<WatchEntry>> = reads.data
         .map { raw -> raw[KEY_HISTORY]?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList() }
         .distinctUntilChanged()
 
@@ -519,7 +545,7 @@ class H365Prefs(private val context: Context) {
         }
     }
 
-    val picks: Flow<Map<String, String>> = context.h365Store.data
+    val picks: Flow<Map<String, String>> = reads.data
         .map { raw ->
             raw[KEY_PICKS]?.lines().orEmpty().filter { '\t' in it }
                 .associate { it.substringBefore('\t') to it.substringAfter('\t') }
@@ -534,7 +560,7 @@ class H365Prefs(private val context: Context) {
         p[KEY_PICKS] = next.entries.toList().takeLast(300).joinToString("\n") { "${it.key}\t${it.value}" }
     }
 
-    val favorites: Flow<List<SavedAnime>> = context.h365Store.data
+    val favorites: Flow<List<SavedAnime>> = reads.data
         .map { raw -> raw[KEY_FAVORITES]?.let { runCatching { AppJson.decodeFromString(favSer, it) }.getOrNull() } ?: emptyList() }
         .distinctUntilChanged()
 
@@ -549,7 +575,7 @@ class H365Prefs(private val context: Context) {
         return added
     }
 
-    val favouriteStudios: Flow<Set<String>> = context.h365Store.data
+    val favouriteStudios: Flow<Set<String>> = reads.data
         .map { raw -> raw[KEY_FAV_STUDIOS]?.lines()?.filter(String::isNotBlank)?.toSet() ?: emptySet() }
         .distinctUntilChanged()
 
@@ -566,7 +592,7 @@ class H365Prefs(private val context: Context) {
         return added
     }
 
-    val recentSearches: Flow<List<String>> = context.h365Store.data
+    val recentSearches: Flow<List<String>> = reads.data
         .map { it[KEY_SEARCHES]?.lines()?.filter(String::isNotBlank) ?: emptyList() }
         .distinctUntilChanged()
 
@@ -1357,14 +1383,33 @@ class H365Api(
         ).userRate?.toListEntry()
 }
 
+/** Main-thread requests arriving during a batch are folded into one follow-up pass. */
+internal class AiredPasses {
+    private var next: Boolean? = null
+
+    fun request(onlyMissing: Boolean) {
+        next = (next ?: true) && onlyMissing
+    }
+
+    suspend fun drain(count: suspend (onlyMissing: Boolean) -> Unit) {
+        while (true) {
+            val missing = next ?: return
+            next = null
+            count(missing)
+        }
+    }
+}
+
 class H365Vault(
     private val app: Application,
     http: OkHttpClient,
     private val scope: CoroutineScope,
     private val mainTokenProvider: suspend () -> String? = { null },
     val mainAccount: StateFlow<AccountState> = MutableStateFlow(AccountState.SignedOut),
+    private val online: StateFlow<Boolean> = MutableStateFlow(true),
 ) {
     private val sessionGen = AtomicLong(0L)
+    val generation: Long get() = sessionGen.get()
     val prefs = H365Prefs(app)
     val api = H365Api(app, http, prefs, sessionGen)
 
@@ -1397,9 +1442,21 @@ class H365Vault(
     private var listsJob: Job? = null
     private var cardsJob: Job? = null
     private var airedJob: Job? = null
+    private var watchJob: Job? = null
+    private var confirmedOwner: Long? = null
     private val reqGate = Semaphore(3)
 
     private fun lockFor(seriesId: Long): Mutex = seriesLocks.getOrPut(seriesId) { Mutex() }
+    init {
+        scope.launch {
+            online.collect { connected ->
+                if (!connected) return@collect
+                if (confirmedOwner == null && _account.value is AccountState.SignedIn && accountJob?.isActive != true) {
+                    refreshAccount()
+                } else syncWatches()
+            }
+        }
+    }
     private fun adjustPending(seriesId: Long, delta: Int) {
         pendingMutations.compute(seriesId) { _, cur ->
             val next = (cur ?: 0) + delta
@@ -1432,8 +1489,11 @@ class H365Vault(
     private suspend fun publishProfile(profile: Profile, owner: Long): Boolean {
         prefs.saveAccount(profile) { sessionGen.get() == owner }
         if (sessionGen.get() != owner) return false
+        if (confirmedOwner != null && confirmedOwner != profile.id) clearListsState()
         _account.value = AccountState.SignedIn(profile)
+        confirmedOwner = profile.id
         refreshLists(countAiredNow = true)
+        syncWatches()
         return true
     }
 
@@ -1513,6 +1573,7 @@ class H365Vault(
 
     fun logout() {
         val owner = api.invalidateSession()
+        clearH365WebData()
         accountJob?.cancel()
         _account.value = AccountState.SignedOut
         clearListsState()
@@ -1522,6 +1583,8 @@ class H365Vault(
     }
 
     private fun clearListsState() {
+        confirmedOwner = null
+        watchJob?.cancel()
         listsJob?.cancel()
         cardsJob?.cancel()
         airedJob?.cancel()
@@ -1536,6 +1599,7 @@ class H365Vault(
         if (listsJob?.isActive == true) return
         val ownerGen = sessionGen.get()
         val startMutGen = mutationGen.get()
+        val pendingAtStart = pendingMutations.keys.toSet()
         _listsState.update { it.copy(loading = true) }
         listsJob = scope.launch {
             runCatchingCancellable { api.allLists() }
@@ -1549,7 +1613,7 @@ class H365Vault(
                         fetched[e.seriesId] = ListedTitle(e, card, old?.aired)
                     }
                     val merged = mergeRefreshedLists(
-                        fetched, known, startMutGen, mutationGen.get(), mutatedAtGen, pendingMutations.keys,
+                        fetched, known, startMutGen, mutationGen.get(), mutatedAtGen, pendingAtStart + pendingMutations.keys,
                     )
                     _lists.value = merged.mapValues { it.value.entry }
                     _listsState.update {
@@ -1602,36 +1666,44 @@ class H365Vault(
         }
     }
 
+    private val airedPasses = AiredPasses()
     private fun countWatchingAired(ownerGen: Long, onlyMissing: Boolean = false, force: Boolean = false) {
+        airedPasses.request(onlyMissing)
         if (force) airedJob?.cancel()
         else if (airedJob?.isActive == true) return
         airedJob = scope.launch {
-            val targets = _listsState.value.titles.values.filter {
-                it.airing && it.status == ListStatus.Watching && (!onlyMissing || it.aired == null)
-            }
-            if (targets.isEmpty()) return@launch
-            targets.chunked(6).forEach { chunk ->
-                if (sessionGen.get() != ownerGen) return@launch
-                val batch = ConcurrentHashMap<Long, Int>()
-                coroutineScope {
-                    chunk.map { t ->
-                        async {
-                            reqGate.withPermit {
-                                runCatchingCancellable { api.airedEpisodeCount(t.entry.seriesId, force = force) }.getOrNull()
-                            }?.let { n -> batch[t.entry.seriesId] = n }
-                        }
-                    }.awaitAll()
+            airedPasses.drain { missingOnly ->
+                if (generation != ownerGen) return@drain
+                val targets = _listsState.value.titles.values.filter {
+                    it.airing && it.status == ListStatus.Watching && (!missingOnly || it.aired == null)
                 }
-                if (sessionGen.get() != ownerGen) return@launch
-                if (batch.isNotEmpty()) {
-                    _listsState.update { s ->
-                        val updated = LinkedHashMap(s.titles)
-                        batch.forEach { (id, n) ->
-                            val cur = updated[id] ?: return@forEach
-                            updated[id] = cur.copy(aired = n)
-                        }
-                        s.copy(titles = updated)
+                countBatch(targets, ownerGen, force)
+            }
+        }
+    }
+
+    private suspend fun countBatch(targets: List<ListedTitle>, ownerGen: Long, force: Boolean) {
+        targets.chunked(6).forEach { chunk ->
+            if (sessionGen.get() != ownerGen) return
+            val batch = ConcurrentHashMap<Long, Int>()
+            coroutineScope {
+                chunk.map { t ->
+                    async {
+                        reqGate.withPermit {
+                            runCatchingCancellable { api.airedEpisodeCount(t.entry.seriesId, force = force) }.getOrNull()
+                        }?.let { n -> batch[t.entry.seriesId] = n }
                     }
+                }.awaitAll()
+            }
+            if (sessionGen.get() != ownerGen) return
+            if (batch.isNotEmpty()) {
+                _listsState.update { s ->
+                    val updated = LinkedHashMap(s.titles)
+                    batch.forEach { (id, n) ->
+                        val cur = updated[id] ?: return@forEach
+                        updated[id] = cur.copy(aired = n)
+                    }
+                    s.copy(titles = updated)
                 }
             }
         }
@@ -1644,12 +1716,24 @@ class H365Vault(
         score: Int?,
         series: Series? = null,
         title: String = "",
+    ): Result<Unit> = writeList(seriesId, status, watched, score, series, title, increment = false)
+
+    suspend fun bump(seriesId: Long) = writeList(seriesId, null, 0, null, null, "", increment = true)
+
+    private suspend fun writeList(
+        seriesId: Long, requested: ListStatus?, episodes: Int, rating: Int?, series: Series?, title: String, increment: Boolean,
     ): Result<Unit> {
         val ownerGen = sessionGen.get()
         return scope.async {
             lockFor(seriesId).withLock {
                 if (sessionGen.get() != ownerGen) return@withLock Result.failure(ApiError("Сессия изменена"))
                 val before = _listsState.value.titles[seriesId]
+                if (increment && before == null) return@withLock Result.failure(ApiError("Тайтл не в списке"))
+                val watched = if (increment && before != null) minOf(before.entry.watched + 1, before.total ?: Int.MAX_VALUE) else episodes
+                val status = if (increment && before != null) {
+                    if (!before.airing && before.total == watched) ListStatus.Completed else before.status
+                } else requested
+                val score = if (increment) before?.entry?.score else rating
                 val beforeEntry = _lists.value[seriesId]
                 val existsHint = before != null
                 val gen = mutationGen.incrementAndGet()
@@ -1683,6 +1767,15 @@ class H365Vault(
                             it.copy(titles = it.titles + (seriesId to ListedTitle(saved, cur?.series ?: series, cur?.aired)))
                         }
                     }
+                    // A queued mark from before a manual delete or rewind must not undo the newer choice.
+                    if (status == null || watched < (beforeEntry?.watched ?: 0)) {
+                        val owner = confirmedOwner
+                        runCatchingCancellable {
+                            prefs.editWatches({ generation == ownerGen }) { queue ->
+                                queue.filterNot { it.owner == owner && it.series == seriesId }
+                            }
+                        }
+                    }
                     Result.success(Unit)
                 } catch (c: kotlinx.coroutines.CancellationException) {
                     throw c
@@ -1695,59 +1788,84 @@ class H365Vault(
                     }
                     Result.failure(t)
                 } finally {
-                    adjustPending(seriesId, -1)
+                    if (generation == ownerGen) adjustPending(seriesId, -1)
                 }
             }
         }.await()
     }
 
-    suspend fun bump(seriesId: Long): Result<Unit> {
-        val cur = _listsState.value.titles[seriesId] ?: return Result.failure(ApiError("Тайтл не в списке"))
-        val nextWatched = cur.entry.watched + 1
-        val total = cur.total
-        val completed = total != null && !cur.airing && nextWatched >= total
-        val clamped = if (total != null) minOf(nextWatched, total) else nextWatched
-        return updateList(
-            seriesId = seriesId,
-            status = if (completed) ListStatus.Completed else cur.status,
-            watched = clamped,
-            score = cur.entry.score,
-            series = cur.series,
-            title = cur.entry.title,
-        )
+    private fun ownsWatch(owner: Long, gen: Long) = generation == gen &&
+        (_account.value as? AccountState.SignedIn)?.profile?.id == owner && api.hasSession()
+
+    suspend fun queueWatched(owner: Long, gen: Long, series: Long, translation: Long): Boolean {
+        if (!ownsWatch(owner, gen)) return false
+        val mark = PendingH365Watch(owner, series, translation)
+        return runCatchingCancellable {
+            prefs.editWatches({ ownsWatch(owner, gen) }) { it + mark }
+            syncWatches()
+            true
+        }.getOrDefault(false)
     }
 
-    /** Returns true when marked or permanently rejected (404/422), false on transient failure so player can retry. */
-    suspend fun markWatched(translationId: Long): Boolean {
-        if (!api.hasSession()) return true
-        val ownerGen = sessionGen.get()
-        return runCatchingCancellable { api.markWatched(translationId) }
-            .fold(
-                onSuccess = { entry ->
-                    if (sessionGen.get() != ownerGen) return@fold true
-                    if (entry != null) {
-                        val cur = _listsState.value.titles[entry.seriesId]
-                        _lists.value = _lists.value + (entry.seriesId to entry)
-                        _listsState.update {
-                            it.copy(titles = it.titles + (entry.seriesId to ListedTitle(entry, cur?.series, cur?.aired)))
+    /** Persist first. A player closing or a temporary loss of connectivity must not drop a mark. */
+    private fun syncWatches() {
+        val owner = confirmedOwner ?: return
+        val gen = generation
+        if (!online.value || !ownsWatch(owner, gen) || watchJob?.isActive == true) return
+        watchJob = scope.launch {
+            var backoff = 5_000L
+            while (online.value && ownsWatch(owner, gen)) {
+                val pending = prefs.pendingWatches().filter { it.owner == owner }
+                if (pending.isEmpty()) break
+                var needsRefresh = false
+                for (mark in pending) {
+                    if (!online.value || !ownsWatch(owner, gen)) return@launch
+                    lockFor(mark.series).withLock {
+                        if (!ownsWatch(owner, gen) || mark !in prefs.pendingWatches()) return@withLock
+                        if (!ownsWatch(owner, gen)) return@withLock
+                        val id = mark.series
+                        mutatedAtGen[id] = mutationGen.incrementAndGet()
+                        adjustPending(id, +1)
+                        try {
+                            val sent = runCatchingCancellable { api.markWatched(mark.translation) }
+                            if (!ownsWatch(owner, gen)) return@launch
+                            val error = sent.exceptionOrNull()
+                            if (error != null && !(error is ApiHttpError && error.code in listOf(404, 422))) return@withLock
+                            val entry = sent.getOrNull()
+                            if (entry != null && entry.seriesId == id) {
+                                val cur = _listsState.value.titles[id]
+                                _lists.value = _lists.value + (id to entry)
+                                _listsState.update {
+                                    it.copy(titles = it.titles + (id to ListedTitle(entry, cur?.series, cur?.aired)))
+                                }
+                            } else if (error == null) needsRefresh = true
+                            runCatchingCancellable {
+                                prefs.editWatches({ ownsWatch(owner, gen) }) { it - mark }
+                            }
+                        } finally {
+                            if (generation == gen) adjustPending(id, -1)
                         }
-                    } else {
-                        refreshLists()
                     }
-                    true
-                },
-                onFailure = { err ->
-                    err is ApiHttpError && (err.code == 404 || err.code == 422)
-                },
-            )
+                }
+                if (!ownsWatch(owner, gen)) break
+                if (needsRefresh) {
+                    listsJob?.join()
+                    if (ownsWatch(owner, gen)) refreshLists()
+                }
+                if (prefs.pendingWatches().none { it.owner == owner }) break
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(300_000L)
+            }
+        }
     }
 
     suspend fun wipeAll() {
         api.invalidateSession()
         accountJob?.cancel()
-        prefs.clearAll()
         _account.value = AccountState.SignedOut
         clearListsState()
+        clearH365WebData()
+        prefs.clearAll()
         clearImageMemoryCache()
         runCatching { app.cacheDir.resolve("h365_subs").deleteRecursively() }
     }

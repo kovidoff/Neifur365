@@ -143,6 +143,16 @@ fun H365RootScreen(onExit: () -> Unit) {
 
     H365Theme(blurPosters = blurPosters) {
         Box(Modifier.fillMaxSize().background(Nf.Ink)) {
+            val readError by vault.prefs.reads.failed.collectAsStateWithLifecycle()
+            if (readError) {
+                app.neifur.ui.EmptyState(
+                    "Не удалось прочитать настройки H365",
+                    modifier = Modifier.align(androidx.compose.ui.Alignment.Center),
+                    action = "Повторить",
+                    onAction = vault.prefs.reads::retry,
+                )
+                return@Box
+            }
             val activeDetail = detailStack.lastOrNull()
             if (activeDetail != null) {
                 H365DetailScreen(

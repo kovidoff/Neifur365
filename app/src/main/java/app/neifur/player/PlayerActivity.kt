@@ -737,9 +737,11 @@ class PlayerActivity : ComponentActivity() {
         if (!player.loaded || player.duration <= 0 || player.position / player.duration < 0.85 || tr.id in marked) return
         if (snapSession.isPrivate) {
             if (!container.h365.api.hasSession()) return
+            val owner = snapSession.ownerId ?: return
+            val series = snapSession.anime.id.toLongOrNull() ?: return
             marked += tr.id
             container.scope.launch {
-                val ok = container.h365.markWatched(tr.id)
+                val ok = container.h365.queueWatched(owner, snapSession.ownerGen, series, tr.id)
                 if (!ok) marked.remove(tr.id)
             }
             return

@@ -158,6 +158,7 @@ internal fun decodeSettingsBackup(raw: String): SettingsBackup {
 }
 
 class Prefs(private val context: Context) {
+    internal val reads = PreferenceReads(context.store.data)
     private val KEY_MIRROR = stringPreferencesKey("mirror")
     private val KEY_CUSTOM_MIRRORS = stringPreferencesKey("custom_mirrors")
     private val KEY_MIRROR_AUTO = stringPreferencesKey("mirror_auto")
@@ -228,10 +229,10 @@ class Prefs(private val context: Context) {
     private val pendingWatchSer = ListSerializer(PendingWatch.serializer())
 
     // --- mirrors -------------------------------------------------------------------------------------
-    val mirror: Flow<String?> = context.store.data.map { it[KEY_MIRROR] }.distinctUntilChanged()
+    val mirror: Flow<String?> = reads.data.map { it[KEY_MIRROR] }.distinctUntilChanged()
     suspend fun setMirror(host: String?) = context.store.edit { if (host == null) it.remove(KEY_MIRROR) else it[KEY_MIRROR] = host }
 
-    val customMirrors: Flow<List<String>> = context.store.data
+    val customMirrors: Flow<List<String>> = reads.data
         .map { it[KEY_CUSTOM_MIRRORS] }
         .distinctUntilChanged()
         .map { it?.split('\n')?.filter(String::isNotBlank) ?: emptyList() }
@@ -239,15 +240,15 @@ class Prefs(private val context: Context) {
     suspend fun setCustomMirrors(hosts: List<String>) = context.store.edit { it[KEY_CUSTOM_MIRRORS] = hosts.joinToString("\n") }
 
     /** Auto: the app picks the fastest working address itself. Manual: stick to the one the viewer chose while it works. */
-    val mirrorAuto: Flow<Boolean> = context.store.data.map { it[KEY_MIRROR_AUTO] != "0" }.distinctUntilChanged()
+    val mirrorAuto: Flow<Boolean> = reads.data.map { it[KEY_MIRROR_AUTO] != "0" }.distinctUntilChanged()
     suspend fun setMirrorAuto(auto: Boolean) = context.store.edit { it[KEY_MIRROR_AUTO] = if (auto) "1" else "0" }
 
     /** The app looks after the account's video channel itself (on by default). */
-    val channelAuto: Flow<Boolean> = context.store.data.map { it[KEY_CHANNEL_AUTO] != "0" }.distinctUntilChanged()
+    val channelAuto: Flow<Boolean> = reads.data.map { it[KEY_CHANNEL_AUTO] != "0" }.distinctUntilChanged()
     suspend fun setChannelAuto(auto: Boolean) = context.store.edit { it[KEY_CHANNEL_AUTO] = if (auto) "1" else "0" }
 
     /** When the channel was last checked in the background (ms). */
-    suspend fun channelCheckedAt(): Long = context.store.data.first()[KEY_CHANNEL_CHECKED]?.toLongOrNull() ?: 0L
+    suspend fun channelCheckedAt(): Long = reads.data.first()[KEY_CHANNEL_CHECKED]?.toLongOrNull() ?: 0L
     suspend fun setChannelCheckedAt(ms: Long) = context.store.edit { it[KEY_CHANNEL_CHECKED] = ms.toString() }
 
     // --- whose data this is ---------------------------------------------------------------------------
@@ -281,7 +282,7 @@ class Prefs(private val context: Context) {
      * The account last seen signed in. Started without a connection, the app shows it instead of "sign in"
      * and confirms it with the site once the network is back.
      */
-    suspend fun savedProfile(): app.neifur.data.a365.Profile? = context.store.data.first()[KEY_PROFILE]?.split('\t')?.let { f ->
+    suspend fun savedProfile(): app.neifur.data.a365.Profile? = reads.data.first()[KEY_PROFILE]?.split('\t')?.let { f ->
         val id = f.getOrNull(0)?.toLongOrNull() ?: return@let null
         val sub = when (f.getOrNull(3)) { "1" -> true; "0" -> false; else -> null }
         val until = f.getOrNull(4)?.ifBlank { null }
@@ -301,39 +302,36 @@ class Prefs(private val context: Context) {
 
     // --- onboarding ----------------------------------------------------------------------------------
     /** Whether the welcome flow is done: "1" done, "0" in progress (or shown again from Settings). */
-    val onboarded: Flow<Boolean> = context.store.data.map { it[KEY_ONBOARDED] == "1" }.distinctUntilChanged()
+    val onboarded: Flow<Boolean> = reads.data.map { it[KEY_ONBOARDED] == "1" }.distinctUntilChanged()
     suspend fun beginOnboarding() = context.store.edit { if (it[KEY_ONBOARDED] != "0") it[KEY_ONBOARDED] = "0" }
     suspend fun setOnboarded() = context.store.edit { it[KEY_ONBOARDED] = "1" }
 
     // --- new-episode notifications ---
-    val alerts: Flow<Boolean> = context.store.data.map { it[KEY_ALERTS] == "1" }.distinctUntilChanged()
+    val alerts: Flow<Boolean> = reads.data.map { it[KEY_ALERTS] == "1" }.distinctUntilChanged()
     suspend fun setAlerts(on: Boolean) = context.store.edit { it[KEY_ALERTS] = if (on) "1" else "0"; it[KEY_ALERTS_ASKED] = "1" }
 
     /** True: wait until the viewer's own studio has the episode. False: tell as soon as it's out in any translation. */
-    val alertsMyStudio: Flow<Boolean> = context.store.data.map { it[KEY_ALERTS_MODE] == "studio" }.distinctUntilChanged()
+    val alertsMyStudio: Flow<Boolean> = reads.data.map { it[KEY_ALERTS_MODE] == "studio" }.distinctUntilChanged()
     suspend fun setAlertsMyStudio(on: Boolean) = context.store.edit { it[KEY_ALERTS_MODE] = if (on) "studio" else "any" }
 
     /** Also airing titles from "Запланировано". */
-    val alertsPlanned: Flow<Boolean> = context.store.data.map { it[KEY_ALERTS_PLANNED] == "1" }.distinctUntilChanged()
+    val alertsPlanned: Flow<Boolean> = reads.data.map { it[KEY_ALERTS_PLANNED] == "1" }.distinctUntilChanged()
     suspend fun setAlertsPlanned(on: Boolean) = context.store.edit { it[KEY_ALERTS_PLANNED] = if (on) "1" else "0" }
 
     /** The Lists tab offered notifications once (accepted or not): it doesn't ask again. */
-    val alertsAsked: Flow<Boolean> = context.store.data.map { it[KEY_ALERTS_ASKED] == "1" }.distinctUntilChanged()
+    val alertsAsked: Flow<Boolean> = reads.data.map { it[KEY_ALERTS_ASKED] == "1" }.distinctUntilChanged()
     suspend fun dismissAlertsOffer() = context.store.edit { it[KEY_ALERTS_ASKED] = "1" }
 
     /** When the last check ran (ms), for "проверено в 10:42". */
-    val alertsChecked: Flow<Long> = context.store.data.map { it[KEY_ALERTS_CHECKED]?.toLongOrNull() ?: 0L }.distinctUntilChanged()
+    val alertsChecked: Flow<Long> = reads.data.map { it[KEY_ALERTS_CHECKED]?.toLongOrNull() ?: 0L }.distinctUntilChanged()
 
     /** The newest episode already told about (or already out when tracking began), per title. */
-    suspend fun alertsSeen(): Map<Long, Int> = context.store.data.first()[KEY_ALERTS_SEEN].orEmpty().lines().mapNotNull { l ->
-        val id = l.substringBefore('\t').toLongOrNull() ?: return@mapNotNull null
-        val n = l.substringAfter('\t').toIntOrNull() ?: return@mapNotNull null
-        id to n
-    }.toMap()
+    internal suspend fun alertCursors() = decodeAlertCursors(reads.data.first()[KEY_ALERTS_SEEN].orEmpty())
 
-    suspend fun saveAlertsSeen(seen: Map<Long, Int>, checkedAt: Long) = context.store.edit { p ->
-        p[KEY_ALERTS_SEEN] = seen.entries.joinToString("\n") { "${it.key}\t${it.value}" }
-        p[KEY_ALERTS_CHECKED] = checkedAt.toString()
+    internal suspend fun saveAlertCursors(seen: Map<Long, AlertCursor>, owner: Long, current: () -> Boolean) = context.store.edit { p ->
+        if (!current() || p[KEY_OWNER]?.toLongOrNull() != owner) return@edit
+        p[KEY_ALERTS_SEEN] = encodeAlertCursors(seen)
+        p[KEY_ALERTS_CHECKED] = System.currentTimeMillis().toString()
     }
 
     // --- playback ------------------------------------------------------------------------------------
@@ -341,16 +339,16 @@ class Prefs(private val context: Context) {
      * Preferred picture height: the player takes the best stream at or below it. Capped at what Anime 365 streams,
      * so an older "best" setting (9999) reads as 1080p.
      */
-    val quality: Flow<Int> = context.store.data
+    val quality: Flow<Int> = reads.data
         .map { minOf(it[KEY_QUALITY] ?: 1080, app.neifur.data.a365.MAX_STREAM_HEIGHT) }.distinctUntilChanged()
     suspend fun setQuality(q: Int) = context.store.edit { it[KEY_QUALITY] = q }
 
     /** What a new title starts with: Russian voice-over by default, or subtitles for those who prefer them. */
-    val preferredKind: Flow<String> = context.store.data.map { it[KEY_KIND] ?: "VoiceRu" }.distinctUntilChanged()
+    val preferredKind: Flow<String> = reads.data.map { it[KEY_KIND] ?: "VoiceRu" }.distinctUntilChanged()
     suspend fun setPreferredKind(kind: String) = context.store.edit { it[KEY_KIND] = kind }
 
     /** Remembers per-title translation pick keys so Home Quick-Play knows which titles can launch straight away. */
-    val picks: Flow<Map<String, String>> = context.store.data
+    val picks: Flow<Map<String, String>> = reads.data
         .map { it[KEY_PICKS] }
         .distinctUntilChanged()
         .map { raw ->
@@ -367,7 +365,7 @@ class Prefs(private val context: Context) {
 
     /** The translation picked for a title (its pick key), so the next visit and the next episode keep it. */
     suspend fun pick(animeId: String): String? =
-        context.store.data.first()[KEY_PICKS]?.lineSequence()?.firstOrNull { it.startsWith("$animeId\t") }?.substringAfter('\t')
+        reads.data.first()[KEY_PICKS]?.lineSequence()?.firstOrNull { it.startsWith("$animeId\t") }?.substringAfter('\t')
 
     /** Remembers the studio a title plays in. It does not make the studio a favourite: that is the viewer's call (★). */
     suspend fun setPick(animeId: String, key: String) = context.store.edit { p ->
@@ -382,7 +380,7 @@ class Prefs(private val context: Context) {
      * (pick key, display name) of the studios the viewer starred. They come first in every translation list and
      * are what a new title starts in. Kept under a new key: the old list filled itself with every studio tried.
      */
-    val favouriteStudios: Flow<List<Pair<String, String>>> = context.store.data
+    val favouriteStudios: Flow<List<Pair<String, String>>> = reads.data
         .map { it[KEY_FAVOURITE_STUDIOS] }
         .distinctUntilChanged()
         .map { raw ->
@@ -407,7 +405,7 @@ class Prefs(private val context: Context) {
     }
 
     /** How many titles have a translation chosen by hand. */
-    val pickCount: Flow<Int> = context.store.data
+    val pickCount: Flow<Int> = reads.data
         .map { it[KEY_PICKS] }
         .distinctUntilChanged()
         .map { raw -> raw?.lineSequence()?.count { it.isNotBlank() } ?: 0 }
@@ -418,13 +416,13 @@ class Prefs(private val context: Context) {
     suspend fun clearPicks() = context.store.edit { it.remove(KEY_PICKS); it.remove(KEY_FAVOURITE_AUTHORS) }
 
     // --- history and favourites ----------------------------------------------------------------------
-    val history: Flow<List<WatchEntry>> = context.store.data
+    val history: Flow<List<WatchEntry>> = reads.data
         .map { it[KEY_HISTORY] }
         .distinctUntilChanged()
         .map { raw -> raw?.let { runCatching { AppJson.decodeFromString(historySer, it) }.getOrNull() } ?: emptyList() }
         .flowOn(Dispatchers.Default)
 
-    val favorites: Flow<List<SavedAnime>> = context.store.data
+    val favorites: Flow<List<SavedAnime>> = reads.data
         .map { it[KEY_FAVORITES] }
         .distinctUntilChanged()
         .map { raw -> raw?.let { runCatching { AppJson.decodeFromString(favSer, it) }.getOrNull() } ?: emptyList() }
@@ -485,65 +483,65 @@ class Prefs(private val context: Context) {
 
     // --- tracks inside the file (subtitle studios ship several) ---------------------------------------
     fun trackPrefFlow(type: String): Flow<String?> =
-        context.store.data.map { it[if (type == "audio") KEY_AUDIO_PREF else KEY_SUB_PREF] }.distinctUntilChanged()
+        reads.data.map { it[if (type == "audio") KEY_AUDIO_PREF else KEY_SUB_PREF] }.distinctUntilChanged()
 
-    val subScaleFlow: Flow<Double> = context.store.data.map { it[KEY_SUB_SCALE]?.toDoubleOrNull() ?: 1.0 }.distinctUntilChanged()
+    val subScaleFlow: Flow<Double> = reads.data.map { it[KEY_SUB_SCALE]?.toDoubleOrNull() ?: 1.0 }.distinctUntilChanged()
 
-    suspend fun trackPref(type: String): String? = context.store.data.first()[if (type == "audio") KEY_AUDIO_PREF else KEY_SUB_PREF]
+    suspend fun trackPref(type: String): String? = reads.data.first()[if (type == "audio") KEY_AUDIO_PREF else KEY_SUB_PREF]
 
     suspend fun setTrackPref(type: String, value: String?) = context.store.edit {
         val k = if (type == "audio") KEY_AUDIO_PREF else KEY_SUB_PREF
         if (value == null) it.remove(k) else it[k] = value
     }
 
-    suspend fun subScale(): Double = context.store.data.first()[KEY_SUB_SCALE]?.toDoubleOrNull() ?: 1.0
+    suspend fun subScale(): Double = reads.data.first()[KEY_SUB_SCALE]?.toDoubleOrNull() ?: 1.0
     suspend fun setSubScale(v: Double) = context.store.edit { it[KEY_SUB_SCALE] = v.toString() }
 
     /** Seconds per skip: the player's buttons, a double tap at the edge, the headphones and PiP. 5 or 10. */
-    val seekStep: Flow<Int> = context.store.data.map { it[KEY_SEEK_STEP] ?: 10 }.distinctUntilChanged()
+    val seekStep: Flow<Int> = reads.data.map { it[KEY_SEEK_STEP] ?: 10 }.distinctUntilChanged()
     suspend fun setSeekStep(v: Int) = context.store.edit { it[KEY_SEEK_STEP] = v }
 
     /** Holding a finger on the video plays it at 2×. On unless turned off: some people brush the screen. */
-    val holdBoost: Flow<Boolean> = context.store.data.map { it[KEY_HOLD_BOOST] != "off" }.distinctUntilChanged()
+    val holdBoost: Flow<Boolean> = reads.data.map { it[KEY_HOLD_BOOST] != "off" }.distinctUntilChanged()
     suspend fun setHoldBoost(on: Boolean) = context.store.edit { if (on) it.remove(KEY_HOLD_BOOST) else it[KEY_HOLD_BOOST] = "off" }
 
     /** Vertical swipes on the left/right halves of the player adjust brightness and volume. On by default. */
-    val sideGestures: Flow<Boolean> = context.store.data.map { it[KEY_SIDE_GESTURES] != "off" }.distinctUntilChanged()
-    val seekStyle = context.store.data.map { SeekStyle.fromKey(it[KEY_SEEK_STYLE]) }.distinctUntilChanged()
+    val sideGestures: Flow<Boolean> = reads.data.map { it[KEY_SIDE_GESTURES] != "off" }.distinctUntilChanged()
+    val seekStyle = reads.data.map { SeekStyle.fromKey(it[KEY_SEEK_STYLE]) }.distinctUntilChanged()
     suspend fun setSeekStyle(style: SeekStyle) = context.store.edit { it[KEY_SEEK_STYLE] = style.key }
 
-    val swipeSeek: Flow<Boolean> = context.store.data.map { it[KEY_SWIPE_SEEK] != "off" }.distinctUntilChanged()
+    val swipeSeek: Flow<Boolean> = reads.data.map { it[KEY_SWIPE_SEEK] != "off" }.distinctUntilChanged()
     suspend fun setSideGestures(on: Boolean) = context.store.edit { if (on) it.remove(KEY_SIDE_GESTURES) else it[KEY_SIDE_GESTURES] = "off" }
     suspend fun setSwipeSeek(on: Boolean) = context.store.edit { if (on) it.remove(KEY_SWIPE_SEEK) else it[KEY_SWIPE_SEEK] = "off" }
 
-    val autoNext: Flow<Boolean> = context.store.data.map { it[KEY_AUTO_NEXT] != "0" }.distinctUntilChanged()
+    val autoNext: Flow<Boolean> = reads.data.map { it[KEY_AUTO_NEXT] != "0" }.distinctUntilChanged()
     suspend fun setAutoNext(on: Boolean) = context.store.edit { if (on) it.remove(KEY_AUTO_NEXT) else it[KEY_AUTO_NEXT] = "0" }
 
-    val scheduleOnlyMine: Flow<Boolean> = context.store.data.map { it[KEY_SCHEDULE_ONLY_MINE] == "1" }.distinctUntilChanged()
+    val scheduleOnlyMine: Flow<Boolean> = reads.data.map { it[KEY_SCHEDULE_ONLY_MINE] == "1" }.distinctUntilChanged()
     suspend fun setScheduleOnlyMine(on: Boolean) = context.store.edit { if (on) it[KEY_SCHEDULE_ONLY_MINE] = "1" else it.remove(KEY_SCHEDULE_ONLY_MINE) }
 
     /** Quality for offline downloads: 0 follows the player's quality setting, otherwise 1080/720/480. */
-    val downloadQuality: Flow<Int> = context.store.data.map { it[KEY_DOWNLOAD_QUALITY] ?: 0 }.distinctUntilChanged()
+    val downloadQuality: Flow<Int> = reads.data.map { it[KEY_DOWNLOAD_QUALITY] ?: 0 }.distinctUntilChanged()
     suspend fun setDownloadQuality(q: Int) = context.store.edit { if (q <= 0) it.remove(KEY_DOWNLOAD_QUALITY) else it[KEY_DOWNLOAD_QUALITY] = q }
 
     /** Automatically deletes a downloaded episode once it has been watched past 92%. Off by default. */
-    val autoDeleteWatched: Flow<Boolean> = context.store.data.map { it[KEY_AUTO_DELETE_DL] == "on" }.distinctUntilChanged()
+    val autoDeleteWatched: Flow<Boolean> = reads.data.map { it[KEY_AUTO_DELETE_DL] == "on" }.distinctUntilChanged()
     suspend fun setAutoDeleteWatched(on: Boolean) = context.store.edit { if (on) it[KEY_AUTO_DELETE_DL] = "on" else it.remove(KEY_AUTO_DELETE_DL) }
 
     /** Downloads only proceed on Wi-Fi / unmetered networks when enabled; cellular pauses them cleanly. */
-    val wifiOnlyDownloads: Flow<Boolean> = context.store.data.map { it[KEY_WIFI_ONLY_DL] == "on" }.distinctUntilChanged()
+    val wifiOnlyDownloads: Flow<Boolean> = reads.data.map { it[KEY_WIFI_ONLY_DL] == "on" }.distinctUntilChanged()
     suspend fun setWifiOnlyDownloads(on: Boolean) = context.store.edit { if (on) it[KEY_WIFI_ONLY_DL] = "on" else it.remove(KEY_WIFI_ONLY_DL) }
 
     /** Smart OP/ED skip markers from AniSkip, strictly validated against episode runtime. Off by default. */
-    val aniSkip: Flow<Boolean> = context.store.data.map { it[KEY_ANISKIP] == "on" }.distinctUntilChanged()
+    val aniSkip: Flow<Boolean> = reads.data.map { it[KEY_ANISKIP] == "on" }.distinctUntilChanged()
     suspend fun setAniSkip(on: Boolean) = context.store.edit { if (on) it[KEY_ANISKIP] = "on" else it.remove(KEY_ANISKIP) }
 
     /** Dynamic audio normalization (dynaudnorm) for balancing quiet dialogue and loud openings. Off by default. */
-    val normalizeAudio: Flow<Boolean> = context.store.data.map { it[KEY_NORMALIZE_AUDIO] == "on" }.distinctUntilChanged()
+    val normalizeAudio: Flow<Boolean> = reads.data.map { it[KEY_NORMALIZE_AUDIO] == "on" }.distinctUntilChanged()
     suspend fun setNormalizeAudio(on: Boolean) = context.store.edit { if (on) it[KEY_NORMALIZE_AUDIO] = "on" else it.remove(KEY_NORMALIZE_AUDIO) }
 
     // --- offline watched outbox ----------------------------------------------------------------------
-    val pendingWatched: Flow<List<PendingWatch>> = context.store.data
+    val pendingWatched: Flow<List<PendingWatch>> = reads.data
         .map { it[KEY_PENDING_WATCHED] }
         .distinctUntilChanged()
         .map { raw -> raw?.let { runCatching { AppJson.decodeFromString(pendingWatchSer, it) }.getOrNull() } ?: emptyList() }
@@ -581,7 +579,7 @@ class Prefs(private val context: Context) {
 
     // --- portable settings backup (JSON, never contains cookies or account tokens) -------------------
     suspend fun exportBackupJson(): String {
-        val d = context.store.data.first()
+        val d = reads.data.first()
         val studios = d[KEY_FAVOURITE_STUDIOS]?.lines().orEmpty().filter { it.isNotBlank() }.map { l ->
             val key = l.substringBefore('\t')
             key to (l.substringAfter('\t', "").ifBlank { key.substringAfter('|').replaceFirstChar { it.uppercase() } })
@@ -692,12 +690,12 @@ class Prefs(private val context: Context) {
     }
 
     /** Keeps manual player brightness between sessions instead of reverting to system auto-brightness. */
-    val rememberBrightness: Flow<Boolean> = context.store.data.map { it[KEY_REMEMBER_BRIGHTNESS] == "on" }.distinctUntilChanged()
+    val rememberBrightness: Flow<Boolean> = reads.data.map { it[KEY_REMEMBER_BRIGHTNESS] == "on" }.distinctUntilChanged()
     suspend fun setRememberBrightness(on: Boolean) = context.store.edit {
         if (on) it[KEY_REMEMBER_BRIGHTNESS] = "on" else { it.remove(KEY_REMEMBER_BRIGHTNESS); it.remove(KEY_BRIGHTNESS) }
     }
     suspend fun savedBrightness(): Float? {
-        val d = context.store.data.first()
+        val d = reads.data.first()
         if (d[KEY_REMEMBER_BRIGHTNESS] != "on") return null
         return d[KEY_BRIGHTNESS]?.toFloatOrNull()?.takeIf { it in 0.01f..1f }
     }
@@ -706,7 +704,7 @@ class Prefs(private val context: Context) {
     }
 
     // --- catalog recent searches ---------------------------------------------------------------------
-    val recentSearches: Flow<List<String>> = context.store.data
+    val recentSearches: Flow<List<String>> = reads.data
         .map { it[KEY_RECENT_SEARCHES] }
         .distinctUntilChanged()
         .map { raw -> raw?.lines()?.filter(String::isNotBlank) ?: emptyList() }
@@ -728,7 +726,7 @@ class Prefs(private val context: Context) {
     suspend fun clearRecentSearches() = context.store.edit { it.remove(KEY_RECENT_SEARCHES) }
 
     // --- appearance customization --------------------------------------------------------------------
-    val appearance: Flow<AppearanceSettings> = context.store.data
+    val appearance: Flow<AppearanceSettings> = reads.data
         .map { decodeAppearance(it[KEY_APPEARANCE]) }
         .distinctUntilChanged()
 
@@ -742,7 +740,7 @@ class Prefs(private val context: Context) {
     }
 
     // --- experimental labs & seasonal state (kept outside SettingsBackup) ---------------------------
-    val labs: Flow<LabsSettings> = context.store.data
+    val labs: Flow<LabsSettings> = reads.data
         .map { decodeLabs(it[KEY_LABS]) }
         .distinctUntilChanged()
 
@@ -757,7 +755,7 @@ class Prefs(private val context: Context) {
 
     suspend fun resetLabs() = context.store.edit { it.remove(KEY_LABS) }
 
-    val winterEnabled: Flow<Boolean> = context.store.data
+    val winterEnabled: Flow<Boolean> = reads.data
         .map { it[KEY_WINTER_ENABLED] != "0" }
         .distinctUntilChanged()
 
@@ -765,7 +763,7 @@ class Prefs(private val context: Context) {
         it[KEY_WINTER_ENABLED] = if (on) "1" else "0"
     }
 
-    val wrappedDismissed: Flow<Boolean> = context.store.data
+    val wrappedDismissed: Flow<Boolean> = reads.data
         .map { it[KEY_WRAPPED_DISMISSED] == "1" }
         .distinctUntilChanged()
 
@@ -773,7 +771,7 @@ class Prefs(private val context: Context) {
         if (dismissed) it[KEY_WRAPPED_DISMISSED] = "1" else it.remove(KEY_WRAPPED_DISMISSED)
     }
 
-    val newYearSeenYear: Flow<Int> = context.store.data
+    val newYearSeenYear: Flow<Int> = reads.data
         .map { it[KEY_NEW_YEAR_SEEN_YEAR] ?: 0 }
         .distinctUntilChanged()
 
@@ -782,7 +780,7 @@ class Prefs(private val context: Context) {
     }
 
     // --- app updates ---------------------------------------------------------------------------------
-    val autoCheckUpdates: Flow<Boolean> = context.store.data
+    val autoCheckUpdates: Flow<Boolean> = reads.data
         .map { it[KEY_AUTO_CHECK_UPDATES] != "0" }
         .distinctUntilChanged()
 
@@ -790,7 +788,7 @@ class Prefs(private val context: Context) {
         if (on) it.remove(KEY_AUTO_CHECK_UPDATES) else it[KEY_AUTO_CHECK_UPDATES] = "0"
     }
 
-    val dismissedUpdateVersion: Flow<String?> = context.store.data
+    val dismissedUpdateVersion: Flow<String?> = reads.data
         .map { it[KEY_DISMISSED_UPDATE_VERSION]?.takeIf(String::isNotBlank) }
         .distinctUntilChanged()
 
@@ -799,14 +797,14 @@ class Prefs(private val context: Context) {
     }
 
     suspend fun lastUpdateCheckAt(): Long =
-        context.store.data.first()[KEY_LAST_UPDATE_CHECK]?.toLongOrNull() ?: 0L
+        reads.data.first()[KEY_LAST_UPDATE_CHECK]?.toLongOrNull() ?: 0L
 
     suspend fun setLastUpdateCheckAt(ms: Long) = context.store.edit {
         if (ms <= 0L) it.remove(KEY_LAST_UPDATE_CHECK) else it[KEY_LAST_UPDATE_CHECK] = ms.toString()
     }
 
     suspend fun cachedUpdate(): UpdateInfo? =
-        context.store.data.first()[KEY_CACHED_UPDATE]?.let { raw ->
+        reads.data.first()[KEY_CACHED_UPDATE]?.let { raw ->
             runCatching { AppJson.decodeFromString(UpdateInfo.serializer(), raw) }.getOrNull()
         }
 

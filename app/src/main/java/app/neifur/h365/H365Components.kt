@@ -687,6 +687,35 @@ internal fun H365QuickActionRow(icon: ImageVector, tint: Color, title: String, o
 }
 
 @SuppressLint("SetJavaScriptEnabled")
+internal fun privateWebHosts(visited: Collection<String>): Set<String> {
+    val hosts = (H365_BUILTIN_MIRRORS + H365_EXTRA_HOSTS).toSet()
+    return hosts + visited.filter { host -> hosts.any { host == it || host.endsWith(".$it") } }
+}
+
+/** WebView storage is process-wide. Only expire cookies for the private site's own origins. */
+internal fun clearH365WebData(visited: Collection<String> = emptyList()) {
+    runCatching {
+        val cm = CookieManager.getInstance()
+        val storage = android.webkit.WebStorage.getInstance()
+        val hosts = privateWebHosts(visited)
+        hosts.forEach { host ->
+            val origin = "https://$host"
+            storage.deleteOrigin(origin)
+            val domains = hosts.filter { host == it || host.endsWith(".$it") }
+            for (path in listOf("/", "/users", "/users/", "/users/login")) {
+                val url = origin + path
+                val names = cm.getCookie(url).orEmpty().split(';').map { it.substringBefore('=').trim() }
+                for (name in names.filter { it.isNotBlank() }) {
+                    val expired = "$name=; Max-Age=0; Path=$path; Secure; HttpOnly"
+                    cm.setCookie(url, expired)
+                    domains.forEach { cm.setCookie(url, "$expired; Domain=$it") }
+                }
+            }
+        }
+        cm.flush()
+    }
+}
+
 @Composable
 internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -835,6 +864,8 @@ internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
     }
 
     if (showWeb) {
+        val webScope = rememberCoroutineScope()
+        val visited = remember { mutableSetOf<String>() }
         var progress by remember { mutableIntStateOf(0) }
         var importing by remember { mutableStateOf(false) }
         var disposed by remember { mutableStateOf(false) }
@@ -846,9 +877,9 @@ internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
                     wv.stopLoading()
                     wv.webViewClient = WebViewClient()
                     wv.clearHistory()
-                    wv.clearCache(true)
                     wv.destroy()
                 }
+                clearH365WebData(visited)
                 webViewRef = null
             }
         }
@@ -872,6 +903,10 @@ internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                    url?.let { android.net.Uri.parse(it).host }?.let { visited.add(it) }
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (disposed) return
                                     progress = 100
@@ -881,16 +916,11 @@ internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
                                         val cookie = cm.getCookie(url).orEmpty()
                                         if (cookie.isNotBlank()) {
                                             importing = true
-                                            scope.launch {
+                                            webScope.launch {
                                                 val p = runCatchingCancellable { vault.adoptWebCookies(cookie) }.getOrNull()
                                                 if (disposed) return@launch
                                                 importing = false
                                                 if (p != null) {
-                                                    // Clear only cookies for the H365 host so main Anime 365 WebView stays untouched.
-                                                    cookie.split(';').map { it.substringBefore('=').trim() }.filter { it.isNotEmpty() }.forEach { name ->
-                                                        cm.setCookie(url, "$name=; Max-Age=0; Path=/")
-                                                    }
-                                                    cm.flush()
                                                     showWeb = false
                                                     onDismiss()
                                                 }
@@ -899,7 +929,7 @@ internal fun H365SignInSheet(vault: H365Vault, onDismiss: () -> Unit) {
                                     }
                                 }
                             }
-                            scope.launch {
+                            webScope.launch {
                                 val base = runCatching { vault.api.baseUrl() }.getOrDefault("https://hentai365.org")
                                 if (!disposed) loadUrl("$base/users/login")
                             }

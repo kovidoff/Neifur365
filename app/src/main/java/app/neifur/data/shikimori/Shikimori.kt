@@ -220,6 +220,9 @@ internal fun parseShikimoriSimilar(body: String, limit: Int = 12): List<Anime> {
     }.distinctBy { it.id }.take(limit)
 }
 
+internal fun scheduleBatches(wanted: Set<Long>, have: Set<String>) =
+    wanted.filter { it > 0 && it.toString() !in have }.chunked(50)
+
 class ShikimoriApi(
     private val http: OkHttpClient,
     private val offlineCache: app.neifur.data.OfflineCache? = null,
@@ -387,7 +390,11 @@ class ShikimoriApi(
         scheduleCache?.third ?: offlineCache?.readSchedule()?.animes
 
     /** Currently airing anime with their next episode timestamps; merges any extra MAL IDs from the user's lists. */
-    suspend fun ongoingSchedule(extraMalIds: List<Long> = emptyList(), forceRefresh: Boolean = false): List<Anime> {
+    suspend fun ongoingSchedule(
+        extraMalIds: List<Long> = emptyList(),
+        forceRefresh: Boolean = false,
+        onPartial: () -> Unit = {},
+    ): List<Anime> {
         val wanted = extraMalIds.filter { it > 0L }.toSet()
         if (!forceRefresh) {
             val now = System.currentTimeMillis()
@@ -405,23 +412,39 @@ class ShikimoriApi(
                 airedOn { year } poster { originalUrl mainUrl main2xUrl }
             """.trimIndent()
             runCatchingCancellable {
-                val popular = query("""{ animes(status: "ongoing", order: popularity, limit: 50, censored: false) { $fields } }""")["animes"]
-                    .decodeList<Anime>()
+                val popularRows = query("""{ animes(status: "ongoing", order: popularity, limit: 50, censored: false) { $fields } }""")["animes"]
+                    ?: error("Нет данных расписания")
+                val popular = AppJson.decodeFromJsonElement<List<Anime>>(popularRows)
                     .filterNot { it.rating.equals("rx", ignoreCase = true) }
                 val have = popular.mapTo(HashSet()) { it.id }
-                val missing = extraMalIds.filter { it > 0L && it.toString() !in have }.distinct().take(50)
-                val extra = if (missing.isEmpty()) emptyList() else runCatchingCancellable {
-                    val ids = missing.joinToString(",")
-                    query("""{ animes(ids: "$ids", limit: ${missing.size}, censored: false) { $fields } }""")["animes"]
-                        .decodeList<Anime>()
-                }.getOrDefault(emptyList())
+                val extra = mutableListOf<Anime>()
+                val processed = wanted.filterTo(mutableSetOf()) { it.toString() in have }
+                for (batch in scheduleBatches(wanted, have)) {
+                    val page = runCatchingCancellable {
+                        val ids = batch.joinToString(",")
+                        val rows = query("""{ animes(ids: "$ids", limit: ${batch.size}, censored: false) { $fields } }""")["animes"]
+                            ?: error("Нет данных расписания")
+                        AppJson.decodeFromJsonElement<List<Anime>>(rows)
+                    }.getOrNull() ?: break
+                    extra += page.filterNot { it.rating.equals("rx", ignoreCase = true) }
+                    processed += page.mapNotNull { it.id.toLongOrNull() }.filter { it in batch }
+                }
+                if (processed.size < wanted.size) {
+                    onPartial()
+                    val previous = cachedSchedule().orEmpty()
+                    val missing = wanted - processed
+                    extra += previous.filter { it.id.toLongOrNull() in missing }
+                }
                 (popular + extra).distinctBy { it.id }.also { merged ->
                     val ts = System.currentTimeMillis()
-                    scheduleCache = Triple(ts, wanted, merged)
-                    offlineCache?.writeSchedule(merged, ts)
+                    scheduleCache = Triple(ts, processed, merged)
+                    if (processed.size == wanted.size) offlineCache?.writeSchedule(merged, ts)
                 }
             }.getOrElse { err ->
-                offlineCache?.readSchedule()?.animes?.takeIf { it.isNotEmpty() } ?: throw err
+                onPartial()
+                val previous = cachedSchedule()
+                scheduleCache = null
+                previous?.takeIf { it.isNotEmpty() } ?: throw err
             }
         }
     }

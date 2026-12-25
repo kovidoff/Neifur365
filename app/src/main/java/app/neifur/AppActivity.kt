@@ -88,7 +88,9 @@ class AppActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
-        splash.setKeepOnScreenCondition { container.onboardedState.value == null }
+        splash.setKeepOnScreenCondition {
+            container.onboardedState.value == null && !container.prefs.reads.failed.value
+        }
         enableEdgeToEdge(SystemBarStyle.dark(AColor.TRANSPARENT), SystemBarStyle.dark(AColor.TRANSPARENT))
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             window.isNavigationBarContrastEnforced = false
@@ -119,7 +121,19 @@ class AppActivity : ComponentActivity() {
             NeifurTheme(appearance, winterActive = winterActive, newYearMode = newYearMode, today = today) {
                 val inkArgb = Nf.Ink.toArgb()
                 SideEffect { window.decorView.setBackgroundColor(inkArgb) }
-                AppRoot()
+                val readError by container.prefs.reads.failed.collectAsStateWithLifecycle()
+                if (readError) {
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.fillMaxSize().background(Nf.Ink), contentAlignment = Alignment.Center,
+                    ) {
+                        app.neifur.ui.EmptyState(
+                            "Не удалось прочитать настройки",
+                            "Проверьте свободное место и повторите попытку. Данные не сброшены.",
+                            action = "Повторить",
+                            onAction = container.prefs.reads::retry,
+                        )
+                    }
+                } else AppRoot()
             }
         }
     }
