@@ -77,9 +77,10 @@ internal fun resolveResumePosition(
     pendingPos: Double?,
     streamStart: Double,
 ): Double = when {
-    loaded && currentPos > 0.0 -> currentPos
-    pendingPos != null && pendingPos > 0.0 -> pendingPos
-    streamStart > 0.0 -> streamStart
+    // END_FILE clears loaded before calling recover(), but retains the last time-pos.
+    currentPos.isFinite() && (currentPos > 0.0 || (loaded && currentPos == 0.0)) -> currentPos
+    pendingPos != null && pendingPos.isFinite() && pendingPos >= 0.0 -> pendingPos
+    streamStart.isFinite() && streamStart > 0.0 -> streamStart
     else -> 0.0
 }
 
@@ -171,6 +172,7 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var media: MediaControls
 
     private data class PrefetchedEpisode(
+        val embed: app.neifur.data.a365.Embed,
         val episodeId: Long,
         val pick: String?,
         val quality: Int,
@@ -257,7 +259,12 @@ class PlayerActivity : ComponentActivity() {
         player = MpvPlayer(this)
         player.onFileLoaded = { reconnecting = false; lifecycleScope.launch { applyTrackPrefs() } }
         player.onOpenFailed = ::handleOpenFailed
-        player.onStreamError = ::recover
+        player.onStreamError = {
+            // This callback only runs for a previously opened file, including a seek back to zero.
+            streamPaused = player.paused
+            resumeReloadAt = player.position.takeIf { it.isFinite() && it >= 0.0 }
+            recover()
+        }
         lifecycleScope.launch {
             container.networkKey.drop(1).collect { key ->
                 if (key.isNotEmpty()) { channelChecked = false; clearPrefetch() }
@@ -523,15 +530,15 @@ class PlayerActivity : ComponentActivity() {
             val path = app.neifur.core.runCatchingCancellable {
                 val text = if (priv) container.h365.api.subtitles(url) else container.a365.subtitles(url)
                 if (text.isBlank()) return@runCatchingCancellable null
-                writeSubAtomically(trId, ext, text)
+                writeSubAtomically(trId, ext, text, priv)
             }.getOrNull()
             if (path != null) return path
         }
         return null
     }
 
-    private suspend fun writeSubAtomically(trId: Long, ext: String, text: String): String = withContext(Dispatchers.IO) {
-        val dirName = if (sessionState?.isPrivate == true) "h365_subs" else "subs"
+    private suspend fun writeSubAtomically(trId: Long, ext: String, text: String, priv: Boolean): String = withContext(Dispatchers.IO) {
+        val dirName = if (priv) "h365_subs" else "subs"
         val subsDir = java.io.File(cacheDir, dirName).apply { mkdirs() }
         val target = subsDir.resolve("$trId.$ext")
         val tmp = subsDir.resolve("$trId.$ext.${System.nanoTime()}.tmp")
@@ -634,7 +641,8 @@ class PlayerActivity : ComponentActivity() {
                         notice = "У $name нет этой серии — включён ${tr.author}"
                     }
                     streams = cached.streams
-                    subs = cached.subPath?.takeIf { java.io.File(it).exists() }
+                    subs = cached.subPath?.takeIf { withContext(Dispatchers.IO) { java.io.File(it).exists() } }
+                        ?: fetchSubtitlesWithFallback(cached.embed, tr.id, priv)
                 } else {
                     tr = reuse ?: run {
                         val list: List<Translation> = if (priv) c.h365.api.episode(ep.id).translations.orEmpty() else c.a365.episode(ep.id).translations.orEmpty()
@@ -797,6 +805,7 @@ class PlayerActivity : ComponentActivity() {
                 val subPath = fetchSubtitlesWithFallback(embed, chosen.id, priv)
                 if (pick == targetPick) {
                     prefetched = PrefetchedEpisode(
+                        embed = embed,
                         episodeId = nextEp.id,
                         pick = targetPick,
                         quality = quality,
@@ -918,7 +927,7 @@ class PlayerActivity : ComponentActivity() {
         reconnecting = true
         val at = resolveResumePosition(player.loaded, player.position, resumeReloadAt, streamStart)
         val keepPaused = resolvePreservePaused(player.loaded, player.paused, streamPaused)
-        resumeReloadAt = at.takeIf { it > 0.0 }
+        resumeReloadAt = at
         resumeReloadPaused = keepPaused
         recoverJob?.cancel()
         recoverJob = lifecycleScope.launch {
@@ -1164,8 +1173,9 @@ class PlayerActivity : ComponentActivity() {
                 val loaded = ::player.isInitialized && player.loaded
                 val curPos = if (::player.isInitialized) player.position else 0.0
                 val curPaused = if (::player.isInitialized) player.paused else false
-                resumeReloadAt = resolveResumePosition(loaded, curPos, resumeReloadAt, streamStart).takeIf { it > 0.0 }
+                resumeReloadAt = resolveResumePosition(loaded, curPos, resumeReloadAt, streamStart)
                 resumeReloadPaused = resolvePreservePaused(loaded, curPaused, streamPaused)
+                loadJob?.cancel()
             }
             openJob?.cancel()
             openFallbackJob?.cancel()

@@ -449,7 +449,6 @@ class H365Prefs(private val context: Context) {
     suspend fun setQuickEntry(on: Boolean) = context.h365Store.edit { if (on) it[KEY_QUICK_ENTRY] = "1" else it.remove(KEY_QUICK_ENTRY) }
 
     val manualLogout: Flow<Boolean> = context.h365Store.data.map { it[KEY_MANUAL_LOGOUT] == "1" }.distinctUntilChanged()
-    suspend fun setManualLogout(on: Boolean) = context.h365Store.edit { if (on) it[KEY_MANUAL_LOGOUT] = "1" else it.remove(KEY_MANUAL_LOGOUT) }
 
     val mirror: Flow<String?> = context.h365Store.data.map { it[KEY_MIRROR] }.distinctUntilChanged()
     suspend fun setMirror(host: String?) = context.h365Store.edit { if (host == null) it.remove(KEY_MIRROR) else it[KEY_MIRROR] = host }
@@ -477,7 +476,9 @@ class H365Prefs(private val context: Context) {
             }
         }
         .distinctUntilChanged()
-    suspend fun setProfile(p: Profile?) = context.h365Store.edit {
+    suspend fun saveAccount(p: Profile?, current: () -> Boolean) = context.h365Store.edit {
+        if (!current()) return@edit
+        if (p == null) it[KEY_MANUAL_LOGOUT] = "1" else it.remove(KEY_MANUAL_LOGOUT)
         if (p == null) it.remove(KEY_PROFILE)
         else it[KEY_PROFILE] = AppJson.encodeToString(
             SavedProfile.serializer(),
@@ -585,6 +586,22 @@ class H365Prefs(private val context: Context) {
     suspend fun clearAll() = context.h365Store.edit { it.clear() }
 }
 
+// Bind requests (including redirects) to the account that started them. Logout uses the same lock.
+internal class SessionCookieJar(
+    private val store: CookieJar,
+    private val generation: AtomicLong,
+    private val lock: Any,
+    private val owner: Long,
+) : CookieJar {
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) = synchronized(lock) {
+        if (generation.get() == owner) store.saveFromResponse(url, cookies)
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(lock) {
+        if (generation.get() == owner) store.loadForRequest(url) else emptyList()
+    }
+}
+
 private class H365Cookies(context: Context, private val isOurs: (String) -> Boolean) : CookieJar {
     private val store = context.getSharedPreferences("h365_session", Context.MODE_PRIVATE)
     private val jar = ConcurrentHashMap<String, String>().apply {
@@ -675,16 +692,33 @@ class H365Api(
     }
 
     private val noCookieHttp: OkHttpClient = baseHttp.newBuilder()
+        .cookieJar(CookieJar.NO_COOKIES)
         .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent).build()) }
         .build()
 
-    private val http: OkHttpClient = baseHttp.newBuilder()
-        .cookieJar(cookies)
-        .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent).build()) }
-        .build()
+    private var sessionHttp: Pair<Long, OkHttpClient>? = null
 
-    internal val imageHttp: OkHttpClient by lazy {
-        http.newBuilder()
+    private fun sessionClient(owner: Long): OkHttpClient = synchronized(authStateLock) {
+        if (owner != sessionGen.get()) throw ApiError("Сессия изменена")
+        sessionHttp?.takeIf { it.first == owner }?.second ?: noCookieHttp.newBuilder()
+            .cookieJar(SessionCookieJar(cookies, sessionGen, authStateLock, owner))
+            .build().also { sessionHttp = owner to it }
+    }
+
+    // Coil keeps its factory across logins. Select the cookie jar at newCall, not at loader creation.
+    internal val imageHttp = object : okhttp3.Call.Factory {
+        private var cached: Pair<Long, OkHttpClient>? = null
+        override fun newCall(request: Request): okhttp3.Call = synchronized(authStateLock) {
+            val owner = sessionGen.get()
+            val client = cached?.takeIf { it.first == owner }?.second ?: imageBase.newBuilder()
+                .cookieJar(SessionCookieJar(cookies, sessionGen, authStateLock, owner))
+                .build().also { cached = owner to it }
+            client.newCall(request)
+        }
+    }
+
+    private val imageBase: OkHttpClient by lazy {
+        noCookieHttp.newBuilder()
             .addInterceptor { chain ->
                 var req = chain.request()
                 if (isDeprecatedH365Host(req.url.host)) {
@@ -733,9 +767,11 @@ class H365Api(
             true
         }
 
-    fun clearTokenIfMatches(token: String?) = synchronized(authStateLock) {
-        if (accessToken == token) saveTokenLocked(null)
+    private fun clearTokenIfMatches(token: String?, owner: Long) = synchronized(authStateLock) {
+        if (owner == sessionGen.get() && accessToken == token) saveTokenLocked(null)
     }
+
+    fun beginLogin(): Long = synchronized(authStateLock) { sessionGen.incrementAndGet() }
 
     fun invalidateSession(): Long = synchronized(authStateLock) {
         val next = sessionGen.incrementAndGet()
@@ -743,13 +779,6 @@ class H365Api(
         saveTokenLocked(null)
         clearCaches()
         next
-    }
-
-    fun adoptCookies(header: String) {
-        synchronized(authStateLock) {
-            cookies.import(header)
-            saveTokenLocked(null)
-        }
     }
 
     fun peekSeries(id: Long): Series? = seriesCache.peek(id)
@@ -850,8 +879,11 @@ class H365Api(
         }
     }
 
-    suspend fun text(req: Request, allow4xx: Boolean = false): String = withContext(Dispatchers.IO) {
-        http.newCall(req).await().use { r ->
+    suspend fun text(req: Request, allow4xx: Boolean = false): String =
+        requestText(sessionClient(sessionGen.get()), req, allow4xx)
+
+    private suspend fun requestText(client: OkHttpClient, req: Request, allow4xx: Boolean): String = withContext(Dispatchers.IO) {
+        client.newCall(req).await().use { r ->
             val body = r.body?.string().orEmpty()
             if (isHtmlResponse(body) && (isMirrorBlockedBody(body) || isMovedH365Body(body))) {
                 throw H365MirrorBlockedException("Mirror unavailable")
@@ -919,8 +951,11 @@ class H365Api(
         queryParams: Map<String, String> = emptyMap(),
         jsonBody: String? = null,
     ): T {
+        val owner = sessionGen.get()
+        val client = if (explicitToken != null || path == "/login") noCookieHttp else sessionClient(owner)
         var retriedToken = false
         while (true) {
+            if (sessionGen.get() != owner) throw ApiError("Сессия изменена")
             val token = when {
                 explicitToken != null -> explicitToken
                 requireToken -> ensureAccessToken(forceRefresh = retriedToken)
@@ -945,7 +980,8 @@ class H365Api(
                         "PATCH" -> rb.patch((jsonBody ?: "{}").toRequestBody(JSON_MEDIA))
                         else -> rb.method(method, jsonBody?.toRequestBody(JSON_MEDIA))
                     }
-                    val raw = text(rb.build(), allow4xx = true)
+                    if (sessionGen.get() != owner) throw ApiError("Сессия изменена")
+                    val raw = requestText(client, rb.build(), allow4xx = true)
                     if (isHtmlResponse(raw)) throw H365MirrorBlockedException("HTML response")
                     withContext(Dispatchers.Default) {
                         val root = runCatching { AppJson.parseToJsonElement(raw).jsonObject }.getOrNull()
@@ -967,16 +1003,17 @@ class H365Api(
                     }
                 }
             }
+            if (sessionGen.get() != owner) throw ApiError("Сессия изменена")
             val err = result.exceptionOrNull()
             if (explicitToken == null && err is H365TokenRejectedException &&
                 (requireToken || optionalToken) && !retriedToken && cookies.header().isNotEmpty()
             ) {
                 retriedToken = true
-                clearTokenIfMatches(token)
+                clearTokenIfMatches(token, owner)
                 continue
             }
             if (explicitToken == null && err is H365TokenRejectedException) {
-                clearTokenIfMatches(token)
+                clearTokenIfMatches(token, owner)
                 throw ApiError("Войдите в аккаунт H365 заново")
             }
             return result.getOrThrow()
@@ -989,17 +1026,6 @@ class H365Api(
         val u = apiRequest("/me", ApiUser.serializer(), explicitToken = clean)
         if (!u.isLogined || u.id <= 0L) return null
         return resolveProfile(u)
-    }
-
-    fun adoptToken(token: String) {
-        val clean = token.trim().takeIf { it.isNotBlank() } ?: return
-        synchronized(authStateLock) { saveTokenLocked(clean) }
-    }
-
-    suspend fun verifyAndAdoptToken(token: String): Profile? {
-        val p = runCatchingCancellable { fetchProfileForToken(token) }.getOrNull() ?: return null
-        adoptToken(token)
-        return p
     }
 
     /** Exchanges web login cookies for an API token + profile without mutating H365's stored cookies/token. */
@@ -1117,7 +1143,8 @@ class H365Api(
             mirrored { base -> normalizeH365PosterUrl(SitePages.resolve(base, raw)) }
         } ?: runCatchingCancellable {
             mirrored { base ->
-                normalizeH365PosterUrl(SitePages.publicAvatar(text(Request.Builder().url("$base/users/${u.id}?dynpage=1").build()), base))
+                val req = Request.Builder().url("$base/users/${u.id}?dynpage=1").build()
+                normalizeH365PosterUrl(SitePages.publicAvatar(requestText(noCookieHttp, req, allow4xx = false), base))
             }
         }.getOrNull()
         return Profile(u.id, u.name.ifBlank { "Профиль" }, avatar, u.isPremium, subUntil)
@@ -1402,6 +1429,14 @@ class H365Vault(
         prefs.setUnlocked(true)
     }
 
+    private suspend fun publishProfile(profile: Profile, owner: Long): Boolean {
+        prefs.saveAccount(profile) { sessionGen.get() == owner }
+        if (sessionGen.get() != owner) return false
+        _account.value = AccountState.SignedIn(profile)
+        refreshLists(countAiredNow = true)
+        return true
+    }
+
     fun refreshAccount() {
         accountJob?.cancel()
         val startGen = sessionGen.get()
@@ -1414,9 +1449,7 @@ class H365Vault(
                         if (sessionGen.get() != startGen) return@launch
                         if (adopted != null) {
                             if (!api.commitTokenIfCurrent(token, startGen)) return@launch
-                            prefs.setProfile(adopted)
-                            _account.value = AccountState.SignedIn(adopted)
-                            refreshLists(countAiredNow = true)
+                            publishProfile(adopted, startGen)
                             return@launch
                         }
                     }
@@ -1433,9 +1466,7 @@ class H365Vault(
                 .onSuccess { p ->
                     if (sessionGen.get() != startGen) return@launch
                     if (p != null) {
-                        prefs.setProfile(p)
-                        _account.value = AccountState.SignedIn(p)
-                        refreshLists(countAiredNow = true)
+                        publishProfile(p, startGen)
                     } else {
                         _account.value = AccountState.SignedOut
                         clearListsState()
@@ -1450,7 +1481,7 @@ class H365Vault(
     }
 
     suspend fun linkMainAccount(): Result<Profile> {
-        val startGen = sessionGen.incrementAndGet()
+        val startGen = api.beginLogin()
         accountJob?.cancel()
         val token = runCatchingCancellable { mainTokenProvider() }.getOrNull()
             ?.takeIf { it.isNotBlank() }
@@ -1458,46 +1489,35 @@ class H365Vault(
         val p = runCatchingCancellable { api.fetchProfileForToken(token) }.getOrNull()
             ?: return Result.failure(ApiError("Не удалось подтвердить сессию на Hentai 365"))
         if (!api.commitTokenIfCurrent(token, startGen)) return Result.failure(ApiError("Операция отменена"))
-        prefs.setManualLogout(false)
-        prefs.setProfile(p)
-        _account.value = AccountState.SignedIn(p)
-        refreshLists(countAiredNow = true)
+        if (!publishProfile(p, startGen)) return Result.failure(ApiError("Операция отменена"))
         return Result.success(p)
     }
 
     suspend fun login(email: String, password: String): Profile {
-        val startGen = sessionGen.incrementAndGet()
+        val startGen = api.beginLogin()
         accountJob?.cancel()
         val p = api.login(email, password, expectedGen = startGen)
-        if (sessionGen.get() != startGen) return p
-        prefs.setManualLogout(false)
-        prefs.setProfile(p)
-        _account.value = AccountState.SignedIn(p)
-        refreshLists(countAiredNow = true)
+        if (!publishProfile(p, startGen)) throw ApiError("Операция отменена")
         return p
     }
 
     suspend fun adoptWebCookies(cookieHeader: String): Profile? {
-        val startGen = sessionGen.incrementAndGet()
+        val startGen = api.beginLogin()
         accountJob?.cancel()
         val pair = api.fetchTokenAndProfileForCookies(cookieHeader) ?: return null
         val (tok, p) = pair
         if (!api.commitCookiesAndTokenIfCurrent(cookieHeader, tok, startGen)) return null
-        prefs.setManualLogout(false)
-        prefs.setProfile(p)
-        _account.value = AccountState.SignedIn(p)
-        refreshLists(countAiredNow = true)
+        if (!publishProfile(p, startGen)) return null
         return p
     }
 
     fun logout() {
-        api.invalidateSession()
+        val owner = api.invalidateSession()
         accountJob?.cancel()
         _account.value = AccountState.SignedOut
         clearListsState()
         scope.launch {
-            prefs.setManualLogout(true)
-            prefs.setProfile(null)
+            prefs.saveAccount(null) { sessionGen.get() == owner }
         }
     }
 

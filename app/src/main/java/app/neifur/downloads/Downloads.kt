@@ -36,6 +36,9 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -219,17 +222,37 @@ internal fun shouldCleanupOrphanParts(
     queueStatus: SnapshotReadStatus,
 ): Boolean = indexStatus == SnapshotReadStatus.PrimaryOk && queueStatus == SnapshotReadStatus.PrimaryOk
 
-internal fun readQueueSnapshot(queueFile: File, backupFile: File): SnapshotRead<QueuedDownloadDto> {
-    if (!queueFile.exists()) return SnapshotRead(emptyList(), SnapshotReadStatus.PrimaryOk)
-    runCatching { queueFile.readText() }
-        .mapCatching { decodeDownloadQueueStrict(it).getOrThrow() }
+private fun <T> readSnapshot(primary: File, backup: File, decode: (String) -> List<T>): SnapshotRead<T> {
+    if (!primary.exists() && !backup.exists()) return SnapshotRead(emptyList(), SnapshotReadStatus.PrimaryOk)
+    runCatching { decode(primary.readText()) }
         .onSuccess { return SnapshotRead(it, SnapshotReadStatus.PrimaryOk) }
-    if (backupFile.exists()) {
-        runCatching { backupFile.readText() }
-            .mapCatching { decodeDownloadQueueStrict(it).getOrThrow() }
-            .onSuccess { return SnapshotRead(it, SnapshotReadStatus.BackupRecovered) }
-    }
+    runCatching { decode(backup.readText()) }
+        .onSuccess { return SnapshotRead(it, SnapshotReadStatus.BackupRecovered) }
     return SnapshotRead(emptyList(), SnapshotReadStatus.Failed)
+}
+
+internal fun readQueueSnapshot(queueFile: File, backupFile: File) =
+    readSnapshot(queueFile, backupFile) { decodeDownloadQueueStrict(it).getOrThrow() }
+
+// Keep a valid backup until the next complete primary is ready. Both renames stay on the same volume.
+internal fun writeDownloadSnapshot(target: File, text: String, valid: (String) -> Boolean): Result<Unit> = runCatching {
+    fun replace(file: File, content: String) {
+        val tmp = File.createTempFile(file.name, ".tmp", file.parentFile)
+        try {
+            tmp.outputStream().use { out ->
+                out.write(content.toByteArray())
+                out.fd.sync()
+            }
+            Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            tmp.delete()
+        }
+    }
+    if (target.exists()) {
+        val previous = target.readText()
+        if (valid(previous)) replace(File(target.parentFile, "${target.name}.bak"), previous)
+    }
+    replace(target, text)
 }
 
 internal fun decodeDownloadQueueStrict(raw: String): Result<List<QueuedDownloadDto>> =
@@ -476,7 +499,9 @@ class DownloadManager(
                     dir.listFiles()?.filter { f ->
                         if (!f.name.endsWith(".part")) return@filter false
                         val epId = f.name.removePrefix("ep_").substringBefore('_').substringBefore('.').toLongOrNull()
-                        epId == null || (epId != keepCurrent && epId !in restoredIds)
+                        // A recovered backup can lack recent tasks even after a later successful save.
+                        // Keep resumable bytes until explicit cancellation or a verified completed download.
+                        epId != keepCurrent && epId !in restoredIds && (f.length() == 0L || epId in loadedIds)
                     }?.forEach { runCatching { it.delete() } }
                 }
                 if (indexRead.status == SnapshotReadStatus.PrimaryOk && loaded.size != raw.size) writeIndex(loaded)
@@ -1147,44 +1172,21 @@ class DownloadManager(
         }
     }
 
-    private fun readIndexSafe(): SnapshotRead<DownloadedEpisode> {
-        if (!indexFile.exists()) return SnapshotRead(emptyList(), SnapshotReadStatus.PrimaryOk)
-        runCatching { indexFile.readText() }
-            .mapCatching { AppJson.decodeFromString(listSer, it) }
-            .onSuccess { return SnapshotRead(it, SnapshotReadStatus.PrimaryOk) }
-        val bak = File(dir, "${indexFile.name}.bak")
-        if (bak.exists()) {
-            runCatching { bak.readText() }
-                .mapCatching { AppJson.decodeFromString(listSer, it) }
-                .onSuccess { return SnapshotRead(it, SnapshotReadStatus.BackupRecovered) }
-        }
-        return SnapshotRead(emptyList(), SnapshotReadStatus.Failed)
-    }
-
-    private fun readIndex(): List<DownloadedEpisode> = readIndexSafe().items
+    private fun readIndexSafe(): SnapshotRead<DownloadedEpisode> =
+        readSnapshot(indexFile, File(dir, "${indexFile.name}.bak")) { AppJson.decodeFromString(listSer, it) }
 
     private fun writeIndex(items: List<DownloadedEpisode>): Result<Unit> {
         if (indexLoadFailed) return Result.failure(IllegalStateException("Индекс загрузок повреждён"))
-        return atomicWrite(indexFile, AppJson.encodeToString(listSer, items))
+        return writeDownloadSnapshot(indexFile, AppJson.encodeToString(listSer, items)) { raw ->
+            runCatching { AppJson.decodeFromString(listSer, raw) }.isSuccess
+        }
     }
 
     private fun readQueueSafe(): SnapshotRead<QueuedDownloadDto> =
         readQueueSnapshot(queueFile, File(dir, "${queueFile.name}.bak"))
 
     private fun writeQueue(items: List<QueuedDownloadDto>): Result<Unit> =
-        atomicWrite(queueFile, encodeDownloadQueue(items))
-
-    private fun atomicWrite(target: File, text: String): Result<Unit> = runCatching {
-        if (target.exists() && target.length() > 0L) {
-            runCatching { target.copyTo(File(dir, "${target.name}.bak"), overwrite = true) }
-        }
-        val tmp = File(dir, "${target.name}.${System.nanoTime()}.tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(target)) {
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
-        }
-    }
+        writeDownloadSnapshot(queueFile, encodeDownloadQueue(items)) { decodeDownloadQueueStrict(it).isSuccess }
 }
 
 internal class OwnershipLostException : Exception("Download task lost ownership before commit")
