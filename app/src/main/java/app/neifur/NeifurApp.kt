@@ -42,6 +42,7 @@ import app.neifur.data.a365.Anime365
 import app.neifur.data.a365.Episode
 import app.neifur.data.a365.Series
 import app.neifur.downloads.DownloadManager
+import app.neifur.h365.H365Vault
 import app.neifur.data.shikimori.ShikimoriApi
 import app.neifur.ui.AppearanceSettings
 import coil3.ImageLoader
@@ -82,7 +83,7 @@ fun Series.stub() = AnimeStub(
  */
 data class PlaySession(
     val anime: AnimeStub, val episodes: List<Episode>, val index: Int, val pick: String?, val pickName: String?,
-    val ownerId: Long?, val ownerGen: Long,
+    val ownerId: Long?, val ownerGen: Long, val isPrivate: Boolean = false,
 ) {
     fun matches(id: Long?, generation: Long) = ownerId == id && ownerGen == generation
 
@@ -188,6 +189,7 @@ class Container(app: Application) {
     val updateState = updater.state
     val dismissedUpdateVersionState: StateFlow<String?> = prefs.dismissedUpdateVersion
         .stateIn(scope, SharingStarted.Eagerly, null)
+    val h365 = H365Vault(app, http, scope)
 
     private val outboxLock = Mutex()
 
@@ -302,6 +304,9 @@ class Container(app: Application) {
 
     fun playback(anime: AnimeStub, episodes: List<Episode>, index: Int, pick: String?, pickName: String?) =
         PlaySession(anime, episodes, index, pick, pickName, account.profile?.id, account.generation)
+
+    fun playbackPrivate(anime: AnimeStub, episodes: List<Episode>, index: Int, pick: String?, pickName: String?) =
+        PlaySession(anime, episodes, index, pick, pickName, (h365.account.value as? AccountState.SignedIn)?.profile?.id, 0L, isPrivate = true)
 
     /** The player just closed: the main screen re-seats the system bars once it is back in portrait. */
     @Volatile var reseatBars = false

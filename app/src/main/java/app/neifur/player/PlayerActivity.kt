@@ -61,8 +61,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-internal fun canAutoEnterPip(loaded: Boolean, paused: Boolean, ended: Boolean): Boolean =
-    loaded && !paused && !ended
+internal fun canAutoEnterPip(loaded: Boolean, paused: Boolean, ended: Boolean, isPrivate: Boolean = false): Boolean =
+    !isPrivate && loaded && !paused && !ended
 
 internal fun shouldFinishOnStop(inPip: Boolean, isScreenInteractive: Boolean): Boolean =
     inPip && isScreenInteractive
@@ -168,21 +168,31 @@ class PlayerActivity : ComponentActivity() {
         }
         // Keep the live generation on recreation. Disk state is only used after process death.
         val s = container.session ?: savedInstanceState?.let { restoreSession() }?.also { container.session = it }
-        if (s == null || (container.account.state.value != AccountState.Unknown && !s.belongsTo(container.account))) {
+        if (s == null || (!s.isPrivate && container.account.state.value != AccountState.Unknown && !s.belongsTo(container.account))) {
             if (container.session === s) container.session = null
             finish()
             return
         }
         sessionState = s
+        if (s.isPrivate) container.h365.launchingPlayer = false
         lifecycleScope.launch {
             container.account.state.collect { state ->
                 if (state == AccountState.Unknown) return@collect
                 val active = sessionState ?: return@collect
+                if (active.isPrivate) return@collect
                 if (!active.belongsTo(container.account)) {
                     if (container.session === active) container.session = null
                     synchronized(deleteOnClose) { deleteOnClose.clear() }
                     finish()
                 }
+            }
+        }
+        lifecycleScope.launch {
+            combine(snapshotFlow { sessionState?.isPrivate == true }, container.h365.flagSecure) { priv, secure ->
+                priv && secure
+            }.collect { applySecure ->
+                if (applySecure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
         resolvedMalId = s.anime.malId
@@ -211,6 +221,7 @@ class PlayerActivity : ComponentActivity() {
         // Fetch verified AniSkip OP/ED markers once the video's true duration is known (strictly guarded against studio intros).
         lifecycleScope.launch {
             snapshotFlow { Triple(aniSkipEnabled, player.loaded, playingIndex) to player.duration }.collectLatest { (triple, dur) ->
+                if (sessionState?.isPrivate == true) return@collectLatest
                 val (enabled, loaded, epIdx) = triple
                 aniSkipJob?.cancel()
                 if (!enabled || !loaded || dur <= 60.0 || epIdx < 0) return@collectLatest
@@ -338,23 +349,39 @@ class PlayerActivity : ComponentActivity() {
         }
         lifecycleScope.launch { snapshotFlow { notice }.collectLatest { if (it != null) { delay(4500); notice = null } } }
         lifecycleScope.launch {
-            snapshotFlow { sessionState?.anime?.id to sessionState?.episodes }.collectLatest { (animeId, eps) ->
+            snapshotFlow { Triple(sessionState?.anime?.id, sessionState?.episodes, sessionState?.isPrivate == true) }.collectLatest { (animeId, eps, isPriv) ->
                 if (animeId == null || eps == null) { watchedIds = emptySet(); return@collectLatest }
                 val seriesId = animeId.toLongOrNull()
                 val numberCounts = eps.groupingBy { it.number }.eachCount()
-                combine(container.prefs.history, container.lists.state) { h, lists ->
-                    val watchedOnSite = if (seriesId != null) lists.titles[seriesId]?.entry?.watched ?: 0 else 0
-                    val done = HashSet<Long>()
-                    for (e in eps) {
-                        val ambiguous = (numberCounts[e.number] ?: 0) > 1
-                        val local = h.findForEpisode(animeId, e.id, e.number, ambiguous)
-                        val isWhole = e.episodeInt != null && e.episodeInt > 0.0 && e.episodeInt % 1.0 == 0.0
-                        if (local?.finished == true || (watchedOnSite > 0 && isWhole && !ambiguous && e.number in 1..watchedOnSite)) {
-                            done += e.id
+                if (isPriv) {
+                    combine(container.h365.history, container.h365.lists) { h, lists ->
+                        val watchedOnSite = if (seriesId != null) lists[seriesId]?.watched ?: 0 else 0
+                        val done = HashSet<Long>()
+                        for (e in eps) {
+                            val ambiguous = (numberCounts[e.number] ?: 0) > 1
+                            val local = h.findForEpisode(animeId, e.id, e.number, ambiguous)
+                            val isWhole = e.episodeInt != null && e.episodeInt > 0.0 && e.episodeInt % 1.0 == 0.0
+                            if (local?.finished == true || (watchedOnSite > 0 && isWhole && !ambiguous && e.number in 1..watchedOnSite)) {
+                                done += e.id
+                            }
                         }
-                    }
-                    done
-                }.collect { watchedIds = it }
+                        done
+                    }.collect { watchedIds = it }
+                } else {
+                    combine(container.prefs.history, container.lists.state) { h, lists ->
+                        val watchedOnSite = if (seriesId != null) lists.titles[seriesId]?.entry?.watched ?: 0 else 0
+                        val done = HashSet<Long>()
+                        for (e in eps) {
+                            val ambiguous = (numberCounts[e.number] ?: 0) > 1
+                            val local = h.findForEpisode(animeId, e.id, e.number, ambiguous)
+                            val isWhole = e.episodeInt != null && e.episodeInt > 0.0 && e.episodeInt % 1.0 == 0.0
+                            if (local?.finished == true || (watchedOnSite > 0 && isWhole && !ambiguous && e.number in 1..watchedOnSite)) {
+                                done += e.id
+                            }
+                        }
+                        done
+                    }.collect { watchedIds = it }
+                }
             }
         }
         // Keep the PiP window's buttons (and auto-enter) in step with playback.
@@ -371,6 +398,7 @@ class PlayerActivity : ComponentActivity() {
                     error = error, inPip = inPip, isForeground = !backgrounded || inPip, stream = stream, notice = notice, watchedIds = watchedIds,
                     sleep = sleep, sleepRemainingMs = { sleepRemainingMs },
                     autoNextBlocked = !autoNextEnabled || sleep == SleepTimer.EndOfEpisode || sleepStoppedEpisode,
+                    allowPip = !curSession.isPrivate,
                     onTranslation = ::switchTranslation, onHeight = { h -> loadEpisode(index, resumeAt = player.position, height = h, keep = true, preservePaused = player.paused) },
                     onBack = { finish() }, onRetry = { channelChecked = false; channelProbeJob?.cancel(); channelProbeJob = null; freshEmbedRetried = false; clearPrefetch(); loadEpisode(index) }, onEpisode = { loadEpisode(it) }, onPip = { enterPip() },
                     onVideoBounds = { r ->
@@ -445,7 +473,8 @@ class PlayerActivity : ComponentActivity() {
     private var streamPaused = false
 
     private fun writeSubAtomically(trId: Long, ext: String, text: String): String {
-        val subsDir = java.io.File(cacheDir, "subs").apply { mkdirs() }
+        val dirName = if (sessionState?.isPrivate == true) "h365_subs" else "subs"
+        val subsDir = java.io.File(cacheDir, dirName).apply { mkdirs() }
         val target = subsDir.resolve("$trId.$ext")
         val tmp = subsDir.resolve("$trId.$ext.${System.nanoTime()}.tmp")
         tmp.writeText(text)
@@ -494,8 +523,9 @@ class PlayerActivity : ComponentActivity() {
         loadJob = lifecycleScope.launch {
             runCatching {
                 val c = container
+                val priv = session.isPrivate
                 // Prefer a locally downloaded copy on normal playback (and when recovering an offline episode).
-                val local = if (height == null && (!keep || stream.offline)) c.downloads.localFile(ep.id) else null
+                val local = if (!priv && height == null && (!keep || stream.offline)) c.downloads.localFile(ep.id) else null
                 if (local != null) {
                     val tr = local.meta.toTranslation()
                     val sub = local.sub?.let { Triple(it.absolutePath, local.meta.studioName, local.meta.subLang) }
@@ -546,9 +576,12 @@ class PlayerActivity : ComponentActivity() {
                     subs = cached.subPath?.takeIf { java.io.File(it).exists() }
                 } else {
                     tr = reuse ?: run {
-                        val list = c.a365.episode(ep.id).translations.orEmpty()
-                        val kind = runCatching { TranslationKind.valueOf(c.prefs.preferredKind.first()) }.getOrDefault(TranslationKind.VoiceRu)
-                        val chosen = Picker.choose(list, pick, kind, c.prefs.favouriteAuthors(), quality)
+                        val list: List<Translation> = if (priv) c.h365.api.episode(ep.id).translations.orEmpty() else c.a365.episode(ep.id).translations.orEmpty()
+                        val kind = runCatching {
+                            TranslationKind.valueOf(if (priv) c.h365.prefs.preferredKind.first() else c.prefs.preferredKind.first())
+                        }.getOrDefault(TranslationKind.VoiceRu)
+                        val favs: List<String> = if (priv) emptyList() else c.prefs.favouriteAuthors()
+                        val chosen = Picker.choose(list, pick, kind, favs, quality)
                             ?: throw ApiError("Для этой серии пока нет ни одного перевода")
                         stream = StreamUi(Picker.options(list, quality), chosen)
                         // The chosen studio skipped this episode: say which one plays instead.
@@ -558,14 +591,14 @@ class PlayerActivity : ComponentActivity() {
                         }
                         chosen
                     }
-                    val embed = c.a365.embed(tr.id)
+                    val embed = if (priv) c.h365.api.embed(tr.id) else c.a365.embed(tr.id)
                     streams = embed.stream.filter { it.urls.isNotEmpty() }.sortedByDescending { it.height }
-                    if (streams.isEmpty()) throw ApiError("Anime 365 не отдал видео для этого перевода")
+                    if (streams.isEmpty()) throw ApiError("Видео для этого перевода не найдено")
                     val subCandidate = embed.subtitlesUrl?.takeIf { it.isNotBlank() }?.let { it to "ass" }
                         ?: embed.subtitlesVttUrl?.takeIf { it.isNotBlank() }?.let { it to "vtt" }
                     subs = subCandidate?.let { (url, ext) ->
                         runCatching {
-                            val text = c.a365.subtitles(url)
+                            val text = if (priv) c.h365.api.subtitles(url) else c.a365.subtitles(url)
                             writeSubAtomically(tr.id, ext, text)
                         }.getOrNull()
                     }
@@ -574,7 +607,8 @@ class PlayerActivity : ComponentActivity() {
                 val s = streams.firstOrNull { it.height <= want } ?: streams.last()
                 stream = stream.copy(current = tr, heights = streams.map { it.height }.distinct(), height = s.height, externalSubs = subs != null, offline = false)
                 val ambiguous = session.episodes.count { it.number == ep.number } > 1
-                val start = resumeAt ?: c.prefs.history.first()
+                val hist = if (priv) c.h365.prefs.history.first() else c.prefs.history.first()
+                val start = resumeAt ?: hist
                     .findForEpisode(session.anime.id, ep.id, ep.number, ambiguousNumber = ambiguous)
                     ?.takeIf { !it.finished && it.positionSec > 15 }?.positionSec ?: 0.0
                 player.preferAudio(if (tr.kind == TranslationKind.VoiceRu) "ru,rus" else if (tr.kind == TranslationKind.VoiceEn) "en,eng" else "ja,jpn,jp")
@@ -582,17 +616,21 @@ class PlayerActivity : ComponentActivity() {
                 streamUrls = s.urls.distinct()
                 streamUrlIndex = 0
                 streamSub = subs?.let { Triple(it, tr.author, subLang) }
-                streamRef = c.a365.baseUrl() + "/"
+                streamRef = (if (priv) c.h365.api.baseUrl() else c.a365.baseUrl()) + "/"
                 streamStart = start
                 streamPaused = preservePaused
                 playingIndex = i; playingTr = tr
                 recoverJob?.cancel()
-                persistPick?.takeIf { session.belongsTo(c.account) }?.let { c.prefs.setPick(session.anime.id, it) }
+                if (priv) {
+                    persistPick?.let { c.h365.prefs.setPick(session.anime.id, it) }
+                } else {
+                    persistPick?.takeIf { session.belongsTo(c.account) }?.let { c.prefs.setPick(session.anime.id, it) }
+                }
                 player.load(streamUrls.first(), start, streamSub, streamRef) { (backgrounded && !inPip) || streamPaused }
-                watchOpening(ep.id, start)
+                if (!priv) watchOpening(ep.id, start)
             }.onFailure {
                 if (it is kotlinx.coroutines.CancellationException) throw it
-                app.neifur.core.DebugLog.e("Player", "Episode load failed", it)
+                if (!session.isPrivate) app.neifur.core.DebugLog.e("Player", "Episode load failed", it)
                 reconnecting = false
                 if (!fromRecover && resumeAt != null && player.loaded) {
                     // Keep the currently playing stream alive instead of showing a full-screen error over active video.
@@ -635,6 +673,16 @@ class PlayerActivity : ComponentActivity() {
     private fun markIfWatched(snapSession: PlaySession = session) {
         val tr = playingTr ?: return
         if (!player.loaded || player.duration <= 0 || player.position / player.duration < 0.85 || tr.id in marked) return
+        if (snapSession.isPrivate) {
+            if (!container.h365.api.hasSession()) return
+            marked += tr.id
+            container.scope.launch {
+                runCatching { container.h365.api.markWatched(tr.id) }.onSuccess {
+                    container.h365.refreshLists()
+                }
+            }
+            return
+        }
         val ownerId = snapSession.ownerId ?: return
         val ownerGen = snapSession.ownerGen
         if (!snapSession.belongsTo(container.account)) return
@@ -671,7 +719,8 @@ class PlayerActivity : ComponentActivity() {
         if (!player.loaded || player.duration <= 60.0 || player.position / player.duration < 0.88) return
         if (playingIndex < 0 || !container.online.value) return
         val nextEp = session.episodes.getOrNull(playingIndex + 1) ?: return
-        if (container.downloads.localFile(nextEp.id) != null) return
+        val priv = session.isPrivate
+        if (!priv && container.downloads.localFile(nextEp.id) != null) return
         val targetPick = pick
         val cur = prefetched
         if (cur != null && cur.episodeId == nextEp.id && cur.pick == targetPick &&
@@ -682,17 +731,20 @@ class PlayerActivity : ComponentActivity() {
             runCatching {
                 val c = container
                 val quality = c.prefs.quality.first()
-                val list = c.a365.episode(nextEp.id).translations.orEmpty()
-                val kind = runCatching { TranslationKind.valueOf(c.prefs.preferredKind.first()) }.getOrDefault(TranslationKind.VoiceRu)
-                val chosen = Picker.choose(list, targetPick, kind, c.prefs.favouriteAuthors(), quality) ?: return@runCatching
-                val embed = c.a365.embed(chosen.id)
+                val list: List<Translation> = if (priv) c.h365.api.episode(nextEp.id).translations.orEmpty() else c.a365.episode(nextEp.id).translations.orEmpty()
+                val kind = runCatching {
+                    TranslationKind.valueOf(if (priv) c.h365.prefs.preferredKind.first() else c.prefs.preferredKind.first())
+                }.getOrDefault(TranslationKind.VoiceRu)
+                val favs: List<String> = if (priv) emptyList() else c.prefs.favouriteAuthors()
+                val chosen = Picker.choose(list, targetPick, kind, favs, quality) ?: return@runCatching
+                val embed = if (priv) c.h365.api.embed(chosen.id) else c.a365.embed(chosen.id)
                 val streams = embed.stream.filter { it.urls.isNotEmpty() }.sortedByDescending { it.height }
                 if (streams.isEmpty()) return@runCatching
                 val subCandidate = embed.subtitlesUrl?.takeIf { it.isNotBlank() }?.let { it to "ass" }
                     ?: embed.subtitlesVttUrl?.takeIf { it.isNotBlank() }?.let { it to "vtt" }
                 val subPath = subCandidate?.let { (url, ext) ->
                     runCatching {
-                        val text = c.a365.subtitles(url)
+                        val text = if (priv) c.h365.api.subtitles(url) else c.a365.subtitles(url)
                         writeSubAtomically(chosen.id, ext, text)
                     }.getOrNull()
                 }
@@ -758,7 +810,7 @@ class PlayerActivity : ComponentActivity() {
         }
         openFallbackJob = lifecycleScope.launch {
             reconnecting = true
-            if (!channelChecked || channelProbeJob?.isActive == true) {
+            if (sessionState?.isPrivate != true && (!channelChecked || channelProbeJob?.isActive == true)) {
                 notice = "Канал не отвечает — подбираем рабочий…"
                 val fix = probeChannelsOnce()
                 if (sessionState?.episodes?.getOrNull(index)?.id != targetEpId) return@launch
@@ -789,6 +841,7 @@ class PlayerActivity : ComponentActivity() {
      * the channels once, switch the account to one that works, and reopen the episode with links from it.
      */
     private fun watchOpening(episodeId: Long, start: Double) {
+        if (sessionState?.isPrivate == true) return
         openJob?.cancel()
         if (channelChecked) return
         openJob = lifecycleScope.launch {
@@ -856,7 +909,7 @@ class PlayerActivity : ComponentActivity() {
     private fun saveProgress() {
         if (!::player.isInitialized || !player.loaded || player.duration <= 0) return
         val snapSession = sessionState ?: return
-        if (!snapSession.belongsTo(container.account)) return
+        if (!snapSession.isPrivate && !snapSession.belongsTo(container.account)) return
         val ep = snapSession.episodes.getOrNull(playingIndex) ?: return
         markIfWatched(snapSession)
         val entry = WatchEntry(
@@ -870,6 +923,10 @@ class PlayerActivity : ComponentActivity() {
             episodeId = ep.id,
             episodeLabel = ep.label,
         )
+        if (snapSession.isPrivate) {
+            container.scope.launch { container.h365.prefs.saveProgress(entry) }
+            return
+        }
         // Queue auto-delete synchronously so a rapid finish() -> onDestroy() -> flushWatchedDeletes() never misses it.
         if (autoDeleteWatchedEnabled && container.downloads.state.value.isDownloaded(ep.id)) {
             synchronized(deleteOnClose) {
@@ -910,7 +967,12 @@ class PlayerActivity : ComponentActivity() {
                 action("fwd", android.R.drawable.ic_media_ff, "+$seekStep секунд", 3),
             )
         )
-        .apply { if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(canAutoEnterPip(player.loaded, player.paused, player.ended)).setSeamlessResizeEnabled(true) }
+        .apply {
+            if (Build.VERSION.SDK_INT >= 31) {
+                setAutoEnterEnabled(canAutoEnterPip(player.loaded, player.paused, player.ended, isPrivate = sessionState?.isPrivate == true))
+                    .setSeamlessResizeEnabled(true)
+            }
+        }
         .build()
 
     /** The video's own shape, kept inside the range Android accepts for PiP windows. */
@@ -941,6 +1003,16 @@ class PlayerActivity : ComponentActivity() {
     /** What the system's media controls and headphone buttons see: this title, this episode, playing or not. */
     private fun syncMedia() {
         if (!::media.isInitialized || sessionState == null) return
+        if (session.isPrivate) {
+            media.update(
+                title = "Видео",
+                subtitle = "",
+                playing = player.loaded && !player.paused && !player.ended,
+                position = player.position, duration = player.duration,
+                hasNext = index + 1 < session.episodes.size, hasPrevious = index > 0,
+            )
+            return
+        }
         val ep = session.episodes.getOrNull(index)
         media.update(
             title = session.anime.title,
@@ -958,6 +1030,10 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (sessionState?.isPrivate == true) {
+            if (::player.isInitialized && player.loaded) player.pause(true)
+            return
+        }
         // Android 12+ enters PiP on its own (setAutoEnterEnabled); older versions need a nudge.
         if (Build.VERSION.SDK_INT < 31 && canAutoEnterPip(player.loaded, player.paused, player.ended)) enterPip()
     }
@@ -988,6 +1064,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         backgrounded = false
+        if (sessionState?.isPrivate == true) container.h365.launchingPlayer = false
         if (!inPip) hideSystemBars()
         if (::media.isInitialized) { media.activate(); syncMedia() }
     }
@@ -1080,6 +1157,10 @@ class PlayerActivity : ComponentActivity() {
 
     /** The session (title, episodes, where we are, chosen studio), kept in a file: the episode list can be long. */
     private fun saveSession() = runCatching {
+        if (session.isPrivate) {
+            java.io.File(cacheDir, SESSION_FILE).delete()
+            return@runCatching
+        }
         if (!session.belongsTo(container.account)) return@runCatching
         val o = kotlinx.serialization.json.buildJsonObject {
             put("owner", kotlinx.serialization.json.JsonPrimitive(session.ownerId?.toString() ?: "guest"))
@@ -1113,6 +1194,9 @@ class PlayerActivity : ComponentActivity() {
     override fun onDestroy() {
         clearPrefetch()
         aniSkipJob?.cancel()
+        if (sessionState?.isPrivate == true) {
+            runCatching { java.io.File(cacheDir, "h365_subs").deleteRecursively() }
+        }
         runCatching { unregisterReceiver(pipReceiver) }
         runCatching { unregisterReceiver(noisyReceiver) }
         if (::media.isInitialized) media.release()

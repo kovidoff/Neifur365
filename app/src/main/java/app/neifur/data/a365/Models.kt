@@ -103,6 +103,11 @@ data class Translation(
     val isActive: Int = 1,
     val episodeId: Long = 0,
     val duration: Double = 0.0,
+    val title: String = "",
+    val addedDateTime: String? = null,
+    val seriesId: Long = 0,
+    val episode: Episode? = null,
+    val series: Series? = null,
 ) {
     val kind: TranslationKind get() = TranslationKind.of(type, typeKind, typeLang)
 

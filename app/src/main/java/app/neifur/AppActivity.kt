@@ -12,8 +12,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -241,6 +243,8 @@ private fun AppRoot() {
     val openDownloads by container.pendingDownloads.collectAsStateWithLifecycle()
     val updateState by container.updateState.collectAsStateWithLifecycle()
     val hasUpdateBadge = updateState is app.neifur.core.UpdateCheckState.Available
+    val h365Unlocked by container.h365.unlocked.collectAsStateWithLifecycle()
+    val h365QuickEntry by container.h365.quickEntry.collectAsStateWithLifecycle()
     LaunchedEffect(openDownloads, onboarded) {
         if (!openDownloads || onboarded != true) return@LaunchedEffect
         container.pendingDownloads.value = false
@@ -361,6 +365,7 @@ private fun AppRoot() {
                             onShowNewYear = {
                                 showNewYearModal = true
                             },
+                            onOpenH365 = { nav.navigate("h365") { launchSingleTop = true } },
                             onBack = { nav.popBackStack() },
                         )
                         else LaunchedEffect(Unit) { nav.popBackStack() }
@@ -394,6 +399,15 @@ private fun AppRoot() {
                         popExitTransition = { pushPopExit() },
                     ) {
                         DownloadsScreen(open = open, onBack = { nav.popBackStack() })
+                    }
+                    composable(
+                        "h365",
+                        enterTransition = { fadeIn(tween(220, easing = NfMotion.EaseStandard)) },
+                        exitTransition = { fadeOut(tween(180)) },
+                        popEnterTransition = { fadeIn(tween(180)) },
+                        popExitTransition = { fadeOut(tween(200, easing = NfMotion.EaseStandard)) },
+                    ) {
+                        app.neifur.h365.H365RootScreen(onExit = { nav.popBackStack() })
                     }
                     composable(
                         "schedule",
@@ -469,9 +483,12 @@ private fun AppRoot() {
                             nav.switchTab(target)
                         }
                     }
+                    val settingsLongPress: (() -> Unit)? = if (h365Unlocked && h365QuickEntry) {
+                        { nav.navigate("h365") { launchSingleTop = true } }
+                    } else null
                     when (navBarStyle) {
-                        NavBarStyle.Floating -> BottomBar(activeTab, settingsBadge = hasUpdateBadge, onSelect = selectTab)
-                        NavBarStyle.Classic -> ClassicBottomBar(activeTab, settingsBadge = hasUpdateBadge, onSelect = selectTab)
+                        NavBarStyle.Floating -> BottomBar(activeTab, settingsBadge = hasUpdateBadge, onSettingsLongPress = settingsLongPress, onSelect = selectTab)
+                        NavBarStyle.Classic -> ClassicBottomBar(activeTab, settingsBadge = hasUpdateBadge, onSettingsLongPress = settingsLongPress, onSelect = selectTab)
                     }
                 }
 
@@ -530,7 +547,7 @@ private fun tabDirection(from: String?, to: String?): Int {
 }
 
 private fun isPushScreen(route: String?): Boolean =
-    route == "downloads" || route == "schedule" || route == "watch-next" || route?.startsWith("settings/") == true
+    route == "downloads" || route == "schedule" || route == "watch-next" || route == "h365" || route?.startsWith("settings/") == true
 
 private fun pushEnter(): EnterTransition =
     slideInHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { it / 4 } + fadeIn(tween(220, easing = NfMotion.EaseStandard))
@@ -550,8 +567,14 @@ private fun pushPopExit(): ExitTransition =
  * Fixed-width pill. The selected slot grows to fit its label (weights animate), and a single highlight slides
  * between slots on its own spring, so the bar never changes size or shifts sideways.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BottomBar(current: String, settingsBadge: Boolean = false, onSelect: (String) -> Unit) {
+private fun BottomBar(
+    current: String,
+    settingsBadge: Boolean = false,
+    onSettingsLongPress: (() -> Unit)? = null,
+    onSelect: (String) -> Unit,
+) {
     val sel = tabIndex(current).coerceAtLeast(0)
     val haptics = rememberNfHaptics()
     val layout = rememberScreenLayout()
@@ -588,10 +611,21 @@ private fun BottomBar(current: String, settingsBadge: Boolean = false, onSelect:
                 val iconScale by animateFloatAsState(if (selected) 1f else 0.92f, NfMotion.SpringSnappy, label = "is")
                 Row(
                     Modifier.weight(weights[i]).fillMaxHeight().clip(CircleShape)
-                        .clickable(remember { MutableInteractionSource() }, indication = null) {
-                            if (!selected) haptics.tick()
-                            onSelect(tab.route)
-                        }
+                        .then(
+                            if (tab.route == "settings" && onSettingsLongPress != null) {
+                                Modifier.combinedClickable(
+                                    remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { if (!selected) haptics.tick(); onSelect(tab.route) },
+                                    onLongClick = { haptics.confirm(); onSettingsLongPress() },
+                                )
+                            } else {
+                                Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
+                                    if (!selected) haptics.tick()
+                                    onSelect(tab.route)
+                                }
+                            },
+                        )
                         .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -622,8 +656,14 @@ private fun BottomBar(current: String, settingsBadge: Boolean = false, onSelect:
 }
 
 /** Docked full-width bottom navigation bar without overlapping content corners. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ClassicBottomBar(current: String, settingsBadge: Boolean = false, onSelect: (String) -> Unit) {
+private fun ClassicBottomBar(
+    current: String,
+    settingsBadge: Boolean = false,
+    onSettingsLongPress: (() -> Unit)? = null,
+    onSelect: (String) -> Unit,
+) {
     val sel = tabIndex(current).coerceAtLeast(0)
     val haptics = rememberNfHaptics()
     Column(
@@ -648,10 +688,21 @@ private fun ClassicBottomBar(current: String, settingsBadge: Boolean = false, on
                 val iconScale by animateFloatAsState(if (selected) 1.04f else 0.94f, NfMotion.SpringSnappy, label = "c-scale")
                 Column(
                     Modifier.weight(1f).fillMaxHeight().clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
-                        .clickable(remember { MutableInteractionSource() }, indication = null) {
-                            if (!selected) haptics.tick()
-                            onSelect(tab.route)
-                        },
+                        .then(
+                            if (tab.route == "settings" && onSettingsLongPress != null) {
+                                Modifier.combinedClickable(
+                                    remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { if (!selected) haptics.tick(); onSelect(tab.route) },
+                                    onLongClick = { haptics.confirm(); onSettingsLongPress() },
+                                )
+                            } else {
+                                Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
+                                    if (!selected) haptics.tick()
+                                    onSelect(tab.route)
+                                }
+                            },
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {

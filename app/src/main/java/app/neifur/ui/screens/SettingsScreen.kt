@@ -81,9 +81,11 @@ import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Update
@@ -158,6 +160,7 @@ import app.neifur.data.a365.MirrorOrigin
 import app.neifur.data.a365.MirrorStatus
 import app.neifur.data.a365.VideoChannel
 import app.neifur.data.a365.isAdultMirrorHost
+import app.neifur.h365.H365_BUILTIN_MIRRORS
 import app.neifur.data.labsSummary
 import app.neifur.downloads.formatBytes
 import app.neifur.nfViewModel
@@ -238,6 +241,42 @@ class SettingsVm(private val c: Container) : ViewModel() {
     val autoCheckUpdates = c.prefs.autoCheckUpdates.eager(true)
     fun setAutoCheckUpdates(on: Boolean) = viewModelScope.launch { c.prefs.setAutoCheckUpdates(on) }
     fun checkUpdates() = viewModelScope.launch { c.updater.checkNow(manual = true) }
+
+    val h365Unlocked = c.h365.unlocked
+    val h365FlagSecure = c.h365.flagSecure
+    val h365BlurPosters = c.h365.blurPosters
+    val h365AutoLock = c.h365.autoLockOnBackground
+    val h365QuickEntry = c.h365.quickEntry
+    val h365Account = c.h365.account
+    val h365Mirror = c.h365.prefs.mirror.eager(H365_BUILTIN_MIRRORS.first())
+    var h365Mirrors by mutableStateOf<List<MirrorStatus>?>(null)
+        private set
+    var h365MirrorsBusy by mutableStateOf(false)
+        private set
+    fun setH365FlagSecure(on: Boolean) = viewModelScope.launch { c.h365.prefs.setFlagSecure(on) }
+    fun setH365BlurPosters(on: Boolean) = viewModelScope.launch { c.h365.prefs.setBlurPosters(on) }
+    fun setH365AutoLock(on: Boolean) = viewModelScope.launch { c.h365.prefs.setAutoLockOnBackground(on) }
+    fun setH365QuickEntry(on: Boolean) = viewModelScope.launch { c.h365.prefs.setQuickEntry(on) }
+    fun checkH365Mirrors() {
+        if (h365MirrorsBusy) return
+        h365MirrorsBusy = true
+        viewModelScope.launch {
+            val active = runCatchingCancellable { c.h365.api.host() }.getOrDefault(H365_BUILTIN_MIRRORS.first())
+            val list = runCatchingCancellable { c.h365.api.probeAll() }.getOrDefault(emptyList())
+                .map { it.copy(active = it.host == active) }
+            h365Mirrors = list
+            h365MirrorsBusy = false
+        }
+    }
+    fun pickH365Mirror(host: String) = viewModelScope.launch {
+        c.h365.api.pick(host)
+        h365Mirrors = h365Mirrors?.map { it.copy(active = it.host == host) }
+    }
+    fun wipeH365() = viewModelScope.launch {
+        c.h365.wipeAll()
+        h365Mirrors = null
+        notice = SettingsNotice("Режим H365 скрыт и очищен")
+    }
     /** Address in use, for "open on the site" links. */
     var base by mutableStateOf<String?>(null)
         private set
@@ -311,8 +350,14 @@ class SettingsVm(private val c: Container) : ViewModel() {
             return false
         }
         if (isAdultMirrorHost(h)) {
-            mirrorError = "Адреса Hentai 365 не добавляются в общий список Anime 365"
-            return false
+            mirrorError = null
+            mirrorInput = ""
+            viewModelScope.launch {
+                c.h365.unlock()
+                notice = SettingsNotice("Скрытый режим H365 разблокирован — карточка ниже")
+                checkH365Mirrors()
+            }
+            return true
         }
         mirrorError = null
         viewModelScope.launch {
@@ -612,6 +657,7 @@ fun SettingsSectionScreen(
     onOpenSection: (SettingsSection) -> Unit = {},
     onOpenWrapped: (Boolean) -> Unit = {},
     onShowNewYear: () -> Unit = {},
+    onOpenH365: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val vm = nfViewModel(owner = owner) { SettingsVm(it) }
@@ -841,6 +887,13 @@ fun SettingsSectionScreen(
                 item(key = "mirrors") { Spacer(Modifier.height(12.dp)); MirrorsCard(vm) }
                 if (acc is AccountState.SignedIn) {
                     item(key = "channels") { Spacer(Modifier.height(12.dp)); ChannelCard(vm) }
+                }
+                item(key = "h365-vault") {
+                    val unlocked by vm.h365Unlocked.collectAsStateWithLifecycle()
+                    if (unlocked) {
+                        Spacer(Modifier.height(12.dp))
+                        H365VaultCard(vm, onOpen = onOpenH365)
+                    }
                 }
             }
 
@@ -2605,6 +2658,138 @@ private fun SupportSection(onCopied: () -> Unit) {
             color = Nf.TextMute,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(horizontal = padH + 10.dp, vertical = 18.dp),
+        )
+    }
+}
+
+@Composable
+private fun H365VaultCard(vm: SettingsVm, onOpen: () -> Unit) {
+    val rose = Color(0xFFFF4D8D)
+    val flagSecure by vm.h365FlagSecure.collectAsStateWithLifecycle()
+    val blurPosters by vm.h365BlurPosters.collectAsStateWithLifecycle()
+    val autoLock by vm.h365AutoLock.collectAsStateWithLifecycle()
+    val quickEntry by vm.h365QuickEntry.collectAsStateWithLifecycle()
+    val activeMirror by vm.h365Mirror.collectAsStateWithLifecycle()
+    var confirmWipe by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { if (vm.h365Mirrors == null) vm.checkH365Mirrors() }
+
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(13.dp))
+                    .background(rose.copy(alpha = 0.16f))
+                    .border(1.dp, rose.copy(alpha = 0.35f), RoundedCornerShape(13.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Shield, null, tint = rose, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Скрытый режим H365", style = Type.Title, color = Nf.Text)
+                Text("Полностью изолирован от основного Anime 365", style = Type.Caption, color = Nf.TextMute, modifier = Modifier.padding(top = 2.dp))
+            }
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(Nf.Ink)
+                    .pressable(0.88f, enabled = !vm.h365MirrorsBusy) { vm.checkH365Mirrors() },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (vm.h365MirrorsBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = rose)
+                else Icon(Icons.Rounded.Refresh, "Проверить адреса H365", tint = Nf.TextDim, modifier = Modifier.size(18.dp))
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(14.dp))
+                .background(rose).pressable(0.97f, onClick = onOpen),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(Icons.Rounded.PlayArrow, null, tint = Nf.Ink, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(7.dp))
+            Text("Открыть H365", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Ink)
+        }
+        Spacer(Modifier.height(12.dp))
+        val mirrorList = vm.h365Mirrors
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            H365_BUILTIN_MIRRORS.forEach { host ->
+                val st = mirrorList?.firstOrNull { it.host == host }
+                val on = activeMirror == host || (activeMirror == null && host == H365_BUILTIN_MIRRORS.first())
+                val statusLabel = when (st?.health) {
+                    MirrorHealth.Ok -> "${st.millis} мс"
+                    MirrorHealth.Slow -> "${st.millis} мс"
+                    MirrorHealth.Blocked -> "блок"
+                    MirrorHealth.Down -> "оффлайн"
+                    null -> "…"
+                }
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(13.dp))
+                        .background(if (on) rose.copy(alpha = 0.16f) else Nf.Ink)
+                        .border(1.dp, if (on) rose.copy(alpha = 0.5f) else Nf.Line, RoundedCornerShape(13.dp))
+                        .pressable(0.95f) { vm.pickH365Mirror(host) }
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                ) {
+                    Text(host, style = Type.Caption, color = if (on) Nf.Text else Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        statusLabel,
+                        style = Type.Caption.copy(fontSize = 10.5.sp),
+                        color = when (st?.health) {
+                            MirrorHealth.Ok -> Nf.Mint
+                            MirrorHealth.Slow -> Nf.Amber
+                            MirrorHealth.Blocked, MirrorHealth.Down -> Nf.Red
+                            null -> Nf.TextMute
+                        },
+                    )
+                }
+            }
+        }
+        Divider()
+        ToggleRow(
+            Icons.Rounded.Lock, "Защита от скриншотов (FLAG_SECURE)",
+            "Скрывает экран в «Недавних» и блокирует снимки экрана",
+            flagSecure,
+        ) { vm.setH365FlagSecure(it) }
+        Divider()
+        ToggleRow(
+            Icons.Rounded.Visibility, "Размывать обложки",
+            "Мягкий блюр постеров внутри H365 (переключается и в шапке)",
+            blurPosters,
+        ) { vm.setH365BlurPosters(it) }
+        Divider()
+        ToggleRow(
+            Icons.Rounded.Shield, "Выходить при сворачивании",
+            "Автоматически закрывает H365 и чистит кэш обложек при уходе в фон",
+            autoLock,
+        ) { vm.setH365AutoLock(it) }
+        Divider()
+        ToggleRow(
+            Icons.Rounded.Science, "Быстрый вход",
+            "Долгое нажатие на вкладку «Настройки» открывает H365",
+            quickEntry,
+        ) { vm.setH365QuickEntry(it) }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(13.dp))
+                .background(Nf.Red.copy(alpha = 0.12f))
+                .border(1.dp, Nf.Red.copy(alpha = 0.35f), RoundedCornerShape(13.dp))
+                .pressable(0.97f) { confirmWipe = true },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(Icons.Rounded.DeleteOutline, null, tint = Nf.Red, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(7.dp))
+            Text("Скрыть и очистить всё", style = Type.Label, color = Nf.Red)
+        }
+    }
+
+    if (confirmWipe) {
+        NfDialog(
+            title = "Скрыть и очистить H365?",
+            message = "Удалит отдельную сессию, историю, привязки и скроет карточку из Настроек. Основной Neifur 365 не затронется.",
+            confirmText = "Очистить и скрыть",
+            destructive = true,
+            onConfirm = { confirmWipe = false; vm.wipeH365() },
+            onDismiss = { confirmWipe = false },
         )
     }
 }

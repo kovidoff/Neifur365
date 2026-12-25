@@ -215,6 +215,7 @@ fun PlayerScreen(
     isForeground: Boolean = true,
     stream: StreamUi, notice: String?, watchedIds: Set<Long>,
     sleep: SleepTimer, sleepRemainingMs: () -> Long, autoNextBlocked: Boolean,
+    allowPip: Boolean = true,
     onBack: () -> Unit, onRetry: () -> Unit, onEpisode: (Int) -> Unit, onPip: () -> Unit,
     onSelectTrack: (String, Track?) -> Unit, onSubScale: (Double) -> Unit,
     onTranslation: (app.neifur.data.a365.Translation) -> Unit, onHeight: (Int) -> Unit,
@@ -651,8 +652,10 @@ fun PlayerScreen(
                         Modifier.height(46.dp).clip(CircleShape).background(Color(0x26FFFFFF)).border(1.dp, Color(0x1AFFFFFF), CircleShape),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CapsuleIcon(Icons.Outlined.PictureInPictureAlt, "Картинка в картинке", onClick = onPip)
-                        Box(Modifier.width(1.dp).height(20.dp).background(Color(0x26FFFFFF)))
+                        if (allowPip) {
+                            CapsuleIcon(Icons.Outlined.PictureInPictureAlt, "Картинка в картинке", onClick = onPip)
+                            Box(Modifier.width(1.dp).height(20.dp).background(Color(0x26FFFFFF)))
+                        }
                         CapsuleIcon(Icons.Outlined.Lock, "Заблокировать экран") { locked = true; lockHint++ }
                     }
                 }
