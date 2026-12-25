@@ -72,6 +72,8 @@ import app.neifur.AnimeStub
 import app.neifur.Container
 import app.neifur.OpenAnime
 import app.neifur.data.a365.Episode
+import app.neifur.core.UpdateCheckState
+import app.neifur.core.UpdateInfo
 import app.neifur.core.runCatchingCancellable
 import app.neifur.core.userMessage
 import app.neifur.data.CachedHomeFeed
@@ -191,6 +193,8 @@ class HomeVm(c: Container) : PlaybackVm(c) {
     /** Rows that already played their entrance: scrolling back to them must not replay it. */
     val appeared = HashSet<String>()
     val wrappedDismissed = c.wrappedDismissedState
+    val updateState = c.updateState
+    val dismissedUpdate = c.dismissedUpdateVersionState
     private var scheduleJob: Job? = null
     private var feedJob: Job? = null
     private var winterJob: Job? = null
@@ -239,6 +243,7 @@ class HomeVm(c: Container) : PlaybackVm(c) {
 
     fun forgetHistory(animeId: String) = viewModelScope.launch { c.prefs.removeFromHistory(animeId) }
     fun dismissWrapped() = viewModelScope.launch { c.prefs.setWrappedDismissed(true) }
+    fun dismissUpdate(version: String) = viewModelScope.launch { c.prefs.setDismissedUpdateVersion(version) }
 
     fun loadSchedule(force: Boolean = false) {
         scheduleJob?.cancel()
@@ -379,6 +384,10 @@ fun HomeScreen(
     val lists by vm.lists.collectAsStateWithLifecycle()
     val watchNext by vm.watchNext.collectAsStateWithLifecycle()
     val wrappedDismissed by vm.wrappedDismissed.collectAsStateWithLifecycle()
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
+    val dismissedUpdate by vm.dismissedUpdate.collectAsStateWithLifecycle()
+    val pendingUpdate = (updateState as? UpdateCheckState.Available)?.info?.takeIf { it.version != dismissedUpdate }
+    var showUpdateSheet by remember { mutableStateOf<UpdateInfo?>(null) }
     val cont = remember(history, lists.titles) { filterContinueWatching(history, lists.titles) }
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val offlineGroups = remember(downloads.items) { downloads.byAnime() }
@@ -549,6 +558,21 @@ fun HomeScreen(
                                     },
                                     onLongPress = { s -> showQuick(s, null, "continue", true) },
                                 )
+                            }
+                        }
+                        if (pendingUpdate != null) {
+                            item(key = "app-update", contentType = "app-update") {
+                                Box(Modifier.animateItem().padding(top = 12.dp)) {
+                                    UpdateBannerCard(
+                                        info = pendingUpdate,
+                                        padH = padH,
+                                        onOpen = { showUpdateSheet = pendingUpdate },
+                                        onDismiss = {
+                                            haptics.tick()
+                                            vm.dismissUpdate(pendingUpdate.version)
+                                        },
+                                    )
+                                }
                             }
                         }
                         if (winterActive && lists.loaded && !wrappedDismissed && hasWatchedActivity) {
@@ -753,6 +777,9 @@ fun HomeScreen(
             onNotice = { notice = it },
             onForgetHistory = if (fromHistory) ({ vm.forgetHistory(stub.id) }) else null,
         )
+    }
+    showUpdateSheet?.let { info ->
+        UpdateDetailsSheet(info = info, onDismiss = { showUpdateSheet = null })
     }
 }
 

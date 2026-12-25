@@ -23,6 +23,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.core.app.NotificationManagerCompat
+import app.neifur.core.AppUpdater
 import app.neifur.core.buildHttpClient
 import app.neifur.core.runCatchingCancellable
 import app.neifur.player.PlayerActivity
@@ -183,10 +184,18 @@ class Container(app: Application) {
     val channels = ChannelPilot(a365, prefs, account, scope) {
         app.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: false
     }
+    val updater = AppUpdater(http, prefs, scope)
+    val updateState = updater.state
+    val dismissedUpdateVersionState: StateFlow<String?> = prefs.dismissedUpdateVersion
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     private val outboxLock = Mutex()
 
     init {
+        scope.launch {
+            delay(2500)
+            updater.checkInBackgroundIfDue()
+        }
         // Started offline (or behind blocked Wi-Fi): confirm the account once any working network / VPN appears.
         scope.launch {
             networkKey.collect { key ->

@@ -239,6 +239,8 @@ private fun AppRoot() {
         }
     }
     val openDownloads by container.pendingDownloads.collectAsStateWithLifecycle()
+    val updateState by container.updateState.collectAsStateWithLifecycle()
+    val hasUpdateBadge = updateState is app.neifur.core.UpdateCheckState.Available
     LaunchedEffect(openDownloads, onboarded) {
         if (!openDownloads || onboarded != true) return@LaunchedEffect
         container.pendingDownloads.value = false
@@ -468,8 +470,8 @@ private fun AppRoot() {
                         }
                     }
                     when (navBarStyle) {
-                        NavBarStyle.Floating -> BottomBar(activeTab, selectTab)
-                        NavBarStyle.Classic -> ClassicBottomBar(activeTab, selectTab)
+                        NavBarStyle.Floating -> BottomBar(activeTab, settingsBadge = hasUpdateBadge, onSelect = selectTab)
+                        NavBarStyle.Classic -> ClassicBottomBar(activeTab, settingsBadge = hasUpdateBadge, onSelect = selectTab)
                     }
                 }
 
@@ -549,7 +551,7 @@ private fun pushPopExit(): ExitTransition =
  * between slots on its own spring, so the bar never changes size or shifts sideways.
  */
 @Composable
-private fun BottomBar(current: String, onSelect: (String) -> Unit) {
+private fun BottomBar(current: String, settingsBadge: Boolean = false, onSelect: (String) -> Unit) {
     val sel = tabIndex(current).coerceAtLeast(0)
     val haptics = rememberNfHaptics()
     val layout = rememberScreenLayout()
@@ -593,7 +595,16 @@ private fun BottomBar(current: String, onSelect: (String) -> Unit) {
                         .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale })
+                    Box {
+                        Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale })
+                        if (tab.route == "settings" && settingsBadge) {
+                            Box(
+                                Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp)
+                                    .size(7.dp).clip(CircleShape).background(Nf.Mint)
+                                    .border(1.dp, Nf.Ink, CircleShape),
+                            )
+                        }
+                    }
                     AnimatedVisibility(
                         selected,
                         enter = expandHorizontally(tween(240, easing = NfMotion.EaseEmphasized)) + fadeIn(tween(180, 60)),
@@ -612,7 +623,7 @@ private fun BottomBar(current: String, onSelect: (String) -> Unit) {
 
 /** Docked full-width bottom navigation bar without overlapping content corners. */
 @Composable
-private fun ClassicBottomBar(current: String, onSelect: (String) -> Unit) {
+private fun ClassicBottomBar(current: String, settingsBadge: Boolean = false, onSelect: (String) -> Unit) {
     val sel = tabIndex(current).coerceAtLeast(0)
     val haptics = rememberNfHaptics()
     Column(
@@ -648,12 +659,21 @@ private fun ClassicBottomBar(current: String, onSelect: (String) -> Unit) {
                         Modifier.width(52.dp).height(30.dp).clip(CircleShape).background(pillBg),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            tab.icon,
-                            tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(21.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale },
-                        )
+                        Box {
+                            Icon(
+                                tab.icon,
+                                tab.label,
+                                tint = tint,
+                                modifier = Modifier.size(21.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale },
+                            )
+                            if (tab.route == "settings" && settingsBadge) {
+                                Box(
+                                    Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp)
+                                        .size(7.dp).clip(CircleShape).background(Nf.Mint)
+                                        .border(1.dp, Nf.Surface, CircleShape),
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.height(3.dp))
                     Text(

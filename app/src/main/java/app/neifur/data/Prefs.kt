@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.neifur.core.AppJson
+import app.neifur.core.UpdateInfo
 import app.neifur.ui.AccentPreset
 import app.neifur.ui.AppearanceSettings
 import app.neifur.ui.GridDensity
@@ -135,6 +136,7 @@ data class SettingsBackup(
     val libraryLayout: String = LibraryLayout.Auto.key,
     val posterCorners: String = PosterCorners.Soft.key,
     val showPosterScore: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
 )
 
 data class BackupImportSummary(val studios: Int, val picks: Int, val favorites: Int)
@@ -202,6 +204,10 @@ class Prefs(private val context: Context) {
     private val KEY_WINTER_ENABLED = stringPreferencesKey("winter_enabled")
     private val KEY_WRAPPED_DISMISSED = stringPreferencesKey("wrapped_2026_dismissed")
     private val KEY_NEW_YEAR_SEEN_YEAR = intPreferencesKey("new_year_seen_year")
+    private val KEY_AUTO_CHECK_UPDATES = stringPreferencesKey("auto_check_updates")
+    private val KEY_DISMISSED_UPDATE_VERSION = stringPreferencesKey("dismissed_update_version")
+    private val KEY_LAST_UPDATE_CHECK = stringPreferencesKey("last_update_check")
+    private val KEY_CACHED_UPDATE = stringPreferencesKey("cached_update")
 
     /** What belongs to one Anime 365 account rather than to the phone: put aside when another account signs in. */
     private val accountKeys = listOf(
@@ -621,6 +627,7 @@ class Prefs(private val context: Context) {
             libraryLayout = appearance.libraryLayout.key,
             posterCorners = appearance.posterCorners.key,
             showPosterScore = appearance.showPosterScore,
+            autoCheckUpdates = d[KEY_AUTO_CHECK_UPDATES] != "0",
         )
         return encodeSettingsBackup(backup)
     }
@@ -682,6 +689,7 @@ class Prefs(private val context: Context) {
                     showPosterScore = b.showPosterScore,
                 )
             )
+            if (b.autoCheckUpdates) p.remove(KEY_AUTO_CHECK_UPDATES) else p[KEY_AUTO_CHECK_UPDATES] = "0"
         }
         return BackupImportSummary(b.favouriteStudios.size, b.translationPicks.size, b.favorites.size)
     }
@@ -774,6 +782,40 @@ class Prefs(private val context: Context) {
 
     suspend fun setNewYearSeenYear(year: Int) = context.store.edit {
         if (year <= 0) it.remove(KEY_NEW_YEAR_SEEN_YEAR) else it[KEY_NEW_YEAR_SEEN_YEAR] = year
+    }
+
+    // --- app updates ---------------------------------------------------------------------------------
+    val autoCheckUpdates: Flow<Boolean> = context.store.data
+        .map { it[KEY_AUTO_CHECK_UPDATES] != "0" }
+        .distinctUntilChanged()
+
+    suspend fun setAutoCheckUpdates(on: Boolean) = context.store.edit {
+        if (on) it.remove(KEY_AUTO_CHECK_UPDATES) else it[KEY_AUTO_CHECK_UPDATES] = "0"
+    }
+
+    val dismissedUpdateVersion: Flow<String?> = context.store.data
+        .map { it[KEY_DISMISSED_UPDATE_VERSION]?.takeIf(String::isNotBlank) }
+        .distinctUntilChanged()
+
+    suspend fun setDismissedUpdateVersion(version: String?) = context.store.edit {
+        if (version.isNullOrBlank()) it.remove(KEY_DISMISSED_UPDATE_VERSION) else it[KEY_DISMISSED_UPDATE_VERSION] = version
+    }
+
+    suspend fun lastUpdateCheckAt(): Long =
+        context.store.data.first()[KEY_LAST_UPDATE_CHECK]?.toLongOrNull() ?: 0L
+
+    suspend fun setLastUpdateCheckAt(ms: Long) = context.store.edit {
+        if (ms <= 0L) it.remove(KEY_LAST_UPDATE_CHECK) else it[KEY_LAST_UPDATE_CHECK] = ms.toString()
+    }
+
+    suspend fun cachedUpdate(): UpdateInfo? =
+        context.store.data.first()[KEY_CACHED_UPDATE]?.let { raw ->
+            runCatching { AppJson.decodeFromString(UpdateInfo.serializer(), raw) }.getOrNull()
+        }
+
+    suspend fun setCachedUpdate(info: UpdateInfo?) = context.store.edit {
+        if (info == null) it.remove(KEY_CACHED_UPDATE)
+        else it[KEY_CACHED_UPDATE] = AppJson.encodeToString(UpdateInfo.serializer(), info)
     }
 }
 

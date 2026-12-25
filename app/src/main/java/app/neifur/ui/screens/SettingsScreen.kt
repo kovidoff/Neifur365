@@ -44,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -64,6 +65,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowRight
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Link
@@ -84,6 +86,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Wifi
@@ -137,8 +140,12 @@ import app.neifur.alerts.EpisodeAlerts
 import app.neifur.core.DebugLevel
 import app.neifur.core.DebugLog
 import app.neifur.core.DebugSummary
+import app.neifur.core.GITHUB_REPO_URL
+import app.neifur.core.UpdateCheckState
+import app.neifur.core.UpdateInfo
 import app.neifur.core.buildDebugReport
 import app.neifur.core.formatDebugTime
+import app.neifur.core.openTelegramChannel
 import app.neifur.core.runCatchingCancellable
 import app.neifur.data.LabsSettings
 import app.neifur.data.NewYearNightOverride
@@ -193,6 +200,7 @@ enum class SettingsSection(val route: String, val title: String, val subtitle: S
     Connection("connection", "Подключение и ссылки", "Адреса сайта, каналы видео и открытие ссылок"),
     Data("data", "Память и данные", "Скачанные серии, история и кэш обложек"),
     Support("support", "Поддержка", "Помочь развитию Neifur 365"),
+    About("about", "О приложении", "Версия, обновления и ссылки"),
     Debug("debug", "Дебаг", "Меню тестирования"),
     Labs("labs", "Экспериментальные", "Бета-функции и сезонные переключатели"),
     ;
@@ -226,6 +234,10 @@ class SettingsVm(private val c: Container) : ViewModel() {
     val appearance = c.appearanceState
     val labs = c.labsState
     val winterEnabled = c.winterEnabledState
+    val updateState = c.updateState
+    val autoCheckUpdates = c.prefs.autoCheckUpdates.eager(true)
+    fun setAutoCheckUpdates(on: Boolean) = viewModelScope.launch { c.prefs.setAutoCheckUpdates(on) }
+    fun checkUpdates() = viewModelScope.launch { c.updater.checkNow(manual = true) }
     /** Address in use, for "open on the site" links. */
     var base by mutableStateOf<String?>(null)
         private set
@@ -456,6 +468,8 @@ fun SettingsScreen(
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val channel by vm.channel.collectAsStateWithLifecycle()
     val appearance by vm.appearance.collectAsStateWithLifecycle()
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
+    val availUpdate = (updateState as? UpdateCheckState.Available)?.info
     var alertsPermitted by remember { mutableStateOf(EpisodeAlerts.permitted(ctx)) }
     var confirmLogout by remember { mutableStateOf(false) }
 
@@ -532,6 +546,13 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Favorite, tint = Nf.Violet, title = "Поддержать проект",
                     summary = "Boosty · добровольная поддержка автора",
                 ) { onOpenSection(SettingsSection.Support) }
+                RowDivider()
+                NavRow(
+                    icon = Icons.Rounded.Info, tint = Nf.Violet, title = SettingsSection.About.title,
+                    summary = if (availUpdate != null) "Доступна v${availUpdate.version}" else "Версия ${BuildConfig.VERSION_NAME}",
+                    summaryColor = if (availUpdate != null) Nf.Mint else Nf.TextMute,
+                    badge = if (availUpdate != null) Nf.Mint else null,
+                ) { onOpenSection(SettingsSection.About) }
             }
         }
 
@@ -967,6 +988,15 @@ fun SettingsSectionScreen(
             SettingsSection.Support -> {
                 item(key = "support") {
                     SupportSection(onCopied = { vm.notice = SettingsNotice("Ссылка скопирована") })
+                }
+            }
+
+            SettingsSection.About -> {
+                item(key = "about") {
+                    AboutSection(
+                        vm = vm,
+                        onOpenSupport = { onOpenSection(SettingsSection.Support) },
+                    )
                 }
             }
 
@@ -2576,6 +2606,130 @@ private fun SupportSection(onCopied: () -> Unit) {
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(horizontal = padH + 10.dp, vertical = 18.dp),
         )
+    }
+}
+
+@Composable
+private fun AboutSection(
+    vm: SettingsVm,
+    onOpenSupport: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
+    val autoCheck by vm.autoCheckUpdates.collectAsStateWithLifecycle()
+    var showSheet by remember { mutableStateOf<UpdateInfo?>(null) }
+
+    Column {
+        Card {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Wordmark()
+                Text(
+                    "Версия ${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})",
+                    style = Type.Label,
+                    color = Nf.TextDim,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+                Text(
+                    "Неофициальный клиент Anime 365 без рекламы и трекеров",
+                    style = Type.Caption,
+                    color = Nf.TextMute,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Card {
+            SettingTitle("Обновления", "Проверка новых версий в Telegram-канале @neifur365")
+            when (val st = updateState) {
+                UpdateCheckState.Idle -> Text(
+                    "Нажмите кнопку ниже, чтобы проверить наличие новой версии.",
+                    style = Type.Caption, color = Nf.TextMute,
+                )
+                UpdateCheckState.Checking -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Nf.Violet)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Проверяю @neifur365…", style = Type.Body, color = Nf.TextDim)
+                }
+                is UpdateCheckState.UpToDate -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Check, null, tint = Nf.Mint, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Установлена актуальная версия", style = Type.Body, color = Nf.Mint)
+                }
+                is UpdateCheckState.Error -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.WarningAmber, null, tint = Nf.Amber, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(st.message, style = Type.Caption, color = Nf.Amber)
+                }
+                is UpdateCheckState.Available -> Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(Nf.Mint.copy(alpha = 0.10f))
+                        .border(1.dp, Nf.Mint.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                ) {
+                    Text("Доступна версия ${st.info.version}", style = Type.Title.copy(fontSize = 15.sp), color = Nf.Mint)
+                    Text(
+                        if (st.info.source == app.neifur.core.UpdateSource.Telegram) "Опубликовано в @neifur365" else "Найдено на GitHub Releases",
+                        style = Type.Caption, color = Nf.TextDim, modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(12.dp))
+                            .background(Nf.Mint)
+                            .pressable(0.97f) { showSheet = st.info },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, null, tint = Nf.Ink, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text("Что нового и скачать", style = Type.Label, color = Nf.Ink)
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            val busy = updateState is UpdateCheckState.Checking
+            Row(
+                Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp))
+                    .background(Nf.Violet.copy(alpha = if (busy) 0.08f else 0.16f))
+                    .border(1.dp, Nf.Violet.copy(alpha = if (busy) 0.2f else 0.4f), RoundedCornerShape(14.dp))
+                    .pressable(0.97f, enabled = !busy) { vm.checkUpdates() },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.Rounded.Refresh, null, tint = Nf.Violet, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Проверить обновления", style = Type.Label, color = Nf.Text)
+            }
+            Divider()
+            ToggleRow(
+                Icons.Rounded.Update, "Автопроверка обновлений",
+                "Раз в 12 часов тихо проверяет новые версии в @neifur365",
+                autoCheck,
+            ) { vm.setAutoCheckUpdates(it) }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Card(padding = 6.dp) {
+            NavRow(
+                icon = Icons.AutoMirrored.Rounded.Send, tint = Nf.Violet, title = "Telegram-канал",
+                summary = "@neifur365 · релизы и новости",
+            ) { openTelegramChannel(ctx) }
+            RowDivider()
+            NavRow(
+                icon = Icons.AutoMirrored.Rounded.OpenInNew, tint = Nf.Violet, title = "GitHub",
+                summary = "kovidoff/Neifur365 · код и релизы",
+            ) { openUrl(ctx, GITHUB_REPO_URL) }
+            RowDivider()
+            NavRow(
+                icon = Icons.Rounded.Favorite, tint = Nf.Violet, title = "Поддержать на Boosty",
+                summary = "boosty.to/kovidoff",
+            ) { onOpenSupport() }
+        }
+    }
+
+    showSheet?.let { info ->
+        UpdateDetailsSheet(info = info, onDismiss = { showSheet = null })
     }
 }
 
