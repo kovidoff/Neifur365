@@ -27,7 +27,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.neifur.AnimeStub
 import app.neifur.container
@@ -45,16 +44,25 @@ import kotlinx.coroutines.launch
 
 private data class H365Toast(val text: String, val onUndo: (() -> Unit)? = null)
 
+/** Only this H365 entry may be closed, including during a synchronous lifecycle callback from pop. */
+internal fun h365ExitHandler(isCurrent: () -> Boolean, pop: () -> Unit): () -> Unit {
+    var closing = false
+    return {
+        if (!closing && isCurrent()) {
+            closing = true
+            pop()
+        }
+    }
+}
+
 @Composable
-fun H365RootScreen(onExit: () -> Unit) {
+fun H365RootScreen(hostLifecycle: Lifecycle, onExit: () -> Unit) {
     val ctx = LocalContext.current
     val vault = remember(ctx) { ctx.container.h365 }
     val scope = rememberCoroutineScope()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     val flagSecure by vault.flagSecure.collectAsStateWithLifecycle()
     val blurPosters by vault.blurPosters.collectAsStateWithLifecycle()
-    val autoLock by vault.autoLockOnBackground.collectAsStateWithLifecycle()
     val account by vault.account.collectAsStateWithLifecycle()
     val navStyle = LocalAppearance.current.navBar
 
@@ -86,7 +94,7 @@ fun H365RootScreen(onExit: () -> Unit) {
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
     }
 
-    DisposableEffect(lifecycle, autoLock) {
+    DisposableEffect(hostLifecycle, vault, onExit) {
         val obs = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
@@ -98,7 +106,7 @@ fun H365RootScreen(onExit: () -> Unit) {
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    if (autoLock && !vault.launchingPlayer) {
+                    if (vault.autoLockOnBackground.value && !vault.launchingPlayer) {
                         vault.clearImageMemoryCache()
                         onExit()
                     }
@@ -106,9 +114,9 @@ fun H365RootScreen(onExit: () -> Unit) {
                 else -> {}
             }
         }
-        lifecycle.addObserver(obs)
+        hostLifecycle.addObserver(obs)
         onDispose {
-            lifecycle.removeObserver(obs)
+            hostLifecycle.removeObserver(obs)
             vault.clearImageMemoryCache()
         }
     }

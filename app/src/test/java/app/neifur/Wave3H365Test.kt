@@ -16,6 +16,7 @@ import app.neifur.h365.computeH365DurationMinutes
 import app.neifur.h365.formatH365RelativeRelease
 import app.neifur.h365.formatH365ReleaseDay
 import app.neifur.h365.groupH365ReleasesByDay
+import app.neifur.h365.h365ExitHandler
 import app.neifur.h365.isCensored
 import app.neifur.h365.isDeprecatedH365Host
 import app.neifur.h365.isUncensored
@@ -32,6 +33,35 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 class Wave3H365Test {
+    @Test fun closeAndStopCannotPopTheScreenUnderH365() {
+        for (origin in listOf("home", "settings/h365")) {
+            val stack = mutableListOf(origin, "h365")
+            lateinit var exit: () -> Unit
+            var pops = 0
+            exit = h365ExitHandler(isCurrent = { stack.lastOrNull() == "h365" }) {
+                if (++pops == 1) exit() // synchronous stop while navigation is still in progress
+                stack.removeAt(stack.lastIndex)
+            }
+            exit()
+            exit() // another tap while the exit animation is running
+            assertEquals(1, pops)
+            assertEquals(listOf(origin), stack)
+        }
+    }
+
+    @Test fun staleH365ExitCannotCloseAnotherEntryAfterReopening() {
+        val first = Any()
+        val second = Any()
+        var current: Any? = first
+        val oldExit = h365ExitHandler({ current === first }) { current = null }
+        current = second
+        val newExit = h365ExitHandler({ current === second }) { current = null }
+        oldExit()
+        assertTrue(current === second)
+        newExit()
+        assertNull(current)
+    }
+
     @Test fun normalizesDeprecatedH365PosterUrlsAndHosts() {
         assertTrue(isDeprecatedH365Host("hentai365.ru"))
         assertTrue(isDeprecatedH365Host("www.hentai365.ru"))

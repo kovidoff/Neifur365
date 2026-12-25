@@ -55,6 +55,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.neifur.data.a365.AccountState
+import app.neifur.h365.H365RootScreen
+import app.neifur.h365.h365ExitHandler
 import app.neifur.seasonal.LocalWinterActive
 import app.neifur.seasonal.NewYearCelebrationOverlay
 import app.neifur.seasonal.WrappedScreen
@@ -75,6 +77,7 @@ import app.neifur.ui.screens.SettingsSection
 import app.neifur.ui.screens.SettingsSectionScreen
 import app.neifur.ui.screens.WelcomeScreen
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.LocalDate
 
@@ -203,6 +206,8 @@ typealias OpenAnime = (stub: AnimeStub, origin: String) -> Unit
 @Composable
 private fun AppRoot() {
     val nav = rememberNavController()
+    // Inside NavHost the lifecycle belongs to the destination and stops even on a normal pop.
+    val hostLifecycle = LocalLifecycleOwner.current.lifecycle
     val container = LocalContext.current.container
     val scope = rememberCoroutineScope()
     val onboarded by container.onboardedState.collectAsStateWithLifecycle()
@@ -421,8 +426,14 @@ private fun AppRoot() {
                         exitTransition = { fadeOut(tween(180)) },
                         popEnterTransition = { fadeIn(tween(180)) },
                         popExitTransition = { fadeOut(tween(200, easing = NfMotion.EaseStandard)) },
-                    ) {
-                        app.neifur.h365.H365RootScreen(onExit = { nav.popBackStack() })
+                    ) { h365Entry ->
+                        val exit = remember(nav, h365Entry) {
+                            h365ExitHandler(
+                                isCurrent = { nav.currentBackStackEntry === h365Entry },
+                                pop = { nav.popBackStack() },
+                            )
+                        }
+                        H365RootScreen(hostLifecycle, onExit = exit)
                     }
                     composable(
                         "schedule",
