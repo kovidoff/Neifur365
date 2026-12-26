@@ -539,7 +539,7 @@ fun CatalogScreen(
 
     val showRecent = searchFocused && q.search.isEmpty() && recentSearches.isNotEmpty()
 
-    Box(Modifier.fillMaxSize().background(Nf.Ink)) {
+    Box(Modifier.fillMaxSize().pageLight(Nf.Violet)) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().padding(start = padH, end = padH, top = 14.dp, bottom = 14.dp),

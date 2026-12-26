@@ -269,7 +269,7 @@ fun LibraryScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Nf.Ink)) {
+    Box(Modifier.fillMaxSize().pageLight(Nf.Violet)) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         NfPullToRefreshBox(
             isRefreshing = signedIn && lists.loading && (lists.loaded || lists.error != null),
@@ -770,10 +770,7 @@ private fun WideRow(t: ListedTitle, modifier: Modifier, onOpen: () -> Unit, onEd
             )
             Text(ListProgress.line(t), style = Type.Caption, color = Nf.TextMute, maxLines = 1, modifier = Modifier.padding(top = 3.dp))
             ListProgress.fraction(t)?.let { f ->
-                val animatedFraction by animateFloatAsState(f, NfMotion.mediumSpec(), label = "wp")
-                Box(Modifier.padding(top = 9.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(Nf.Line)) {
-                    Box(Modifier.fillMaxWidth(animatedFraction).fillMaxHeight().clip(CircleShape).background(c))
-                }
+                NfProgress(f, c, Modifier.padding(top = 9.dp))
             }
         }
         if (t.status == ListStatus.Watching && t.series?.isMovie != true) {
@@ -891,26 +888,13 @@ private fun ContinueStrip(recent: List<WatchEntry>, listed: Map<Long, ListedTitl
         ) {
             items(recent, key = { it.animeId }) { e ->
                 val stub = AnimeStub(e.animeId, e.title, e.poster)
-                Row(
-                    Modifier.animateItem().width(260.dp).clip(RoundedCornerShape(20.dp)).background(Nf.Surface)
-                        .pressable(0.98f) { open(stub, "library-h") }.padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                ContinueCard(
+                    e, listed[e.animeId.toLongOrNull()], "library-h", Modifier.animateItem().width(290.dp),
+                    onClick = { open(stub, "library-h") },
                 ) {
-                    PosterImage(e.poster, Modifier.sharedPoster("poster/library-h/${e.animeId}", RoundedCornerShape(12.dp)).width(50.dp).aspectRatio(0.7f).clip(RoundedCornerShape(12.dp)))
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(e.title, style = Type.Label, color = Nf.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(3.dp))
-                        val (line, progress) = continueLine(e, listed[e.animeId.toLongOrNull()])
-                        Text(line, style = Type.Caption, color = Nf.TextMute)
-                        Spacer(Modifier.height(8.dp))
-                        Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(Nf.Line)) {
-                            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().clip(CircleShape).background(Nf.Violet))
-                        }
-                    }
                     Icon(
-                        Icons.Rounded.Close, "Забыть тайтл", tint = Nf.TextMute,
-                        modifier = Modifier.padding(start = 4.dp).size(32.dp).clip(CircleShape).pressable(0.85f) { onForget(e) }.padding(8.dp),
+                        Icons.Rounded.Close, "Забыть тайтл", tint = Nf.TextDim,
+                        modifier = Modifier.padding(start = 4.dp).size(36.dp).clip(CircleShape).pressable(0.85f) { onForget(e) }.padding(9.dp),
                     )
                 }
             }
