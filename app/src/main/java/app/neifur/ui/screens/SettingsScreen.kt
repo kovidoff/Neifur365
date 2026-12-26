@@ -536,7 +536,7 @@ fun SettingsScreen(
     val titleCount = remember(history) { history.distinctBy { it.animeId }.size }
 
     val padH = rememberScreenLayout().horizontalPadding
-    Box(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().pageLight(Nf.Violet).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 720.dp).fillMaxSize(),
             state = listState,
@@ -722,7 +722,7 @@ fun SettingsSectionScreen(
         LaunchedEffect(acc) { if (acc is AccountState.SignedIn) vm.loadChannels() }
     }
 
-    Box(Modifier.fillMaxSize().background(Nf.Ink).statusBarsPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().pageLight(Nf.Violet).statusBarsPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
             NfTopBar(
                 title = section.title,
@@ -1230,8 +1230,8 @@ private fun AppearanceSection(
 
             ToggleRow(
                 Icons.Rounded.AutoAwesome,
-                "Цвет обложки на странице тайтла",
-                "Подстраивает кнопки и теги под палитру постера аниме",
+                "Цвет обложки в интерфейсе",
+                "Постер подсвечивает Главную и страницу тайтла",
                 appearance.dynamicDetailAccent,
             ) { on ->
                 haptics.tick()

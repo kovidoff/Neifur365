@@ -705,40 +705,6 @@ class DetailVm(private val c: Container, private val requestedId: String) : View
     }
 }
 
-/** Pulls a readable accent out of the artwork: vivid enough to tint, light enough for dark surfaces. */
-@Composable
-fun rememberPosterAccent(url: String?, enabled: Boolean = true): Color {
-    val defaultAccent = Nf.Violet
-    val ctx = LocalContext.current
-    // Cached per poster for the whole process: a rotation (which recreates the screen) must not replay the
-    // fade from the default violet while the colour is extracted again.
-    val cached = if (enabled) url?.let { synchronized(AccentCache) { AccentCache.get(it) } } else null
-    var picked by remember(url, enabled) { mutableStateOf(cached) }
-    LaunchedEffect(url, enabled) {
-        if (!enabled || url == null || picked != null) return@LaunchedEffect
-        picked = withContext(Dispatchers.Default) {
-            runCatching {
-                val res = SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(url).size(112).allowHardware(false).build())
-                val p = Palette.from(res.image!!.toBitmap()).generate()
-                val sw = p.vibrantSwatch ?: p.lightVibrantSwatch ?: p.darkVibrantSwatch ?: p.dominantSwatch ?: return@runCatching null
-                val hsl = FloatArray(3).also { ColorUtils.colorToHSL(sw.rgb, it) }
-                hsl[1] = hsl[1].coerceIn(0.5f, 0.92f); hsl[2] = hsl[2].coerceIn(0.66f, 0.76f)
-                Color(ColorUtils.HSLToColor(hsl))
-            }.getOrNull()
-        }?.also { synchronized(AccentCache) { AccentCache.put(url, it) } }
-    }
-    if (!enabled) return defaultAccent
-    // Already known -> start on it; only a freshly extracted colour animates in.
-    val anim = remember(url) { Animatable(cached ?: defaultAccent) }
-    LaunchedEffect(picked, defaultAccent) {
-        val target = picked ?: defaultAccent
-        if (anim.value != target) anim.animateTo(target, tween(700))
-    }
-    return anim.value
-}
-
-private val AccentCache = android.util.LruCache<String, Color>(128)
-
 // ===================================================================================================
 // Title page
 // ===================================================================================================

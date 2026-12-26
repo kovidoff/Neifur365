@@ -1,5 +1,8 @@
 package app.neifur
 
+import app.neifur.ui.blendSlides
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.Color
 import app.neifur.data.SeekStyle
 import app.neifur.data.SettingsBackup
 import app.neifur.player.FlowSeekMotion
@@ -62,5 +65,16 @@ class MotionTest {
         assertTrue(topScrollDuration(1f) < topScrollDuration(3f))
         assertEquals(topScrollDuration(4f), topScrollDuration(2400f))
         assertTrue(topScrollDuration(2400f) <= 520)
+    }
+
+    @Test fun slideLightBlendsBetweenNeighboursAndWrapsAround() {
+        val slides = listOf(Color.Red, Color.Green, Color.Blue)
+        assertEquals(null, blendSlides(emptyList(), 0f))
+        assertEquals(Color.Green, blendSlides(slides, 1f))
+        assertEquals(lerp(Color.Green, Color.Blue, .25f), blendSlides(slides, 1.25f))
+        // Swiping past the last slide, or back from the first one, meets the other end of the row.
+        assertEquals(lerp(Color.Blue, Color.Red, .5f), blendSlides(slides, 2.5f))
+        assertEquals(lerp(Color.Blue, Color.Red, .5f), blendSlides(slides, -.5f))
+        assertEquals(Color.Red, blendSlides(listOf(Color.Red), .3f))
     }
 }

@@ -125,7 +125,7 @@ fun Modifier.sharedPoster(key: String, shape: Shape? = null): Modifier {
     return with(shared) {
         this@sharedPoster.sharedElement(
             rememberSharedContentState(key), anim,
-            boundsTransform = { _, _ -> tween(320, easing = NfMotion.EaseEmphasized) },
+            boundsTransform = { _, _ -> tween(420, easing = NfMotion.EaseEmphasized) },
             clipInOverlayDuringTransition = OverlayClip(resolvedShape),
         )
     }
@@ -147,7 +147,7 @@ fun Modifier.pressable(
         val haptic = LocalHapticFeedback.current
         val s by animateFloatAsState(
             if (pressed && enabled) scale else 1f,
-            NfMotion.SpringPress, label = "press",
+            if (pressed) NfMotion.SpringPress else NfMotion.SpringRelease, label = "press",
         )
         Modifier
             .graphicsLayer { scaleX = s; scaleY = s }
@@ -270,6 +270,7 @@ fun PosterCard(
                 ScoreBadge(stub.score, Modifier.align(Alignment.TopStart).padding(7.dp))
             }
             if (listStatus != null) ListMark(listStatus, Modifier.align(Alignment.TopEnd).padding(7.dp))
+            Box(Modifier.matchParentSize().litEdge(PosterShape))
         }
         Spacer(Modifier.height(9.dp))
         Text(stub.title, style = Type.Label, color = Nf.Text, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)

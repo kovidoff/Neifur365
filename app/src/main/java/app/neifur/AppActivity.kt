@@ -2,6 +2,20 @@
 
 package app.neifur
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Home
 import android.graphics.Color as AColor
 import android.net.Uri
 import android.os.Bundle
@@ -190,13 +204,13 @@ class AppActivity : ComponentActivity() {
     }
 }
 
-private data class Tab(val route: String, val label: String, val icon: ImageVector)
+private data class Tab(val route: String, val label: String, val icon: ImageVector, val idleIcon: ImageVector)
 
 private val tabs = listOf(
-    Tab("home", "Главная", Icons.Rounded.Home),
-    Tab("catalog", "Каталог", Icons.Rounded.Explore),
-    Tab("library", "Списки", Icons.Rounded.Bookmark),
-    Tab("settings", "Настройки", Icons.Rounded.Settings),
+    Tab("home", "Главная", Icons.Rounded.Home, Icons.Outlined.Home),
+    Tab("catalog", "Каталог", Icons.Rounded.Explore, Icons.Outlined.Explore),
+    Tab("library", "Списки", Icons.Rounded.Bookmark, Icons.Outlined.BookmarkBorder),
+    Tab("settings", "Настройки", Icons.Rounded.Settings, Icons.Outlined.Settings),
 )
 
 private fun tabIndex(route: String?) = tabs.indexOfFirst { it.route == route }
@@ -282,10 +296,12 @@ private fun AppRoot() {
     }
 
     SharedTransitionLayout {
+        val backdrop = rememberBackdrop()
         CompositionLocalProvider(LocalSharedScope provides this) {
             Box(Modifier.fillMaxSize().background(Nf.Ink)) {
                 NavHost(
                     nav, startDestination = "home",
+                    modifier = Modifier.recordBackdrop(backdrop),
                     // Tabs glide sideways; push screens slide cleanly over opaque screens underneath;
                     // detail overlays an opaque tab underneath so closing never dips to black.
                     enterTransition = {
@@ -297,7 +313,7 @@ private fun AppRoot() {
                         val dir = tabDirection(initialState.destination.route, targetState.destination.route)
                         when {
                             dir != 0 -> slideOutHorizontally(tween(280, easing = NfMotion.EaseStandard)) { -dir * it / 8 } + fadeOut(tween(160))
-                            isPushScreen(targetState.destination.route) -> slideOutHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { -it / 10 }
+                            isPushScreen(targetState.destination.route) -> stepBack()
                             else -> fadeOut(tween(1, delayMillis = 240))
                         }
                     },
@@ -305,7 +321,7 @@ private fun AppRoot() {
                         val dir = tabDirection(initialState.destination.route, targetState.destination.route)
                         when {
                             dir != 0 -> slideInHorizontally(tween(280, easing = NfMotion.EaseStandard)) { dir * it / 8 } + fadeIn(tween(220, 30))
-                            isPushScreen(initialState.destination.route) -> slideInHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { -it / 10 }
+                            isPushScreen(initialState.destination.route) -> stepForward()
                             else -> EnterTransition.None
                         }
                     },
@@ -512,9 +528,12 @@ private fun AppRoot() {
                     val settingsLongPress: (() -> Unit)? = if (h365Unlocked && h365QuickEntry) {
                         { nav.navigate("h365") { launchSingleTop = true } }
                     } else null
-                    when (navBarStyle) {
-                        NavBarStyle.Floating -> BottomBar(activeTab, settingsBadge = hasUpdateBadge, onSettingsLongPress = settingsLongPress, onSelect = selectTab)
-                        NavBarStyle.Classic -> ClassicBottomBar(activeTab, settingsBadge = hasUpdateBadge, onSettingsLongPress = settingsLongPress, onSelect = selectTab)
+                    // Only the bars see the backdrop: glass inside the recorded content would have to draw itself.
+                    CompositionLocalProvider(LocalBackdrop provides backdrop) {
+                        when (navBarStyle) {
+                            NavBarStyle.Floating -> BottomBar(activeTab, settingsBadge = hasUpdateBadge, onSettingsLongPress = settingsLongPress, onSelect = selectTab)
+                            NavBarStyle.Classic -> ClassicBottomBar(activeTab, settingsBadge = hasUpdateBadge, onSettingsLongPress = settingsLongPress, onSelect = selectTab)
+                        }
                     }
                 }
 
@@ -575,25 +594,90 @@ private fun tabDirection(from: String?, to: String?): Int {
 private fun isPushScreen(route: String?): Boolean =
     route == "downloads" || route == "schedule" || route == "watch-next" || route == "h365" || route?.startsWith("settings/") == true
 
+// Pushed screens come in over the one underneath, which steps back and dims: the stack has visible depth.
 private fun pushEnter(): EnterTransition =
-    slideInHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { it / 4 } + fadeIn(tween(220, easing = NfMotion.EaseStandard))
+    slideInHorizontally(tween(400, easing = NfMotion.EaseEmphasized)) { it / 3 } + fadeIn(tween(200, easing = NfMotion.EaseStandard))
+
+private fun stepBack(): ExitTransition =
+    slideOutHorizontally(tween(400, easing = NfMotion.EaseEmphasized)) { -it / 8 } +
+        scaleOut(tween(400, easing = NfMotion.EaseEmphasized), targetScale = 0.95f) +
+        fadeOut(tween(400, easing = NfMotion.EaseEmphasized), targetAlpha = 0.35f)
+
+private fun stepForward(): EnterTransition =
+    slideInHorizontally(tween(340, easing = NfMotion.EaseEmphasized)) { -it / 8 } +
+        scaleIn(tween(340, easing = NfMotion.EaseEmphasized), initialScale = 0.95f) +
+        fadeIn(tween(340, easing = NfMotion.EaseEmphasized), initialAlpha = 0.35f)
 
 private fun pushExit(targetRoute: String?): ExitTransition =
-    if (isPushScreen(targetRoute)) slideOutHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { -it / 10 }
-    else fadeOut(tween(1, delayMillis = 240))
+    if (isPushScreen(targetRoute)) stepBack() else fadeOut(tween(1, delayMillis = 240))
 
 private fun pushPopEnter(fromRoute: String?): EnterTransition =
-    if (isPushScreen(fromRoute)) slideInHorizontally(tween(300, easing = NfMotion.EaseEmphasized)) { -it / 10 }
-    else EnterTransition.None
+    if (isPushScreen(fromRoute)) stepForward() else EnterTransition.None
 
 private fun pushPopExit(): ExitTransition =
-    slideOutHorizontally(tween(280, easing = NfMotion.EaseEmphasized)) { it / 3 } + fadeOut(tween(200, 40, NfMotion.EaseStandard))
+    slideOutHorizontally(tween(340, easing = NfMotion.EaseEmphasized)) { it / 3 } + fadeOut(tween(220, 40, NfMotion.EaseStandard))
 
 /**
- * Fixed-width pill. The selected slot grows to fit its label (weights animate), and a single highlight slides
- * between slots on its own spring, so the bar never changes size or shifts sideways.
+ * The highlight behind the open tab. Its leading edge runs ahead and the trailing one catches up, so it stretches
+ * like a drop on the way and settles back to its slot. Edges are fractions of the bar's width.
  */
+private class TabHighlight(val left: () -> Float, val right: () -> Float)
+
+@Composable
+private fun rememberTabHighlight(selected: Int, slotLeft: (Float) -> Float, slotRight: (Float) -> Float): TabHighlight {
+    val lead by animateFloatAsState(selected.toFloat(), spring(dampingRatio = 0.86f, stiffness = 560f), label = "tab-lead")
+    val trail by animateFloatAsState(selected.toFloat(), spring(dampingRatio = 0.92f, stiffness = 230f), label = "tab-trail")
+    return TabHighlight({ slotLeft(minOf(lead, trail)) }, { slotRight(maxOf(lead, trail)) })
+}
+
+private fun Modifier.drawTabHighlight(h: TabHighlight, accent: Color, accentEnd: Color, insetX: Float = 0f): Modifier = drawBehind {
+    val l = h.left() * size.width + insetX
+    val r = h.right() * size.width - insetX
+    if (r <= l) return@drawBehind
+    val round = CornerRadius(size.height / 2)
+    drawRoundRect(
+        Brush.horizontalGradient(listOf(accent.copy(alpha = 0.30f), accentEnd.copy(alpha = 0.20f)), l, r),
+        Offset(l, 0f), Size(r - l, size.height), round,
+    )
+}
+
+/** Outlined at rest, filled when open, with a small hop as the tab is picked. */
+@Composable
+private fun TabIcon(tab: Tab, selected: Boolean, tint: Color, modifier: Modifier, badge: Boolean = false) {
+    val hop = remember { Animatable(1f) }
+    var was by remember { mutableStateOf(selected) }
+    LaunchedEffect(selected) {
+        if (selected && !was) {
+            hop.snapTo(0.72f)
+            hop.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 480f))
+        }
+        was = selected
+    }
+    Box {
+        Icon(if (selected) tab.icon else tab.idleIcon, tab.label, tint = tint, modifier = modifier.graphicsLayer { scaleX = hop.value; scaleY = hop.value })
+        if (badge) Box(
+            Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp)
+                .size(7.dp).clip(CircleShape).background(Nf.Mint)
+                .border(1.dp, Nf.Ink, CircleShape),
+        )
+    }
+}
+
+/** Opens the tab; holding "Настройки" runs [onSettingsLongPress] when there is one. */
 @OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.tabClick(
+    tab: Tab, selected: Boolean, haptics: NfHaptics, onSettingsLongPress: (() -> Unit)?, onSelect: (String) -> Unit,
+): Modifier = combinedClickable(
+    remember { MutableInteractionSource() }, indication = null, role = Role.Tab,
+    onLongClick = onSettingsLongPress?.takeIf { tab.route == "settings" }?.let { hold -> { haptics.confirm(); hold() } },
+    onClick = { if (!selected) haptics.tick(); onSelect(tab.route) },
+).semantics { this.selected = selected }
+
+/**
+ * Floating glass capsule. The selected slot grows to fit its label (weights animate) while the bar itself never
+ * changes size; the page dissolves into the background underneath instead of being cut by the capsule.
+ */
 @Composable
 private fun BottomBar(
     current: String,
@@ -607,72 +691,46 @@ private fun BottomBar(
     val weights = tabs.indices.map { i ->
         animateFloatAsState(if (i == sel) 2.1f else 1f, NfMotion.SpringGentle, label = "w$i").value
     }
-    val pos by animateFloatAsState(sel.toFloat(), NfMotion.SpringGentle, label = "pos")
-    BoxWithConstraints(
-        Modifier.navigationBarsPadding()
-            .padding(start = layout.horizontalPadding, end = layout.horizontalPadding, bottom = 14.dp)
-            .widthIn(max = 460.dp).fillMaxWidth().height(62.dp)
-            .shadow(28.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
-            .clip(CircleShape).background(Nf.Glass).border(1.dp, Nf.GlassBorder, CircleShape)
-            .padding(6.dp)
+    val sum = weights.sum()
+    fun left(i: Int) = weights.take(i).sum() / sum
+    fun between(at: Float, edge: (Int) -> Float): Float {
+        val i = at.toInt().coerceIn(0, tabs.lastIndex)
+        val next = (i + 1).coerceAtMost(tabs.lastIndex)
+        return edge(i) + (edge(next) - edge(i)) * (at - i).coerceIn(0f, 1f)
+    }
+    val highlight = rememberTabHighlight(sel, { between(it, ::left) }, { p -> between(p) { left(it) + weights[it] / sum } })
+    val ink = Nf.Ink
+    Box(
+        Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to ink.copy(alpha = 0f), 0.62f to ink.copy(alpha = 0.72f), 1f to ink)),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        val total = constraints.maxWidth.toFloat()
-        val sum = weights.sum()
-        fun left(i: Int) = weights.take(i).sum() / sum * total
-        fun width(i: Int) = weights[i] / sum * total
-        val i0 = pos.toInt().coerceIn(0, tabs.lastIndex)
-        val i1 = (i0 + 1).coerceAtMost(tabs.lastIndex)
-        val f = (pos - i0).coerceIn(0f, 1f)
-        val x = left(i0) + (left(i1) - left(i0)) * f
-        val w = width(i0) + (width(i1) - width(i0)) * f
-        val density = LocalDensity.current
-        Box(
-            Modifier.offset { IntOffset(x.roundToInt(), 0) }.width(with(density) { w.toDp() }).fillMaxHeight()
-                .clip(CircleShape).background(Nf.Violet.copy(alpha = 0.2f))
-        )
-        Row(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.padding(top = 26.dp).navigationBarsPadding()
+                .padding(start = layout.horizontalPadding, end = layout.horizontalPadding, bottom = 14.dp)
+                .widthIn(max = 460.dp).fillMaxWidth().height(62.dp)
+                .shadow(24.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                .glass(CircleShape).litEdge(CircleShape)
+                .padding(6.dp)
+                .drawTabHighlight(highlight, Nf.Violet, Nf.AccentEnd),
+        ) {
             tabs.forEachIndexed { i, tab ->
                 val selected = i == sel
-                val tint by animateColorAsState(if (selected) Nf.Violet else Nf.TextMute, NfMotion.colorSpec(), label = "tint")
-                val iconScale by animateFloatAsState(if (selected) 1f else 0.92f, NfMotion.SpringSnappy, label = "is")
+                val tint by animateColorAsState(if (selected) Nf.Violet else Nf.TextDim, NfMotion.colorSpec(), label = "tint")
                 Row(
                     Modifier.weight(weights[i]).fillMaxHeight().clip(CircleShape)
-                        .then(
-                            if (tab.route == "settings" && onSettingsLongPress != null) {
-                                Modifier.combinedClickable(
-                                    remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { if (!selected) haptics.tick(); onSelect(tab.route) },
-                                    onLongClick = { haptics.confirm(); onSettingsLongPress() },
-                                )
-                            } else {
-                                Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
-                                    if (!selected) haptics.tick()
-                                    onSelect(tab.route)
-                                }
-                            },
-                        )
+                        .tabClick(tab, selected, haptics, onSettingsLongPress, onSelect)
                         .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box {
-                        Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale })
-                        if (tab.route == "settings" && settingsBadge) {
-                            Box(
-                                Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp)
-                                    .size(7.dp).clip(CircleShape).background(Nf.Mint)
-                                    .border(1.dp, Nf.Ink, CircleShape),
-                            )
-                        }
-                    }
+                    TabIcon(tab, selected, tint, Modifier.size(22.dp), badge = settingsBadge && tab.route == "settings")
                     AnimatedVisibility(
                         selected,
-                        enter = expandHorizontally(tween(240, easing = NfMotion.EaseEmphasized)) + fadeIn(tween(180, 60)),
-                        exit = shrinkHorizontally(tween(180, easing = NfMotion.EaseStandard)) + fadeOut(tween(100)),
+                        enter = expandHorizontally(tween(280, easing = NfMotion.EaseEmphasized)) + fadeIn(tween(200, 80)),
+                        exit = shrinkHorizontally(tween(200, easing = NfMotion.EaseStandard)) + fadeOut(tween(100)),
                     ) {
                         Row {
                             Spacer(Modifier.width(8.dp))
-                            Text(tab.label, style = Type.Label, color = Nf.Text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Text(tab.label, style = Type.Label, color = Nf.Text, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
                         }
                     }
                 }
@@ -681,8 +739,7 @@ private fun BottomBar(
     }
 }
 
-/** Docked full-width bottom navigation bar without overlapping content corners. */
-@OptIn(ExperimentalFoundationApi::class)
+/** Docked full-width glass bar without overlapping content corners. */
 @Composable
 private fun ClassicBottomBar(
     current: String,
@@ -692,75 +749,39 @@ private fun ClassicBottomBar(
 ) {
     val sel = tabIndex(current).coerceAtLeast(0)
     val haptics = rememberNfHaptics()
+    val n = tabs.size
+    val highlight = rememberTabHighlight(sel, { it / n }, { (it + 1f) / n })
     Column(
         Modifier.fillMaxWidth()
-            .background(Nf.Surface)
+            .glass(androidx.compose.ui.graphics.RectangleShape)
             .clickable(remember { MutableInteractionSource() }, indication = null) {}
             .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
     ) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Nf.Line.copy(alpha = 0.75f)))
-        Row(
-            Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            tabs.forEachIndexed { i, tab ->
-                val selected = i == sel
-                val tint by animateColorAsState(if (selected) Nf.Violet else Nf.TextMute, NfMotion.colorSpec(), label = "c-tint")
-                val pillBg by animateColorAsState(
-                    if (selected) Nf.Violet.copy(alpha = 0.18f) else Color.Transparent,
-                    NfMotion.colorSpec(),
-                    label = "c-pill",
-                )
-                val iconScale by animateFloatAsState(if (selected) 1.04f else 0.94f, NfMotion.SpringSnappy, label = "c-scale")
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
-                        .then(
-                            if (tab.route == "settings" && onSettingsLongPress != null) {
-                                Modifier.combinedClickable(
-                                    remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { if (!selected) haptics.tick(); onSelect(tab.route) },
-                                    onLongClick = { haptics.confirm(); onSettingsLongPress() },
-                                )
-                            } else {
-                                Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
-                                    if (!selected) haptics.tick()
-                                    onSelect(tab.route)
-                                }
-                            },
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Box(
-                        Modifier.width(52.dp).height(30.dp).clip(CircleShape).background(pillBg),
-                        contentAlignment = Alignment.Center,
+        BoxWithConstraints(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp)) {
+            val inset = with(LocalDensity.current) { ((maxWidth / n - 56.dp) / 2).coerceAtLeast(0.dp).toPx() }
+            Box(Modifier.padding(top = 7.dp).fillMaxWidth().height(30.dp).drawTabHighlight(highlight, Nf.Violet, Nf.AccentEnd, inset))
+            Row(Modifier.fillMaxSize()) {
+                tabs.forEachIndexed { i, tab ->
+                    val selected = i == sel
+                    val tint by animateColorAsState(if (selected) Nf.Violet else Nf.TextDim, NfMotion.colorSpec(), label = "c-tint")
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight()
+                            .tabClick(tab, selected, haptics, onSettingsLongPress, onSelect)
+                            .padding(top = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Box {
-                            Icon(
-                                tab.icon,
-                                tab.label,
-                                tint = tint,
-                                modifier = Modifier.size(21.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale },
-                            )
-                            if (tab.route == "settings" && settingsBadge) {
-                                Box(
-                                    Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp)
-                                        .size(7.dp).clip(CircleShape).background(Nf.Mint)
-                                        .border(1.dp, Nf.Surface, CircleShape),
-                                )
-                            }
-                        }
+                        Box(Modifier.height(30.dp), contentAlignment = Alignment.Center) { TabIcon(tab, selected, tint, Modifier.size(21.dp), badge = settingsBadge && tab.route == "settings") }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            tab.label,
+                            style = Type.Caption.copy(fontSize = 11.sp),
+                            color = if (selected) Nf.Text else Nf.TextMute,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        tab.label,
-                        style = Type.Caption.copy(fontSize = 11.sp),
-                        color = if (selected) Nf.Text else Nf.TextMute,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
         }

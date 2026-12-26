@@ -2,12 +2,12 @@
 
 package app.neifur.ui.screens
 
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.animation.core.animate
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -469,9 +469,23 @@ fun HomeScreen(
         quick = Triple(stub, series, fromHistory)
     }
 
-    Box(Modifier.fillMaxSize().background(Nf.Ink)) {
+    val light = remember(heroStyle) { AmbientLight() }
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(
+        Modifier.fillMaxSize().background(Nf.Ink).drawBehind {
+            // Light from the open slide spills over the rows below it and leaves together with the banner.
+            val color = light.color ?: return@drawBehind
+            val spacer = (statusTop + 64.dp).toPx()
+            val scrolled = when (listState.firstVisibleItemIndex) {
+                0 -> listState.firstVisibleItemScrollOffset.toFloat()
+                1 -> if (heroStyle == HomeHeroStyle.Showcase) spacer + listState.firstVisibleItemScrollOffset else Float.MAX_VALUE
+                else -> Float.MAX_VALUE
+            }
+            val edge = if (heroStyle == HomeHeroStyle.Showcase) spacer + 150.dp.toPx() else heroHeight(layout).toPx() * 0.94f
+            drawAmbient(color, edge - scrolled)
+        },
+    ) {
         val f = feed
-        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         NfPullToRefreshBox(
             isRefreshing = vm.refreshing || (lists.loading && lists.loaded),
             onRefresh = { vm.load(pull = true); vm.refreshLists(force = true); vm.loadSchedule(force = true) },
@@ -536,7 +550,11 @@ fun HomeScreen(
                         when (heroStyle) {
                             HomeHeroStyle.Poster -> item(key = "hero", contentType = "hero") {
                                 val heroVisible by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
-                                if (data == null) HeroSkeleton(layout) else Hero(heroItems.orEmpty(), visible = heroVisible, layout = layout, open = open) { a -> showQuick(a.stub(), a, "hero", false) }
+                                if (data == null) HeroSkeleton(layout) else Hero(
+                                    heroItems.orEmpty(), visible = heroVisible, layout = layout, light = light,
+                                    scroll = { if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else 0f },
+                                    open = open,
+                                ) { a -> showQuick(a.stub(), a, "hero", false) }
                             }
                             HomeHeroStyle.Showcase -> {
                                 item(key = "hero-clearance", contentType = "spacer") {
@@ -544,7 +562,7 @@ fun HomeScreen(
                                 }
                                 item(key = "hero", contentType = "hero") {
                                     val heroVisible by remember { derivedStateOf { listState.firstVisibleItemIndex <= 1 } }
-                                    if (data == null) ShowcaseHeroSkeleton(layout) else ShowcaseHero(heroItems.orEmpty(), visible = heroVisible, layout = layout, open = open) { a -> showQuick(a.stub(), a, "hero", false) }
+                                    if (data == null) ShowcaseHeroSkeleton(layout) else ShowcaseHero(heroItems.orEmpty(), visible = heroVisible, layout = layout, light = light, open = open) { a -> showQuick(a.stub(), a, "hero", false) }
                                 }
                             }
                             HomeHeroStyle.None -> item(key = "hero-clearance", contentType = "spacer") {
@@ -553,7 +571,7 @@ fun HomeScreen(
                         }
 
                         if (cont.isNotEmpty()) item(key = "continue", contentType = "continue") {
-                            Appear("continue", 0, vm.appeared) {
+                            Reveal("continue", 0, vm.appeared) {
                                 ContinueRow(
                                     entries = cont,
                                     listed = lists.titles,
@@ -605,12 +623,12 @@ fun HomeScreen(
                             }
                         }
                         if (todayUpcoming.isNotEmpty()) item(key = "today", contentType = "today") {
-                            Appear("today", 1, vm.appeared) {
+                            Reveal("today", 1, vm.appeared) {
                                 TodayTickerCard(todayUpcoming, now, padH, open, onSchedule) { s -> showQuick(s, null, "today", false) }
                             }
                         }
                         if (watchNext.isNotEmpty()) item(key = "watch-next", contentType = "watch-next") {
-                            Appear("watch-next", 2, vm.appeared) {
+                            Reveal("watch-next", 2, vm.appeared) {
                                 WatchNextRow(
                                     onAll = onWatchNext,
                                     items = watchNextItems,
@@ -650,7 +668,7 @@ fun HomeScreen(
                                     "popular" -> data?.popular
                                     else -> data?.movies
                                 }
-                                Appear(key, i + 3, vm.appeared, ready = list != null) {
+                                Reveal(key, i + 3, vm.appeared, ready = list != null) {
                                     AnimeRow(
                                         title = title,
                                         key = key,
@@ -668,16 +686,16 @@ fun HomeScreen(
             }
         }
 
-        // Top bar: fades smoothly over the poster hero, or stays solid when there is no full-bleed backdrop.
+        // Top bar: clear while the page is at the top, solid once content scrolls under it.
         val density = LocalDensity.current
-        val barStartPx = remember(density) { with(density) { 80.dp.toPx() } }
+        val barStartPx = remember(density, heroStyle) { if (heroStyle == HomeHeroStyle.Poster) with(density) { 80.dp.toPx() } else 0f }
         val barSpanPx = remember(density) { with(density) { 180.dp.toPx() } }
+        val barFadePx = remember(density, heroStyle) { if (heroStyle == HomeHeroStyle.Poster) barSpanPx else with(density) { 32.dp.toPx() } }
         val topSpacerPx = remember(density) { with(density) { 88.dp.toPx() } }
-        val dividerThresholdPx = remember(density) { with(density) { 8.dp.toPx() } }
-        val barAlpha by remember(barStartPx, barSpanPx, heroStyle) {
+        val barAlpha by remember(barStartPx, barFadePx) {
             derivedStateOf {
-                if (heroStyle != HomeHeroStyle.Poster || listState.firstVisibleItemIndex > 0) 1f
-                else ((listState.firstVisibleItemScrollOffset - barStartPx) / barSpanPx).coerceIn(0f, 1f)
+                if (listState.firstVisibleItemIndex > 0) 1f
+                else ((listState.firstVisibleItemScrollOffset - barStartPx) / barFadePx).coerceIn(0f, 1f)
             }
         }
         val snowAlpha by remember(barSpanPx, topSpacerPx, heroStyle) {
@@ -691,14 +709,7 @@ fun HomeScreen(
                 (1f - approxScroll / barSpanPx).coerceIn(0f, 1f)
             }
         }
-        val showDivider by remember(dividerThresholdPx, heroStyle) {
-            derivedStateOf {
-                heroStyle != HomeHeroStyle.Poster &&
-                    (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > dividerThresholdPx)
-            }
-        }
         val inkColor = Nf.Ink
-        val lineColor = Nf.Line
         val effectiveBarAlpha = if (f !is Load.Ready) 1f else barAlpha
         val actionBg = if (heroStyle == HomeHeroStyle.Poster) lerp(Color(0x33000000), Nf.Surface, effectiveBarAlpha) else Nf.Surface
         val actionBorder = if (heroStyle == HomeHeroStyle.Poster) lerp(Color.Transparent, Nf.Line, effectiveBarAlpha) else Nf.Line
@@ -709,13 +720,7 @@ fun HomeScreen(
                     else Modifier
                 )
                 // Read while drawing: the bar's fade follows the scroll without recomposing on every frame.
-                .drawBehind {
-                    drawRect(inkColor.copy(alpha = barAlpha * 0.96f))
-                    if (showDivider) {
-                        val h = 1.dp.toPx()
-                        drawRect(lineColor.copy(alpha = 0.7f), topLeft = Offset(0f, size.height - h), size = androidx.compose.ui.geometry.Size(size.width, h))
-                    }
-                }
+                .drawBehind { drawTopBar(inkColor, barAlpha) }
                 .clipToBounds(),
         ) {
             if (winterActive) {
@@ -865,63 +870,110 @@ private fun OfflineDownloadsRow(groups: List<DownloadedAnime>, padH: androidx.co
     }
 }
 
-/**
- * One-shot entrance: sections rise into place with a small stagger, once per screen. A row scrolled away and
- * back (the list disposes it) shows up already in place, instead of fading in again under the finger.
- */
-@Composable
-private fun Appear(key: String, index: Int, played: MutableSet<String>, ready: Boolean = true, content: @Composable () -> Unit) {
-    if (!ready) {
-        content()
-        return
-    }
-    val a = remember(key) { Animatable(if (key in played) 1f else 0.72f) }
-    LaunchedEffect(ready) {
-        if (!ready || key in played) return@LaunchedEffect
-        played += key
-        delay(24L * index.coerceAtMost(3))
-        a.animateTo(1f, tween(NfMotion.Medium, easing = NfMotion.EaseEmphasized))
-    }
-    Box(Modifier.graphicsLayer { alpha = a.value; translationY = ((1f - a.value) / 0.28f).coerceIn(0f, 1f) * 14.dp.toPx() }) { content() }
-}
-
 private fun heroHeight(layout: ScreenLayout) = if (layout.isTablet) {
     (layout.heightDp * 0.54f).coerceIn(380f, 470f).dp
 } else {
     (layout.heightDp * 0.66f).dp
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+private const val HeroHoldMs = 6500
+
 @Composable
-private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, open: OpenAnime, onLongPress: (Series) -> Unit = {}) {
-    if (items.isEmpty()) return
-    val height = heroHeight(layout)
-    val padH = layout.horizontalPadding
-    val cyclic = items.size > 1
-    val pageCount = if (cyclic) Int.MAX_VALUE else items.size
-    val initialPage = remember(items.size) { if (cyclic) (Int.MAX_VALUE / 2).let { it - (it % items.size) } else 0 }
-    val pager = rememberPagerState(initialPage = initialPage) { pageCount }
+private fun rememberHeroPager(count: Int): PagerState {
+    val start = remember(count) { if (count > 1) (Int.MAX_VALUE / 2).let { it - (it % count) } else 0 }
+    return rememberPagerState(initialPage = start) { if (count > 1) Int.MAX_VALUE else count }
+}
+
+/**
+ * Turns the slides while Home is resumed, the banner is on screen and nobody is dragging it. Returns how much of
+ * the current slide's time has passed. It moves in small steps on purpose: that looks continuous on a short
+ * indicator without redrawing the screen at the display's full rate.
+ */
+@Composable
+private fun rememberHeroAutoplay(pager: PagerState, count: Int, visible: Boolean, turnMs: Int): FloatState {
+    val progress = remember { mutableFloatStateOf(0f) }
     val dragged by pager.interactionSource.collectIsDraggedAsState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    // Auto-scroll only while Home is resumed, Hero is on screen, and the user isn't dragging.
-    // If a previous transition was cut short mid-flight (tab switch or scroll away), snap cleanly at once.
-    LaunchedEffect(pager, items.size, visible, dragged, lifecycle) {
-        if (!cyclic || !visible || dragged) return@LaunchedEffect
+    LaunchedEffect(pager, count, visible, dragged, lifecycle) {
+        progress.floatValue = 0f
+        if (count <= 1 || !visible || dragged) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (!pager.isScrollInProgress && pager.currentPageOffsetFraction != 0f) {
-                pager.scrollToPage(pager.currentPage)
-            }
+            // If a previous transition was cut short mid-flight (tab switch or scroll away), snap cleanly at once.
+            if (!pager.isScrollInProgress && pager.currentPageOffsetFraction != 0f) pager.scrollToPage(pager.currentPage)
             while (true) {
-                delay(6500)
+                for (step in 0 until HeroHoldMs / 100) {
+                    progress.floatValue = step * 100f / HeroHoldMs
+                    delay(100)
+                }
+                progress.floatValue = 0f
                 if (!pager.isScrollInProgress) {
-                    pager.animateScrollToPage(
-                        pager.currentPage + 1,
-                        animationSpec = tween(720, easing = NfMotion.EaseEmphasized),
-                    )
+                    pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(turnMs, easing = NfMotion.EaseEmphasized))
                 }
             }
         }
     }
+    return progress
+}
+
+/** Each slide's own colour; [light] gets the blend for wherever the pager is, mid-swipe included. */
+@Composable
+private fun rememberSlideColors(items: List<Series>, pager: PagerState, light: AmbientLight): List<Color> {
+    val ctx = LocalContext.current
+    val fallback = Nf.Violet
+    val enabled = LocalAppearance.current.dynamicDetailAccent
+    val urls = remember(items) { items.map { app.neifur.data.shikimori.usablePoster(it.posterUrl ?: it.posterUrlSmall) } }
+    val colors = remember(urls, enabled, fallback) {
+        urls.map { (if (enabled) cachedPosterAccent(it) else null) ?: fallback }.toMutableStateList()
+    }
+    LaunchedEffect(colors) {
+        if (enabled) urls.forEachIndexed { i, url ->
+            // Asked of the list, not the cache: another card may have found the colour a moment ago.
+            if (url != null && colors[i] == fallback) launch {
+                val found = posterAccent(ctx, url) ?: return@launch
+                animate(0f, 1f, animationSpec = tween(700)) { t, _ -> colors[i] = lerp(fallback, found, t) }
+            }
+        }
+    }
+    LaunchedEffect(colors, pager) {
+        // Page numbers of the endless pager are far beyond Float precision, so wrap them before adding the fraction.
+        snapshotFlow { blendSlides(colors.toList(), pager.currentPage % items.size + pager.currentPageOffsetFraction) }
+            .collect { light.color = it }
+    }
+    return colors
+}
+
+/** Slide marks; the open one is a small timer that fills until the next slide. */
+@Composable
+private fun HeroDots(count: Int, active: Int, progress: FloatState, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        val on = Nf.Text
+        repeat(count) { i ->
+            val open = i == active
+            val w by animateDpAsState(if (open) 30.dp else 6.dp, tween(NfMotion.Slow, easing = NfMotion.EaseEmphasized), label = "dot")
+            Box(
+                Modifier.height(4.dp).width(w).clip(CircleShape).background(on.copy(alpha = 0.26f)).drawBehind {
+                    if (open) drawRoundRect(
+                        on, size = androidx.compose.ui.geometry.Size(size.height + (size.width - size.height) * progress.floatValue, size.height),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2),
+                    )
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Hero(
+    items: List<Series>, visible: Boolean, layout: ScreenLayout, light: AmbientLight, scroll: () -> Float,
+    open: OpenAnime, onLongPress: (Series) -> Unit = {},
+) {
+    if (items.isEmpty()) return
+    val height = heroHeight(layout)
+    val padH = layout.horizontalPadding
+    val pager = rememberHeroPager(items.size)
+    val progress = rememberHeroAutoplay(pager, items.size, visible, turnMs = 720)
+    val colors = rememberSlideColors(items, pager, light)
     Box(Modifier.fillMaxWidth().height(height)) {
         HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
             val a = items[page % items.size]
@@ -929,31 +981,33 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
             Box(Modifier.fillMaxSize().clipToBounds().pressable(0.985f, onLongClick = { onLongPress(a) }) { open(a.stub(), "hero") }) {
                 if (layout.isTablet) {
                     // Wide screens: ambient blurred backdrop + crisp full vertical poster on the right, so characters are never brutally cropped.
-                    PosterImage(
-                        a.posterUrl,
-                        modifier = Modifier.fillMaxSize().graphicsLayer {
-                            val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
-                            translationX = offset * size.width * 0.24f
-                            scaleX = 1.28f; scaleY = 1.28f
-                        }.blur(38.dp).alpha(0.52f),
-                    )
-                    Box(
-                        Modifier.fillMaxSize().background(
-                            Brush.horizontalGradient(
-                                0f to Nf.Ink.copy(alpha = 0.88f),
-                                0.55f to Nf.Ink.copy(alpha = 0.52f),
-                                1f to Nf.Ink.copy(alpha = 0.22f),
+                    Box(Modifier.fillMaxSize().dissolveBottom(0.55f)) {
+                        PosterImage(
+                            a.posterUrl,
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
+                                translationX = offset * size.width * 0.24f
+                                scaleX = 1.28f; scaleY = 1.28f
+                            }.blur(38.dp).alpha(0.52f),
+                        )
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.horizontalGradient(
+                                    0f to Nf.Ink.copy(alpha = 0.88f),
+                                    0.55f to Nf.Ink.copy(alpha = 0.52f),
+                                    1f to Nf.Ink.copy(alpha = 0.22f),
+                                )
                             )
                         )
-                    )
-                    Box(
-                        Modifier.fillMaxSize().background(
-                            Brush.verticalGradient(
-                                0f to Nf.Ink.copy(alpha = 0.45f), 0.35f to Color.Transparent,
-                                0.78f to Nf.Ink.copy(alpha = 0.78f), 1f to Nf.Ink,
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.verticalGradient(
+                                    0f to Nf.Ink.copy(alpha = 0.45f), 0.35f to Color.Transparent,
+                                    0.78f to Nf.Ink.copy(alpha = 0.78f), 1f to Nf.Ink,
+                                )
                             )
                         )
-                    )
+                    }
                     val posterShape = RoundedCornerShape(22.dp)
                     val posterH = (height - 122.dp).coerceIn(220.dp, 320.dp)
                     Row(
@@ -963,6 +1017,7 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
                     ) {
                         HeroMeta(
                             a = a,
+                            accent = colors[page % items.size],
                             open = open,
                             titleSize = 30.sp,
                             modifier = Modifier.weight(1f).padding(end = 36.dp).widthIn(max = 560.dp)
@@ -987,53 +1042,52 @@ private fun Hero(items: List<Series>, visible: Boolean, layout: ScreenLayout, op
                         )
                     }
                 } else {
-                    PosterImage(
-                        a.posterUrl,
-                        modifier = Modifier.fillMaxSize().graphicsLayer {
-                            val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
-                            // Parallax: subtle offset during swipe while staying sharp at 1.0x scale when at rest.
-                            translationX = offset * size.width * 0.28f
-                            val s = 1f + offset.absoluteValue * 0.04f
-                            scaleX = s; scaleY = s
-                        },
-                    )
-                    Box(
-                        Modifier.fillMaxSize().background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent, 0.38f to Color.Transparent,
-                                0.72f to Nf.Ink.copy(alpha = 0.78f), 1f to Nf.Ink,
+                    // The artwork dissolves into the light it casts instead of ending in a black band.
+                    Box(Modifier.fillMaxSize().dissolveBottom(0.58f)) {
+                        PosterImage(
+                            a.posterUrl,
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
+                                // Parallax in both directions while staying sharp at 1.0x scale when at rest.
+                                translationX = offset * size.width * 0.28f
+                                translationY = scroll() * 0.32f
+                                val s = 1f + offset.absoluteValue * 0.04f
+                                scaleX = s; scaleY = s
+                            },
+                        )
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.verticalGradient(
+                                    0f to Color.Transparent, 0.36f to Color.Transparent,
+                                    0.70f to Nf.Ink.copy(alpha = 0.72f), 1f to Nf.Ink.copy(alpha = 0.86f),
+                                )
                             )
                         )
-                    )
+                    }
                     HeroMeta(
                         a = a,
+                        accent = colors[page % items.size],
                         open = open,
                         titleSize = Type.Hero.fontSize,
                         modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 20.dp).padding(bottom = 44.dp)
                             .graphicsLayer {
                                 val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
-                                alpha = 1f - (offset.absoluteValue * 1.6f).coerceIn(0f, 1f)
+                                val away = (scroll() / (height.toPx() * 0.6f)).coerceIn(0f, 1f)
+                                alpha = (1f - (offset.absoluteValue * 1.6f).coerceIn(0f, 1f)) * (1f - away)
                                 translationX = -offset * 60.dp.toPx()
                             },
                     )
                 }
             }
         }
-        Row(Modifier.align(Alignment.BottomStart).padding(start = padH, bottom = 18.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            val activeDot = pager.currentPage % items.size
-            repeat(items.size) { i ->
-                val on = i == activeDot
-                val w by animateDpAsState(if (on) 22.dp else 6.dp, label = "dot")
-                Box(Modifier.height(4.dp).width(w).clip(CircleShape).background(if (on) Nf.Text else Color(0x4DFFFFFF)))
-            }
-        }
+        if (items.size > 1) HeroDots(items.size, pager.currentPage % items.size, progress, Modifier.align(Alignment.BottomStart).padding(start = padH, bottom = 18.dp))
     }
 }
 
 @Composable
-private fun HeroMeta(a: Series, open: OpenAnime, titleSize: androidx.compose.ui.unit.TextUnit, modifier: Modifier) {
+private fun HeroMeta(a: Series, accent: Color, open: OpenAnime, titleSize: androidx.compose.ui.unit.TextUnit, modifier: Modifier) {
     Column(modifier) {
-        Text("СЕЙЧАС ВЫХОДИТ", style = Type.Overline, color = Nf.Violet)
+        Text("СЕЙЧАС ВЫХОДИТ", style = Type.Overline, color = accent)
         Spacer(Modifier.height(8.dp))
         Text(
             a.title,
@@ -1086,6 +1140,7 @@ private fun ShowcaseHero(
     items: List<Series>,
     visible: Boolean,
     layout: ScreenLayout,
+    light: AmbientLight,
     open: OpenAnime,
     onLongPress: (Series) -> Unit = {},
 ) {
@@ -1095,30 +1150,9 @@ private fun ShowcaseHero(
     val posterWidth = if (layout.isTablet) 122.dp else 108.dp
     val cardShape = RoundedCornerShape(26.dp)
     val posterShape = RoundedCornerShape(16.dp)
-    val cyclic = items.size > 1
-    val pageCount = if (cyclic) Int.MAX_VALUE else items.size
-    val initialPage = remember(items.size) { if (cyclic) (Int.MAX_VALUE / 2).let { it - (it % items.size) } else 0 }
-    val pager = rememberPagerState(initialPage = initialPage) { pageCount }
-    val dragged by pager.interactionSource.collectIsDraggedAsState()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(pager, items.size, visible, dragged, lifecycle) {
-        if (!cyclic || !visible || dragged) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (!pager.isScrollInProgress && pager.currentPageOffsetFraction != 0f) {
-                pager.scrollToPage(pager.currentPage)
-            }
-            while (true) {
-                delay(6500)
-                if (!pager.isScrollInProgress) {
-                    pager.animateScrollToPage(
-                        pager.currentPage + 1,
-                        animationSpec = tween(680, easing = NfMotion.EaseEmphasized),
-                    )
-                }
-            }
-        }
-    }
-
+    val pager = rememberHeroPager(items.size)
+    val progress = rememberHeroAutoplay(pager, items.size, visible, turnMs = 680)
+    val colors = rememberSlideColors(items, pager, light)
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         HorizontalPager(
             state = pager,
@@ -1129,7 +1163,7 @@ private fun ShowcaseHero(
             val isCurrent = page == pager.currentPage
             val rawOffset = (pager.currentPage - page) + pager.currentPageOffsetFraction
             val absOffset = rawOffset.absoluteValue.coerceIn(0f, 1f)
-            val accent = Nf.Violet
+            val accent = colors[page % items.size]
             val accentEnd = Nf.AccentEnd
             val surface = Nf.Surface
             Box(
@@ -1293,17 +1327,7 @@ private fun ShowcaseHero(
             }
         }
         if (items.size > 1) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 11.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-            ) {
-                val activeDot = pager.currentPage % items.size
-                repeat(items.size) { i ->
-                    val on = i == activeDot
-                    val w by animateDpAsState(if (on) 20.dp else 6.dp, label = "s-dot")
-                    Box(Modifier.height(4.dp).width(w).clip(CircleShape).background(if (on) Nf.Violet else Nf.Line))
-                }
-            }
+            HeroDots(items.size, pager.currentPage % items.size, progress, Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp))
         }
     }
 }
@@ -1388,44 +1412,57 @@ private fun ContinueRow(
                 val target = continueTargetFor(e, w)
                 val canQuickPlay = picks.containsKey(e.animeId) || offlineAnimeIds.contains(e.animeId)
                 val isBusy = busyId == e.animeId
-                Row(
-                    Modifier.width(if (canQuickPlay) 288.dp else 272.dp).clip(RoundedCornerShape(20.dp)).background(Nf.Surface)
-                        .pressable(onLongClick = { onLongPress(stub) }) { open(stub, "continue") }.padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PosterImage(e.poster, Modifier.sharedPoster("poster/continue/${e.animeId}", RoundedCornerShape(12.dp)).width(58.dp).aspectRatio(0.7f).clip(RoundedCornerShape(12.dp)))
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(e.title, style = Type.Label, color = Nf.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(4.dp))
-                        val (line, progress) = continueLine(e, listedTitle)
-                        Text(line, style = Type.Caption, color = Nf.TextMute, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(9.dp))
-                        Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(Nf.Line)) {
-                            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().clip(CircleShape).background(Nf.Violet))
-                        }
-                    }
-                    if (canQuickPlay) {
-                        Spacer(Modifier.width(10.dp))
-                        Box(
-                            Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Nf.SurfaceHi)
-                                .border(1.dp, Nf.Line, CircleShape)
-                                .pressable(0.9f) { onQuickPlay(e, target) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (isBusy) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Nf.Violet)
-                            } else {
-                                Icon(Icons.Rounded.PlayArrow, "Продолжить серию", tint = Nf.Text, modifier = Modifier.size(18.dp))
-                            }
-                        }
+                ContinueCard(
+                    e, listedTitle, "continue", Modifier.width(306.dp),
+                    onLongClick = { onLongPress(stub) }, onClick = { open(stub, "continue") },
+                ) { accent ->
+                    if (canQuickPlay) Box(
+                        Modifier.padding(start = 12.dp).size(46.dp).clip(CircleShape).background(accent)
+                            .pressable(0.88f) { onQuickPlay(e, target) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isBusy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.5.dp, color = Nf.Ink)
+                        else Icon(Icons.Rounded.PlayArrow, "Продолжить серию", tint = Nf.Ink, modifier = Modifier.size(26.dp))
                     }
                 }
             }
         }
+    }
+}
+
+/** A title under way, lit by its own poster: where it stopped, how much is left, and what the caller adds at the end. */
+@Composable
+internal fun ContinueCard(
+    e: WatchEntry, listed: ListedTitle?, origin: String, modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null, onClick: () -> Unit, trailing: @Composable (accent: Color) -> Unit = {},
+) {
+    val accent = rememberPosterAccent(app.neifur.data.shikimori.usablePoster(e.poster), LocalAppearance.current.dynamicDetailAccent)
+    val shape = RoundedCornerShape(24.dp)
+    val posterShape = RoundedCornerShape(15.dp)
+    val (line, progress) = continueLine(e, listed)
+    Row(
+        modifier.clip(shape).background(Nf.Surface)
+            .drawBehind {
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(accent.copy(alpha = 0.26f), accent.copy(alpha = 0.07f), Color.Transparent),
+                        center = Offset(size.width * 0.10f, size.height * 0.35f), radius = size.width * 0.85f,
+                    ),
+                )
+            }
+            .litEdge(shape)
+            .pressable(0.97f, onLongClick = onLongClick, onClick = onClick)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PosterImage(e.poster, Modifier.sharedPoster("poster/$origin/${e.animeId}", posterShape).width(70.dp).aspectRatio(0.7f).clip(posterShape))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(e.title, style = Type.Title.copy(fontSize = 15.sp, lineHeight = 19.sp), color = Nf.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(line, style = Type.Caption, color = Nf.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+            NfProgress(progress, accent, Modifier.padding(top = 11.dp))
+        }
+        trailing(accent)
     }
 }
 
@@ -1490,6 +1527,7 @@ internal fun WatchNextCard(
         // The badge lives inside the shared poster, so it travels with it instead of popping in after.
         Box(Modifier.sharedPoster("poster/$origin/${stub.id}").fillMaxWidth().aspectRatio(0.7f).clip(PosterShape)) {
             PosterImage(item.series.posterUrl ?: series?.posterUrl ?: series?.posterUrlSmall, Modifier.fillMaxSize())
+            Box(Modifier.matchParentSize().litEdge(PosterShape))
             val badgeShape = RoundedCornerShape(8.dp)
             Text(
                 item.episode.label,

@@ -28,7 +28,9 @@ object NfMotion {
 
     val SpringSnappy = spring<Float>(dampingRatio = 0.82f, stiffness = 520f)
     val SpringGentle = spring<Float>(dampingRatio = 0.86f, stiffness = 380f)
-    val SpringPress = spring<Float>(dampingRatio = 0.65f, stiffness = 460f)
+    /** Sinks at once under the finger, then springs back a little past its size. */
+    val SpringPress = spring<Float>(dampingRatio = 0.9f, stiffness = 1400f)
+    val SpringRelease = spring<Float>(dampingRatio = 0.48f, stiffness = 420f)
 
     fun <T> colorSpec() = tween<T>(durationMillis = 220, easing = EaseStandard)
     fun <T> sizeSpec() = spring<T>(dampingRatio = 0.86f, stiffness = 420f)
